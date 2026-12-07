@@ -1,0 +1,332 @@
+// =============================================================
+// PRAGMATIPO — ANIMAÇÕES DA PRODUÇÃO NO SITE
+//
+// No Cargo, na Code View da página, onde a animação deve aparecer:
+//
+//   <div data-pragmatipo="proofing-press"></div>
+//   <script src="https://gelo1996.github.io/sistemamodulardigital/production/embed.js"></script>
+//
+// Um <div> por animação; o <script> basta uma vez por página.
+//
+// Cada <div data-pragmatipo="..."> recebe a animação (um iframe com a página
+// alojada aqui, no GitHub) e, por baixo, a barra de passos. A barra é
+// desenhada NESTA página, e não dentro do iframe: por isso herda o tipo de
+// letra do texto à volta (no Cargo, a Marist). Vista fora do Cargo, fica com
+// a letra que a página tiver.
+//
+// Não precisa de CSS no Cargo. Os estilos vivem dentro de uma shadow root,
+// criada por JS: o CSS do site não entra lá e o nosso não sai. O Cargo
+// esvazia os blocos <style> do embed, mas aqui o embed não leva nenhum.
+// Da página de fora, a barra só herda a família e o peso da letra.
+// =============================================================
+
+(function () {
+    'use strict';
+
+    // --- O QUE PODES AFINAR ------------------------------------------
+    // Nome da pasta de cada animação e a sua barra:
+    //   titulo   o que os leitores de ecrã dizem do iframe
+    //   passos   os títulos, até a página da animação dizer os seus
+    //   empilha  largura (px) abaixo da qual os passos saem da linha única e empilham
+    //   duas     largura (px) acima da qual os passos empilhados ficam em duas colunas
+    //            (primeiro a da esquerda, de cima para baixo); abaixo dela, numa só
+    //   letra    tamanho dos títulos: mínimo (px), % da largura, máximo (px)
+    //   folga    espaço entre passos, em linha (px)
+    //   rotulo   largura do título, com os passos empilhados (em)
+    var ANIMACOES = {
+        'module': {
+            titulo: 'Module production',
+            passos: ['Contour', 'Pockets', 'Tabs', 'Magnets', 'Module'],
+            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20, rotulo: 8.5
+        },
+        'stencil': {
+            titulo: 'Stencil production',
+            passos: ['Outlines', 'Infill', 'Layers', 'Stencil'],
+            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20, rotulo: 8.5
+        },
+        'board': {
+            titulo: 'Board production',
+            passos: ['Surfacing', 'Pockets', 'Contour', 'Tabs', 'Magnets', 'Board'],
+            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20, rotulo: 8.5
+        },
+        'proofing-press': {
+            titulo: 'Proofing press production',
+            passos: ['Milling', 'Tabs', 'Dowels', 'Frame', 'Plate', 'Roller', 'Sides', 'Carriage', 'Proofing press'],
+            empilha: 900, duas: 520, letra: [12, 1.05, 16], folga: 14, rotulo: 10.5
+        }
+    };
+
+    // Cores da barra: as das animações.
+    var TINTA = '#000000';      // passo em curso e traço cheio
+    var APAGADO = '#767676';    // os outros passos
+    var CINZA = '#cfcfcf';      // traço por encher
+
+    // Só toca a animação que está à vista: com menos do que esta parte dela
+    // no ecrã, pára; ao voltar, segue (a não ser que a pessoa a tenha parado).
+    var PARTE_A_VISTA = 0.2;
+
+    // --- ONDE ESTÃO AS PÁGINAS ---------------------------------------
+    // A pasta deste script. Se o Cargo o correr de forma que não se saiba de
+    // onde veio, vale o endereço por omissão.
+    var BASE_POR_OMISSAO = 'https://gelo1996.github.io/sistemamodulardigital/production/';
+    var eu = document.currentScript;
+    var BASE = (eu && eu.src && /embed\.js(\?|#|$)/.test(eu.src))
+        ? eu.src.replace(/embed\.js.*$/, '')
+        : BASE_POR_OMISSAO;
+    var ORIGEM = new URL(BASE, window.location.href).origin;
+
+    // --- UMA SÓ CÓPIA ------------------------------------------------
+    // O Cargo é uma SPA: ao voltar à página, o script corre outra vez. Fica a
+    // trabalhar a primeira cópia; as seguintes só lhe pedem para procurar os
+    // <div> novos.
+    if (window.__pragmatipoAnimacoes) {
+        window.__pragmatipoAnimacoes.procurar();
+        return;
+    }
+
+    var vivas = [];             // as animações montadas nesta página
+    var MOVIMENTO_REDUZIDO = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+    // --- ESTILOS -----------------------------------------------------
+    function estilos(cfg, n) {
+        return [
+            ':host { display: block; }',
+            'iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; }',
+            // A família e o peso da letra vêm do site; o resto do texto fica neutro, para a barra não herdar recuos nem maiúsculas.
+            '.barra { display: flex; align-items: flex-end; gap: 20px; padding: 12px 0 0;',
+            '         font-style: normal; letter-spacing: normal; text-transform: none; text-indent: 0; text-align: left; white-space: normal; word-spacing: normal; }',
+            '.pista { flex: 1; min-width: 0; }',
+            'ol { display: grid; grid-template-columns: repeat(' + n + ', minmax(0, 1fr)); gap: ' + cfg.folga + 'px; align-items: end; margin: 0; padding: 0; list-style: none; }',
+            'li { margin: 0; padding: 0; }',
+            // font: inherit — é isto que traz a letra do site para dentro dos botões
+            'button { font: inherit; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; cursor: pointer; -webkit-appearance: none; appearance: none; }',
+            '.passo { display: flex; flex-direction: column; gap: 10px; width: 100%; text-align: left; color: ' + APAGADO + ';',
+            '         font-size: var(--letra, 14px); line-height: 1.25; }',
+            '.passo[aria-current="step"] { color: ' + TINTA + '; }',
+            '.rotulo { display: flex; overflow: hidden; }',
+            '.num { flex: none; min-width: 1.4em; font-variant-numeric: tabular-nums; }',
+            'b { font-weight: 700; }',
+            '.traco { position: relative; display: block; height: 3px; background: ' + CINZA + '; }',
+            '.enche { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: ' + TINTA + '; }',
+            '.passo:focus-visible, .play:focus-visible { outline: 2px solid ' + TINTA + '; outline-offset: 4px; }',
+            '.play { flex: none; display: grid; place-items: center; width: 40px; height: 40px; color: ' + TINTA + '; }',
+            '.play svg { width: 22px; height: 22px; fill: currentColor; }',
+            '.play .tocar { display: none; }',
+            '.play[data-estado="parada"] .tocar { display: block; }',
+            '.play[data-estado="parada"] .parar { display: none; }',
+            // Pouca largura (medir() põe a marca): os passos empilham, um por linha, com o título à esquerda e o traço à direita.
+            '.empilhada .barra { gap: 10px; padding-top: 8px; }',
+            '.empilhada ol { grid-template-columns: minmax(0, 1fr); gap: 0; }',
+            '.empilhada .passo { flex-direction: row; align-items: center; gap: 12px; min-height: 30px; }',
+            '.empilhada .rotulo { flex: 0 0 ' + cfg.rotulo + 'em; }',
+            '.empilhada .traco { flex: 1; }',
+            '.empilhada .play { width: 30px; height: 30px; }',
+            // Largura intermédia (tablet): duas colunas, a da esquerda primeiro. No prelo dá a base de um lado e o rolo do outro.
+            '.duas ol { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(' + Math.ceil(n / 2) + ', auto); grid-auto-flow: column; column-gap: 24px; }'
+        ].join('\n');
+    }
+
+    function porEstilos(a, texto) {
+        if (a.folha) { a.folha.replaceSync(texto); return; }
+        if (a.estilo) { a.estilo.textContent = texto; return; }
+        try {
+            if ('adoptedStyleSheets' in a.raiz && typeof CSSStyleSheet === 'function' && CSSStyleSheet.prototype.replaceSync) {
+                a.folha = new CSSStyleSheet();
+                a.folha.replaceSync(texto);
+                a.raiz.adoptedStyleSheets = [a.folha];
+                return;
+            }
+        } catch (e) { a.folha = null; /* browser mais antigo: segue pelo <style> */ }
+        a.estilo = document.createElement('style');
+        a.estilo.textContent = texto;
+        a.raiz.insertBefore(a.estilo, a.raiz.firstChild);
+    }
+
+    // Largura da animação na página: decide se os passos ficam em linha, em duas colunas ou numa só, e o tamanho da letra.
+    function medir(a) {
+        var w = a.palco.clientWidth;
+        if (!w) return;
+        var empilha = w <= a.cfg.empilha, duas = empilha && w > a.cfg.duas, l = a.cfg.letra;
+        a.palco.className = 'palco' + (empilha ? ' empilhada' : '') + (duas ? ' duas' : '');
+        a.palco.style.setProperty('--letra', (empilha ? 14 : Math.min(l[2], Math.max(l[0], l[1] * w / 100))).toFixed(2) + 'px');
+    }
+
+    function novo(tag, classe, pai) {
+        var e = document.createElement(tag);
+        if (classe) e.className = classe;
+        if (pai) pai.appendChild(e);
+        return e;
+    }
+
+    // --- A BARRA -----------------------------------------------------
+    function fazerBarra(a, titulos) {
+        a.titulos = titulos.slice();
+        porEstilos(a, estilos(a.cfg, titulos.length));
+        a.barra.textContent = '';
+        a.passos = [];
+        a.enche = [];
+
+        var pista = novo('div', 'pista', a.barra);
+        var ol = novo('ol', '', pista);
+        ol.setAttribute('aria-label', 'Production steps');
+        titulos.forEach(function (titulo, i) {
+            var li = novo('li', '', ol);
+            var b = novo('button', 'passo', li);
+            b.type = 'button';
+            b.setAttribute('aria-current', i === a.passo ? 'step' : 'false');
+            var rotulo = novo('span', 'rotulo', b);
+            novo('span', 'num', rotulo).textContent = String(i + 1);
+            novo('b', '', rotulo).textContent = titulo;
+            var traco = novo('span', 'traco', b);
+            a.enche.push(novo('span', 'enche', traco));
+            b.addEventListener('click', function () {
+                a.parouAPessoa = false;
+                mandar(a, { cmd: 'seek', step: i });
+            });
+            a.passos.push(b);
+        });
+
+        a.play = novo('button', 'play', a.barra);
+        a.play.type = 'button';
+        a.play.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+            '<g class="parar"><rect x="5" y="4" width="5" height="16"/><rect x="14" y="4" width="5" height="16"/></g>' +
+            '<path class="tocar" d="M7 4l13 8-13 8z"/></svg>';
+        a.play.addEventListener('click', function () {
+            a.parouAPessoa = a.aTocar;
+            mandar(a, { cmd: a.aTocar ? 'pause' : 'play' });
+        });
+        pintar(a);
+    }
+
+    function pintar(a) {
+        for (var i = 0; i < a.passos.length; i++) {
+            var p = i < a.passo ? 1 : (i === a.passo ? a.parte : 0);
+            a.enche[i].style.width = (p * 100).toFixed(1) + '%';
+            a.passos[i].setAttribute('aria-current', i === a.passo ? 'step' : 'false');
+        }
+        // parada por estar fora do ecrã não conta: o botão mostra o que a pessoa escolheu
+        var parada = a.pronta && !a.aTocar && (a.parouAPessoa || a.aVista);
+        a.play.setAttribute('data-estado', parada ? 'parada' : 'a-tocar');
+        a.play.setAttribute('aria-label', parada ? 'Play animation' : 'Pause animation');
+    }
+
+    // --- CONVERSA COM A PÁGINA DA ANIMAÇÃO ---------------------------
+    function mandar(a, m) {
+        if (!a.pronta) { a.pendente = m; return; }      // ainda a carregar: vai quando ela disser que está pronta
+        m.pragmatipo = 1;
+        try { a.iframe.contentWindow.postMessage(m, ORIGEM); } catch (e) { /* o iframe já saiu da página */ }
+    }
+
+    function acertarAndamento(a) {
+        if (!a.pronta) return;
+        mandar(a, { cmd: (a.aVista && !a.parouAPessoa) ? 'play' : 'pause' });
+    }
+
+    function receber(a, m) {
+        if (m.type === 'ready') {
+            a.pronta = true;
+            if (m.steps && m.steps.length && m.steps.join('|') !== a.titulos.join('|')) fazerBarra(a, m.steps);
+            if (a.pendente) { var p = a.pendente; a.pendente = null; mandar(a, p); }
+            else acertarAndamento(a);
+            pintar(a);
+        } else if (m.type === 'state') {
+            a.passo = m.step;
+            a.parte = m.p;
+            a.aTocar = !!m.playing;
+            pintar(a);
+        }
+    }
+
+    window.addEventListener('message', function (e) {
+        var m = e.data;
+        if (!m || m.pragmatipo !== 1 || e.origin !== ORIGEM) return;
+        for (var i = 0; i < vivas.length; i++) {
+            if (vivas[i].iframe.contentWindow === e.source) { receber(vivas[i], m); return; }
+        }
+    });
+
+    // --- MONTAR ------------------------------------------------------
+    function montar(el) {
+        var nome = el.getAttribute('data-pragmatipo');
+        var cfg = ANIMACOES[nome];
+        el.__pragmatipo = true;     // visto, mesmo que o nome não exista: não se volta a tentar
+        if (!cfg) return;
+
+        var raiz = el.shadowRoot || (el.attachShadow ? el.attachShadow({ mode: 'open' }) : el);
+        raiz.textContent = '';
+        var palco = novo('div', 'palco', raiz);
+        var iframe = novo('iframe', '', palco);
+        iframe.title = cfg.titulo;
+        iframe.setAttribute('loading', 'lazy');
+        iframe.src = BASE + nome + '/?embed=1';
+
+        var a = {
+            el: el, cfg: cfg, raiz: raiz, palco: palco, iframe: iframe,
+            barra: novo('div', 'barra', palco),
+            passo: 0, parte: 0, aTocar: !MOVIMENTO_REDUZIDO,
+            // quem pediu menos movimento ao sistema recebe a animação parada: só anda se carregar no botão
+            pronta: false, aVista: false, parouAPessoa: MOVIMENTO_REDUZIDO, pendente: null
+        };
+        fazerBarra(a, cfg.passos);
+        medir(a);
+        if (window.ResizeObserver) {
+            a.regua = new ResizeObserver(function () { medir(a); });
+            a.regua.observe(palco);
+        } else {
+            window.addEventListener('resize', function () { medir(a); });
+        }
+
+        if (window.IntersectionObserver) {
+            a.olho = new IntersectionObserver(function (entradas) {
+                a.aVista = entradas[entradas.length - 1].isIntersecting;
+                acertarAndamento(a);
+            }, { threshold: PARTE_A_VISTA });
+            a.olho.observe(el);
+        } else {
+            a.aVista = true;
+        }
+        vivas.push(a);
+    }
+
+    // Todos os <div data-pragmatipo>, também dentro de shadow roots abertas
+    // (os elementos do Cargo podem guardar lá o conteúdo da página).
+    function achar(raiz, achados) {
+        var lista = raiz.querySelectorAll('[data-pragmatipo]');
+        for (var i = 0; i < lista.length; i++) achados.push(lista[i]);
+        var todos = raiz.querySelectorAll('*');
+        for (var j = 0; j < todos.length; j++) {
+            if (todos[j].shadowRoot && !todos[j].hasAttribute('data-pragmatipo')) achar(todos[j].shadowRoot, achados);
+        }
+        return achados;
+    }
+
+    function procurar() {
+        // as que saíram da página (o Cargo trocou de página): largam-se
+        vivas = vivas.filter(function (a) {
+            if (a.el.isConnected) return true;
+            if (a.olho) a.olho.disconnect();
+            if (a.regua) a.regua.disconnect();
+            return false;
+        });
+        achar(document, []).forEach(function (el) {
+            if (!el.__pragmatipo) montar(el);
+        });
+    }
+
+    var marcada = 0;
+    function procurarDaquiAPouco() {
+        if (marcada) return;
+        marcada = setTimeout(function () { marcada = 0; procurar(); }, 250);
+    }
+
+    window.__pragmatipoAnimacoes = { procurar: procurar, base: BASE };
+
+    // O Cargo injeta os scripts com a página já carregada, e o conteúdo pode
+    // chegar um pouco depois: procura-se já, mais umas vezes a seguir, e
+    // sempre que a página muda.
+    procurar();
+    [150, 600, 1500, 3000].forEach(function (ms) { setTimeout(procurar, ms); });
+    if (window.MutationObserver) {
+        new MutationObserver(procurarDaquiAPouco).observe(document.documentElement, { childList: true, subtree: true });
+    }
+})();
