@@ -30,31 +30,40 @@
     //   empilha  largura (px) abaixo da qual os passos saem da linha única e empilham
     //   duas     largura (px) acima da qual os passos empilhados ficam em duas colunas
     //            (primeiro a da esquerda, de cima para baixo); abaixo dela, numa só
-    //   letra    tamanho dos títulos: mínimo (px), % da largura, máximo (px)
+    //   letra    tamanho dos títulos, em linha: mínimo (px), % da largura, máximo (px)
     //   folga    espaço entre passos, em linha (px)
-    //   rotulo   largura do título, com os passos empilhados (em)
+    //
+    // Nenhum título parte em duas linhas, seja qual for a letra do site: a
+    // barra mede os títulos com a letra que está mesmo a ser usada. Em linha,
+    // a letra desce o que for preciso para o maior título caber na sua coluna,
+    // até LETRA_MINIMA; se nem assim couber, os passos empilham.
     var ANIMACOES = {
         'module': {
             titulo: 'Module production',
             passos: ['Contour', 'Pockets', 'Tabs', 'Magnets', 'Module'],
-            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20, rotulo: 8.5
+            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20
         },
         'stencil': {
             titulo: 'Stencil production',
             passos: ['Outlines', 'Infill', 'Layers', 'Stencil'],
-            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20, rotulo: 8.5
+            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20
         },
         'board': {
             titulo: 'Board production',
             passos: ['Surfacing', 'Pockets', 'Contour', 'Tabs', 'Magnets', 'Board'],
-            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20, rotulo: 8.5
+            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20
         },
         'proofing-press': {
             titulo: 'Proofing press production',
             passos: ['Milling', 'Tabs', 'Dowels', 'Frame', 'Plate', 'Roller', 'Sides', 'Carriage', 'Proofing press'],
-            empilha: 900, duas: 520, letra: [12, 1.05, 16], folga: 14, rotulo: 10.5
+            empilha: 900, duas: 520, letra: [12, 1.05, 16], folga: 14
         }
     };
+
+    var LETRA_MINIMA = 11;      // px: em linha, a letra não desce abaixo disto
+    var LETRA_EMPILHADA = 14;   // px: letra dos passos empilhados
+    var NUMERO = 1.4;           // em: largura reservada ao número do passo
+    var TRACO_MINIMO = 60;      // px: em duas colunas, o traço não fica mais curto do que isto
 
     // Cores da barra: as das animações.
     var TINTA = '#000000';      // passo em curso e traço cheio
@@ -93,8 +102,8 @@
             ':host { display: block; }',
             'iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; }',
             // A família e o peso da letra vêm do site; o resto do texto fica neutro, para a barra não herdar recuos nem maiúsculas.
-            '.barra { display: flex; align-items: flex-end; gap: 20px; padding: 12px 0 0;',
-            '         font-style: normal; letter-spacing: normal; text-transform: none; text-indent: 0; text-align: left; white-space: normal; word-spacing: normal; }',
+            '.barra { position: relative; display: flex; align-items: flex-end; gap: 20px; padding: 12px 0 0;',
+            '         font-style: normal; letter-spacing: normal; text-transform: none; text-indent: 0; text-align: left; white-space: nowrap; word-spacing: normal; }',
             '.pista { flex: 1; min-width: 0; }',
             'ol { display: grid; grid-template-columns: repeat(' + n + ', minmax(0, 1fr)); gap: ' + cfg.folga + 'px; align-items: end; margin: 0; padding: 0; list-style: none; }',
             'li { margin: 0; padding: 0; }',
@@ -103,8 +112,8 @@
             '.passo { display: flex; flex-direction: column; gap: 10px; width: 100%; text-align: left; color: ' + APAGADO + ';',
             '         font-size: var(--letra, 14px); line-height: 1.25; }',
             '.passo[aria-current="step"] { color: ' + TINTA + '; }',
-            '.rotulo { display: flex; overflow: hidden; }',
-            '.num { flex: none; min-width: 1.4em; font-variant-numeric: tabular-nums; }',
+            '.rotulo { display: flex; }',
+            '.num { flex: none; min-width: ' + NUMERO + 'em; font-variant-numeric: tabular-nums; }',
             'b { font-weight: 700; }',
             '.traco { position: relative; display: block; height: 3px; background: ' + CINZA + '; }',
             '.enche { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: ' + TINTA + '; }',
@@ -118,11 +127,14 @@
             '.empilhada .barra { gap: 10px; padding-top: 8px; }',
             '.empilhada ol { grid-template-columns: minmax(0, 1fr); gap: 0; }',
             '.empilhada .passo { flex-direction: row; align-items: center; gap: 12px; min-height: 30px; }',
-            '.empilhada .rotulo { flex: 0 0 ' + cfg.rotulo + 'em; }',
+            '.empilhada .rotulo { flex: 0 0 var(--rotulo, 10.5em); }',
             '.empilhada .traco { flex: 1; }',
             '.empilhada .play { width: 30px; height: 30px; }',
             // Largura intermédia (tablet): duas colunas, a da esquerda primeiro. No prelo dá a base de um lado e o rolo do outro.
-            '.duas ol { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(' + Math.ceil(n / 2) + ', auto); grid-auto-flow: column; column-gap: 24px; }'
+            '.duas ol { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(' + Math.ceil(n / 2) + ', auto); grid-auto-flow: column; column-gap: 24px; }',
+            // Os títulos outra vez, invisíveis e a 100 px: é por eles que se sabe a largura de cada um com a letra do site (ver medir()).
+            '.mede { position: absolute; left: 0; top: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; font-size: 100px; line-height: 1; font-weight: 700; }',
+            '.mede span { display: inline-block; }'
         ].join('\n');
     }
 
@@ -142,13 +154,55 @@
         a.raiz.insertBefore(a.estilo, a.raiz.firstChild);
     }
 
-    // Largura da animação na página: decide se os passos ficam em linha, em duas colunas ou numa só, e o tamanho da letra.
+    // O título mais largo (px), com a letra do site a um dado tamanho. Mede-se ao tamanho que vai ser usado, e não
+    // por regra de três: há letras e sistemas em que a largura não cresce a direito com o tamanho.
+    function tituloMaisLargo(a, letra) {
+        a.mede.style.fontSize = letra + 'px';
+        var maior = 0;
+        for (var i = 0; i < a.medidas.length; i++) maior = Math.max(maior, a.medidas[i].getBoundingClientRect().width);
+        return maior;
+    }
+
+    // Decide se os passos ficam em linha, em duas colunas ou numa só, e o tamanho da letra, de modo que nenhum
+    // título parta em duas linhas. Conta a largura da animação na página e a largura dos títulos com a letra que
+    // o site está a usar (quando a letra do site acaba de carregar, os títulos mudam de largura e mede-se outra vez).
     function medir(a) {
         var w = a.palco.clientWidth;
-        if (!w) return;
-        var empilha = w <= a.cfg.empilha, duas = empilha && w > a.cfg.duas, l = a.cfg.letra;
-        a.palco.className = 'palco' + (empilha ? ' empilhada' : '') + (duas ? ' duas' : '');
-        a.palco.style.setProperty('--letra', (empilha ? 14 : Math.min(l[2], Math.max(l[0], l[1] * w / 100))).toFixed(2) + 'px');
+        if (!w || !a.mede) return;
+        var c = a.cfg, l = c.letra, n = a.passos.length;
+        var modo = '', letra = Math.min(l[2], Math.max(l[0], l[1] * w / 100)), precisa;
+
+        // Em linha: colunas iguais. A letra é a do desenho, ou menor, a que deixa o maior título caber na coluna.
+        if (w > c.empilha) {
+            var coluna = (w - 40 - 20 - (n - 1) * c.folga) / n;
+            var minima = LETRA_MINIMA - (a.modo === 'linha' ? 0.3 : 0);     // quem já está em linha não sai por uma unha
+            for (var k = 0; k < 4 && letra >= minima; k++) {
+                precisa = NUMERO * letra + tituloMaisLargo(a, letra) + 1;
+                if (precisa <= coluna) { modo = 'linha'; break; }
+                letra = Math.floor(letra * coluna / precisa * 100) / 100 - 0.05;    // desce para o que deve caber; confirma-se na volta seguinte
+            }
+        }
+
+        // Empilhados: todos os títulos com a largura do maior, para os traços começarem alinhados.
+        if (!modo) {
+            letra = LETRA_EMPILHADA;
+            var largura = Math.ceil(NUMERO * letra + tituloMaisLargo(a, letra)) + 1;
+            var meia = (w - 30 - 10 - 24) / 2;
+            modo = (w > c.duas && largura + 12 + TRACO_MINIMO <= meia) ? 'duas' : 'uma';
+            a.palco.style.setProperty('--rotulo', largura + 'px');
+        }
+        a.mede.style.fontSize = '';         // de volta ao tamanho de referência: assim só muda de largura quando a letra muda
+        a.modo = modo;
+        a.palco.className = 'palco' + (modo === 'linha' ? '' : ' empilhada') + (modo === 'duas' ? ' duas' : '');
+        a.palco.style.setProperty('--letra', letra.toFixed(2) + 'px');
+    }
+
+    // Mede-se outra vez quando a largura da animação muda e quando os títulos mudam de largura (a letra do site chegou).
+    function vigiar(a) {
+        if (!a.regua) return;
+        a.regua.disconnect();
+        a.regua.observe(a.palco);
+        for (var i = 0; i < a.medidas.length; i++) a.regua.observe(a.medidas[i]);
     }
 
     function novo(tag, classe, pai) {
@@ -195,6 +249,16 @@
             a.parouAPessoa = a.aTocar;
             mandar(a, { cmd: a.aTocar ? 'pause' : 'play' });
         });
+
+        a.mede = novo('div', 'mede', a.barra);
+        a.mede.setAttribute('aria-hidden', 'true');
+        a.medidas = titulos.map(function (titulo) {
+            var s = novo('span', '', a.mede);
+            s.textContent = titulo;
+            return s;
+        });
+        vigiar(a);
+        medir(a);
         pintar(a);
     }
 
@@ -265,16 +329,12 @@
             barra: novo('div', 'barra', palco),
             passo: 0, parte: 0, aTocar: !MOVIMENTO_REDUZIDO,
             // quem pediu menos movimento ao sistema recebe a animação parada: só anda se carregar no botão
-            pronta: false, aVista: false, parouAPessoa: MOVIMENTO_REDUZIDO, pendente: null
+            pronta: false, aVista: false, parouAPessoa: MOVIMENTO_REDUZIDO, pendente: null,
+            passos: [], enche: [], medidas: [], mede: null, modo: ''
         };
+        if (window.ResizeObserver) a.regua = new ResizeObserver(function () { medir(a); });
+        else window.addEventListener('resize', function () { medir(a); });
         fazerBarra(a, cfg.passos);
-        medir(a);
-        if (window.ResizeObserver) {
-            a.regua = new ResizeObserver(function () { medir(a); });
-            a.regua.observe(palco);
-        } else {
-            window.addEventListener('resize', function () { medir(a); });
-        }
 
         if (window.IntersectionObserver) {
             a.olho = new IntersectionObserver(function (entradas) {
@@ -317,6 +377,13 @@
     function procurarDaquiAPouco() {
         if (marcada) return;
         marcada = setTimeout(function () { marcada = 0; procurar(); }, 250);
+    }
+
+    // A letra do site pode chegar depois da barra: quando acaba de carregar, mede-se tudo outra vez.
+    function medirTodas() { vivas.forEach(medir); }
+    if (document.fonts) {
+        if (document.fonts.ready && document.fonts.ready.then) document.fonts.ready.then(medirTodas);
+        if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', medirTodas);
     }
 
     window.__pragmatipoAnimacoes = { procurar: procurar, base: BASE };
