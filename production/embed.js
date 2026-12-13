@@ -14,6 +14,9 @@
 // letra do texto à volta (no Cargo, a Marist). Vista fora do Cargo, fica com
 // a letra que a página tiver.
 //
+// A cena e a barra ficam no mesmo retângulo branco (o fundo das cenas), para
+// se lerem como um só vídeo em páginas que não sejam brancas.
+//
 // Não precisa de CSS no Cargo. Os estilos vivem dentro de uma shadow root,
 // criada por JS: o CSS do site não entra lá e o nosso não sai. O Cargo
 // esvazia os blocos <style> do embed, mas aqui o embed não leva nenhum.
@@ -70,6 +73,13 @@
     var APAGADO = '#767676';    // os outros passos
     var CINZA = '#cfcfcf';      // traço por encher
 
+    // Fundo do conjunto (cena e barra): o branco das cenas. Numa página que não
+    // seja branca, a barra fica dentro do mesmo retângulo da cena e as duas
+    // leem-se como um só vídeo. Por isso a barra leva folga para dentro.
+    var FUNDO = '#ffffff';
+    var FOLGA_BARRA = [12, 20, 18];             // px, em linha: por cima, aos lados, por baixo
+    var FOLGA_BARRA_EMPILHADA = [8, 14, 12];    // px, com os passos empilhados
+
     // Só toca a animação que está à vista: com menos do que esta parte dela
     // no ecrã, pára; ao voltar, segue (a não ser que a pessoa a tenha parado).
     var PARTE_A_VISTA = 0.2;
@@ -100,9 +110,11 @@
     function estilos(cfg, n) {
         return [
             ':host { display: block; }',
-            'iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; }',
+            // Cena e barra no mesmo retângulo branco; o iframe também, para não se ver a página por trás enquanto a cena carrega.
+            '.palco { background: ' + FUNDO + '; }',
+            'iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; background: ' + FUNDO + '; }',
             // A família e o peso da letra vêm do site; o resto do texto fica neutro, para a barra não herdar recuos nem maiúsculas.
-            '.barra { position: relative; display: flex; align-items: flex-end; gap: 20px; padding: 12px 0 0;',
+            '.barra { position: relative; display: flex; align-items: flex-end; gap: 20px; padding: ' + FOLGA_BARRA[0] + 'px ' + FOLGA_BARRA[1] + 'px ' + FOLGA_BARRA[2] + 'px;',
             '         font-style: normal; letter-spacing: normal; text-transform: none; text-indent: 0; text-align: left; white-space: nowrap; word-spacing: normal; }',
             '.pista { flex: 1; min-width: 0; }',
             'ol { display: grid; grid-template-columns: repeat(' + n + ', minmax(0, 1fr)); gap: ' + cfg.folga + 'px; align-items: end; margin: 0; padding: 0; list-style: none; }',
@@ -124,7 +136,7 @@
             '.play[data-estado="parada"] .tocar { display: block; }',
             '.play[data-estado="parada"] .parar { display: none; }',
             // Pouca largura (medir() põe a marca): os passos empilham, um por linha, com o título à esquerda e o traço à direita.
-            '.empilhada .barra { gap: 10px; padding-top: 8px; }',
+            '.empilhada .barra { gap: 10px; padding: ' + FOLGA_BARRA_EMPILHADA[0] + 'px ' + FOLGA_BARRA_EMPILHADA[1] + 'px ' + FOLGA_BARRA_EMPILHADA[2] + 'px; }',
             '.empilhada ol { grid-template-columns: minmax(0, 1fr); gap: 0; }',
             '.empilhada .passo { flex-direction: row; align-items: center; gap: 12px; min-height: 30px; }',
             '.empilhada .rotulo { flex: 0 0 var(--rotulo, 10.5em); }',
@@ -174,7 +186,7 @@
 
         // Em linha: colunas iguais. A letra é a do desenho, ou menor, a que deixa o maior título caber na coluna.
         if (w > c.empilha) {
-            var coluna = (w - 40 - 20 - (n - 1) * c.folga) / n;
+            var coluna = (w - 2 * FOLGA_BARRA[1] - 40 - 20 - (n - 1) * c.folga) / n;     // sem as folgas dos lados, o botão e o espaço até ele
             var minima = LETRA_MINIMA - (a.modo === 'linha' ? 0.3 : 0);     // quem já está em linha não sai por uma unha
             for (var k = 0; k < 4 && letra >= minima; k++) {
                 precisa = NUMERO * letra + tituloMaisLargo(a, letra) + 1;
@@ -187,7 +199,7 @@
         if (!modo) {
             letra = LETRA_EMPILHADA;
             var largura = Math.ceil(NUMERO * letra + tituloMaisLargo(a, letra)) + 1;
-            var meia = (w - 30 - 10 - 24) / 2;
+            var meia = (w - 2 * FOLGA_BARRA_EMPILHADA[1] - 30 - 10 - 24) / 2;
             modo = (w > c.duas && largura + 12 + TRACO_MINIMO <= meia) ? 'duas' : 'uma';
             a.palco.style.setProperty('--rotulo', largura + 'px');
         }
