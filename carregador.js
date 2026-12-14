@@ -1,6 +1,9 @@
 // --- CARREGADOR DO PRAGMATIPO (só para o Cargo) ---
 // No Cargo fica só esta linha, que nunca muda e não tem ?v=:
 //   <script src="https://gelo1996.github.io/sistemamodulardigital/carregador.js"></script>
+// Está em duas páginas: no /play, onde carrega a ferramenta, e na página que
+// tem o link «Let's play» (a Software), onde só abre o ecrã de abertura no
+// clique (ver «O clique no Let's play», mais abaixo).
 // Este ficheiro vai buscar o p5, o JSZip e o script-online.js, por esta ordem.
 // O endereço do script-online.js leva a hora a que a página abriu (?t=…).
 // Assim nem o browser nem o GitHub servem uma cópia antiga: quem abre a página
@@ -11,12 +14,21 @@
 // nova, porque o GitHub manda guardá-lo esse tempo.
 // O Index.html local não o usa: carrega o script.js directamente.
 (function () {
+    var GITHUB = 'https://gelo1996.github.io/sistemamodulardigital/';
+    var PAGINA_DA_FERRAMENTA = /\/play\/?$/;
+    var MINIMO_MS = 5000;           // o ecrã de abertura fica pelo menos isto, desde que aparece
+
+    // Fora do /play, este ficheiro só fica à escuta do clique no link.
+    if (!PAGINA_DA_FERRAMENTA.test(location.pathname)) { escutarOLink(); return; }
+
     // O Cargo corre os scripts da página duas vezes. Só a primeira conta.
     if (window.__pragmatipoCarregador) return;
     window.__pragmatipoCarregador = true;
 
-    var GITHUB = 'https://gelo1996.github.io/sistemamodulardigital/';
-    var abertura = mostrarAbertura();
+    // Se o ecrã de abertura já apareceu no clique do «Let's play», é esse que fica.
+    var abertura = window.__pragmatipoAbertura;
+    if (!abertura || !abertura.aberta()) abertura = mostrarAbertura();
+    abertura.ficou = true;
 
     var ficheiros = [];
     if (typeof window.p5 === 'undefined') ficheiros.push('https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js');
@@ -46,6 +58,33 @@
         abertura.fecharQuandoDesenhar();
     };
 
+    // --- O CLIQUE NO «LET'S PLAY» ---
+    // O Cargo muda de página sem a recarregar. No clique esvazia logo a página,
+    // e só uns 0,6 s depois corre este ficheiro no /play: entretanto via-se só o
+    // fundo da página inicial. Por isso este ficheiro também está na página do
+    // link, e o ecrã de abertura aparece no próprio clique. Fica no body, que o
+    // Cargo não esvazia ao mudar de página, e o carregador do /play continua com
+    // ele em vez de abrir outro.
+    function escutarOLink() {
+        if (window.__pragmatipoLink) return;     // a segunda corrida do Cargo
+        window.__pragmatipoLink = true;
+        document.addEventListener('click', function (e) {
+            // Com uma tecla carregada, o link abre noutro separador ou janela.
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+            if (!a || (a.target && a.target !== '_self') || a.origin !== location.origin) return;
+            if (!PAGINA_DA_FERRAMENTA.test(a.pathname)) return;
+            // A ferramenta já foi carregada nesta janela, ou o ecrã já está aberto.
+            if (window.__pragmatipoCarregador) return;
+            if (window.__pragmatipoAbertura && window.__pragmatipoAbertura.aberta()) return;
+            var abertura = mostrarAbertura();
+            window.__pragmatipoAbertura = abertura;
+            // Se o /play não chegar a correr o carregador (a mudança de página
+            // falhou), o ecrã não fica a tapar o site.
+            setTimeout(function () { if (!abertura.ficou) abertura.fechar(); }, 15000);
+        }, true);
+    }
+
     // --- ECRÃ DE ABERTURA ---
     // O fundo cinzento da ferramenta e, ao meio, uma caixa com as medidas da
     // caixa do código de acesso (a que aparece a seguir). O nome fica no canto
@@ -53,7 +92,7 @@
     // Pragmatipo encaixados ao acaso, como no fundo da página inicial. A margem
     // é igual nos quatro lados: o topo das maiúsculas do nome, a linha de base
     // da frase e os módulos ficam todos a MARGEM das bordas. Sai quando a
-    // ferramenta desenha pela primeira vez.
+    // ferramenta já desenhou e o ecrã está aberto há MINIMO_MS.
     // O p5 mostra «Loading...» no canto enquanto carrega os SVG, a não ser que
     // a página já tenha um elemento com o id p5_loading. Este fica escondido e o
     // p5 apaga-o quando acaba.
@@ -69,10 +108,13 @@
         // fazem o mesmo.
         var CORTA = CSS.supports && CSS.supports('text-box', 'trim-both cap alphabetic');
 
-        var esconderLoading = document.createElement('div');
-        esconderLoading.id = 'p5_loading';
-        estilo(esconderLoading, { 'display': 'none' });
-        document.body.appendChild(esconderLoading);
+        if (!document.getElementById('p5_loading')) {
+            var esconderLoading = document.createElement('div');
+            esconderLoading.id = 'p5_loading';
+            estilo(esconderLoading, { 'display': 'none' });
+            document.body.appendChild(esconderLoading);
+        }
+        var desde = Date.now();
 
         var fundo = document.createElement('div');
         fundo.id = 'pragmatipo-abertura';
@@ -119,7 +161,9 @@
         document.body.appendChild(fundo);
         encaixarModulos(desenho);
 
-        return {
+        var abertura = {
+            ficou: false,                // o carregador do /play já ficou com este ecrã
+            aberta: function () { return fundo.isConnected; },
             // Um dos ficheiros não veio (sem rede, ou o GitHub em baixo): a frase
             // passa a aviso e ocupa a largura toda.
             falhou: function () {
@@ -127,15 +171,19 @@
                 frase.textContent = 'Pragmatipo could not load. Check your connection and reload the page.';
                 estilo(frase, { 'color': '#c00', 'white-space': 'normal', 'right': MARGEM + 'px', 'line-height': '1.3' });
             },
+            fechar: function () {
+                estilo(fundo, { 'transition': 'opacity 250ms ease', 'opacity': '0' });
+                setTimeout(function () { fundo.remove(); }, 300);
+            },
             fecharQuandoDesenhar: function () {
                 var espera = setInterval(function () {
-                    if (!(window.frameCount >= 1)) return;
+                    if (!(window.frameCount >= 1) || Date.now() - desde < MINIMO_MS) return;
                     clearInterval(espera);
-                    estilo(fundo, { 'transition': 'opacity 250ms ease', 'opacity': '0' });
-                    setTimeout(function () { fundo.remove(); }, 300);
+                    abertura.fechar();
                 }, 50);
             }
         };
+        return abertura;
     }
 
     // Tudo com !important e por JS, porque o Cargo esvazia os blocos <style>.
