@@ -11,11 +11,11 @@ var BASE_PATH = IS_LOCAL
 // --- SISTEMA DE POP-UP (MODAL) E RODAPÉ ---
 var showShortcutsModal = false;
 var suppressDrawUntilRelease = false; // impede que o clique que fecha o modal desenhe no artboard
+var frameDoClique = null;   // o frame em que o botão esquerdo do rato desceu na prancheta (ver o princípio do mouseReleased)
 // O mousedown deste gesto fechou a faixa da palavra ou o manual: o contextmenu
 // que vem a seguir (o Ctrl+clique do Mac) não abre o menu onde eles estavam.
 var cliqueFechouSobreposicao = false;
 var btnAtalhos = { x: 0, y: 0, w: 100, h: 30 };
-var btnFlip = { x: 0, y: 0, w: 30, h: 30 }; // na barra de cima, a seguir à rotação
 var btnHome = { x: 0, y: 0, w: 30, h: 30 }; // Voltar a pragmatipo.pt
 var btnRodarEsq = { x: 0, y: 0, w: 26, h: 34 }; // seta anti-horária
 var btnRodarDir = { x: 0, y: 0, w: 26, h: 34 }; // seta horária
@@ -24,6 +24,14 @@ var btnRodarDir = { x: 0, y: 0, w: 26, h: 34 }; // seta horária
 function dentroDe(b) {
     return mouseX > b.x - b.w / 2 && mouseX < b.x + b.w / 2 &&
            mouseY > b.y - b.h / 2 && mouseY < b.y + b.h / 2;
+}
+// Os dois botões do fim da lista das letras (a Preview word e a Preview
+// alphabet) respondem desde que se veja pelo menos metade deles (decisão do
+// Ângelo, 2/Dez: a 1440×900 o último da lista ficava meio à vista e não
+// respondia), e só na parte que se vê: o resto está por baixo da barra de cima
+// ou do rodapé da barra lateral. `yMin` e `yMax`: os limites da lista.
+function naParteAVista(b) {
+    return dentroDe(b) && mouseY > b.yMin && mouseY < b.yMax;
 }
 var alphabetScrollY = 0;
 var modalScrollY = 0;    // posição do scroll dentro do modal
@@ -62,19 +70,16 @@ var currentArtboard = 'Formato 1 (690x990px)';
 var modulesFill = [];
 var moduleSVGStringsFill = [];
 var redModulesFill = [];
-var blueModulesFill = [];
 
 // --- VARIÁVEIS BASE PARA O MODO DOTTED ---
 var modulesDotted = [];
 var moduleSVGStringsDotted = [];
 var redModulesDotted = [];
-var blueModulesDotted = [];
 
 // --- VARIÁVEIS ATIVAS (As que o P5 usa a cada frame) ---
 var modules = [];
 var moduleSVGStrings = [];
 var redModules = [];
-var blueModules = [];
 
 var currentVisualTheme = 'fill'; // Controla qual o array acima está ativo
 var currentGridStyle = 'lines'; // <-- NOVA VARIÁVEL: Pode ser 'lines' ou 'dots'
@@ -97,8 +102,9 @@ var charButtonSize = 30;
 
 var centerX, centerY;
 var availableW, availableH;
-var uiSlider = { x: 0, y: 0, w: 100, min: 5, max: 60, step: 5 };
-var isDraggingSlider = false;
+// O zoom é o tileSize (os píxeis de uma quadrícula), entre estes dois.
+var ZOOM_MINIMO = 5, ZOOM_MAXIMO = 60;
+var arrastoDoZoom = null;   // a lupa com o botão em baixo (ver A LUPA)
 var panX = 0; // NOVA: Movimento da câmara em X
 var panY = 0; // NOVA: Movimento da câmara em Y
 
@@ -121,6 +127,9 @@ var characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".split("");
 // '@CARTAZ3'… A entrada de cada um no storedCharacters leva também o nome que
 // a pessoa lhe deu (`nome`) e o formato da folha (`formato`, `landscape`): cada
 // cartaz tem o seu, e o alfabeto o dele, à parte.
+// Desde 30/Nov cada cartaz pode ter até nove versões, como as letras
+// ('@CARTAZ.2' … '@CARTAZ7.9'): ver o bloco «VERSÕES DE CADA LETRA E DE CADA
+// CARTAZ», junto do versoesDaLetra.
 var CHAVE_CARTAZ = '@CARTAZ';
 var modoCartaz = false;
 var charAntesDoCartaz = 'A';
@@ -147,25 +156,52 @@ var isOverlapMode = false; // Por defeito, a colisão está ligada
 var telaPorEscolher = true;
 
 function escolherTela(char) {
+    // `char` é sempre uma letra da barra lateral; a tela aberta pode ser uma
+    // versão dela ('A.2'), e é a mesma letra.
+    var mesmaLetra = letraDaTela(currentChar) === char;
     // Com a letra já à vista, o clique não faz nada ao desenho (como no
     // escolherCartaz). Recarregá-la repunha a última cópia guardada, que só se
     // actualiza ao mudar de letra, ao desfazer ou ao exportar: o que se tinha
     // desenhado desde aí desaparecia.
-    var jaAberta = !telaPorEscolher && char === currentChar;
-    telaPorEscolher = false;
+    var jaAberta = !telaPorEscolher && mesmaLetra;
     if (jaAberta) return;
-    if (char === currentChar) loadCharacter(char);   // a primeira escolha, ao entrar: o switchCharacter ignorava
-    else switchCharacter(char);
+    // A meio de um gesto as peças andam fora do tabuleiro, e o saveCharacter
+    // gravava a letra sem elas.
+    if (!podeTrocarDeTela()) return;
+    telaPorEscolher = false;
+    // A primeira escolha, ao entrar, reabre a versão em que se estava (o
+    // switchCharacter ignorava a mesma tela). Noutra letra abre-se a versão
+    // ligada: é a que a miniatura clicada mostra.
+    if (mesmaLetra) loadCharacter(currentChar);
+    else switchCharacter(telaLigada(char));
 }
 
 // --- SISTEMA DE GUIAS TIPOGRÁFICAS ---
-// Valor de selectedModule para a ferramenta das guias. Fica fora da gama das
-// outras (-1 borracha, -2 mover, -3 câmara, >=0 módulo da paleta) e todos os
-// ramos que testam selectedModule são comparações exactas, por isso passa por
-// eles sem desenhar, sem apagar e sem seleccionar — que é o que se quer.
-var FERRAMENTA_GUIAS = -4;
+// Não há ferramenta delas (até 28/Nov havia): arrastam-se com o Move /
+// Select, quando estão à vista e desbloqueadas, fora das peças (ver guiaEm).
+// A pílula das guias, na barra por baixo de cada folha da letra (até 30/Nov,
+// o controlo Guides da linha das ferramentas), mostra-as e esconde-as, e
+// bloqueia-as e desbloqueia-as (ver desenharPilulaDasGuias e escolherNasGuias).
+// As duas coisas são independentes: esconder não mexe no bloqueio. Ambas
+// ficam entre visitas (guardarGuias).
 var showGuides = false;
+var guiasBloqueadas = false;
 var draggedGuide = null;
+// A folha (a chave da versão: 'A', 'A.2'…) onde a guia em arrasto foi
+// apanhada: o arrasto conta a partir dela (ver moverGuiaArrastada). A chave, e
+// não píxeis: o C, o F e o Espaço (a Mão) mudam o panX e o tileSize a meio do
+// gesto, e por isso a folha é lida outra vez em cada frame.
+var guiaArrastadaTela = null;
+// Onde o ponteiro carregou na guia, a que distância da linha (em quadrículas,
+// para continuar certa depois do C e do F) e se já andou o bastante para a
+// mexer: um clique ou um toque sem arrastar nunca a muda de sítio (na folha de
+// outra versão, abre essa versão ao largar: ver mouseReleased), e a guia não
+// salta para a linha mais perto do ponteiro ao ser apanhada (ver apanharGuia e
+// moverGuiaArrastada). null fora do arrasto.
+var guiaArrastoDesde = null;
+// Quanto o ponteiro tem de andar (em px do ecrã) para a guia começar a seguir
+// o rato ou a caneta; com o dedo, o LIMIAR_DO_ARRASTO dos toques.
+var LIMIAR_DA_GUIA = 4;
 var guidesY = {
     ascender: GRID_CY - 12,
     capHeight: GRID_CY - 8,
@@ -177,9 +213,26 @@ var guidesX = {
     left: GRID_CX - 6,
     right: GRID_CX + 6
 };
+// As guias pela ordem em que estão na folha, que nunca muda (de cima para
+// baixo, e da esquerda para a direita), e a cor e o nome de cada uma (os
+// nomes estão na legenda do canto: ver desenharLegendaDasGuias).
+var ORDEM_GUIAS_Y = ['ascender', 'capHeight', 'xHeight', 'baseline', 'descender'];
+var ORDEM_GUIAS_X = ['left', 'right'];
+var CORES_DAS_GUIAS = {
+    ascender: [220, 100, 150], capHeight: [180, 120, 200], xHeight: [100, 150, 220],
+    baseline: [0, 200, 150], descender: [220, 150, 80], left: [255, 150, 0], right: [255, 150, 0]
+};
+var NOMES_DAS_GUIAS = {
+    ascender: "Ascender", capHeight: "Cap height", xHeight: "X-height",
+    baseline: "Baseline", descender: "Descender", left: "Left", right: "Right"
+};
 
 // Estado
-var selectedModule = 0;
+// A ferramenta: um módulo da paleta (0 ou mais), a borracha (-1), o Move / select
+// (-2), a Mão (-3) ou a lupa (-4). Ao entrar, e ao abrir um projecto, é o Move /
+// select (pedido do Ângelo, 7/Dez). Até aí era o módulo 02 (o 0 desta lista), e o
+// primeiro clique na folha pousava-o.
+var selectedModule = -2;
 var currentRotation = 0;
 
 // --- BOUNDING BOX COM PUNHO DE ROTAÇÃO ---
@@ -197,7 +250,7 @@ var rotateHandleAngle = -90;       // onde o punho está, em graus (-90 = topo)
 var EM_MAC = /Mac|iPod|iPhone|iPad/.test(navigator.platform || '');
 var TECLA_CMD = EM_MAC ? 'Cmd' : 'Ctrl';
 var TECLA_ALT = EM_MAC ? 'Option' : 'Alt';
-var hoveringRotateHandle = false;  // para o cursor reagir
+var hoveringRotateHandle = false;  // o ponteiro está sobre o punho de rodar
 
 // --- VARIÁVEIS DE SELEÇÃO E DRAG & DROP ---
 var selectedObjects = [];
@@ -213,6 +266,15 @@ var dragEspelhosLevantados = [];
 // E, por peça da selecção, o espelho levantado de cada tipo (V, H, VH): o
 // espelho novo que lhe toma o lugar herda os grupos dele (gruposNoCompleto).
 var dragParceirosPorPeca = [];
+// As peças da selecção levantadas do tabuleiro ao começar o arrasto, com o
+// lugar de cada uma na lista (levantarPecas): com o Option, voltam tal e qual
+// antes de a cópia pousar (ver o largar do arrasto).
+var dragSelecaoLevantada = [];
+// O Option (Alt) agora, a meio de um arrasto: carregado em qualquer momento
+// antes de largar, o arrasto é uma cópia, como no Illustrator (pedido do
+// Ângelo, 1/Dez: só funcionava carregado antes do clique). Lido do evento de
+// cada movimento e das teclas; o que vale é o do largar.
+var altAgora = false;
 var selectionBox = { active: false, startX: 0, startY: 0, currentX: 0, currentY: 0 };
 
 function preload() {
@@ -251,17 +313,95 @@ function preload() {
     toolIcons.copiar = loadImage(BASE_PATH + 'copy.svg', null, function () {});
     toolIcons.lapis = loadImage(BASE_PATH + 'pencil.svg', null, function () {});
     toolIcons.moverTela = loadImage(BASE_PATH + 'mover-tela.svg');
+    toolIcons.lupa = loadImage(BASE_PATH + 'lupa.svg', null, function () {});   // 8/Dez, também com aviso
 
     toolIcons.importar = loadImage(BASE_PATH + 'importar.svg');
     toolIcons.guardar = loadImage(BASE_PATH + 'guardar.svg');
     toolIcons.exportarLetra = loadImage(BASE_PATH + 'exportar-letra.svg');
-    toolIcons.exportarAlfabeto = loadImage(BASE_PATH + 'exportar-alfabeto.svg');
+    // O «files» da Phosphor, no lugar do exportar-alfabeto.svg feito no
+    // Illustrator (escolha do Ângelo, 30/Nov). Com aviso de falha (ver abaixo).
+    toolIcons.exportarAlfabeto = loadImage(BASE_PATH + 'files.svg', null, function () {});
     toolIcons.exportarZip = loadImage(BASE_PATH + 'exportar-zip.svg');
 
     toolIcons.rodarEsq = loadImage(BASE_PATH + 'arrow-counter-clockwise.svg');
     toolIcons.rodarDir = loadImage(BASE_PATH + 'arrow-clockwise.svg');
 
-    toolIcons.sobrepor = loadImage(BASE_PATH + 'sobrepor.svg'); // Garante que tens este ficheiro
+    // Os ícones da Phosphor (Regular) que o Ângelo foi buscar a 30/Nov, para os
+    // que eram desenhados à mão no código, e o F espelhado do Flip (flip.svg,
+    // desenhado nesse dia no mesmo traço: a Phosphor não tem a letra F). Todos
+    // com aviso de falha, como o copy e o pencil: se faltarem (por exemplo,
+    // ainda não postos no GitHub), a ferramenta arranca na mesma e fica o
+    // desenho de antes (ver iconeCarregado).
+    toolIcons.olho = loadImage(BASE_PATH + 'eye.svg', null, function () {});
+    toolIcons.olhoFechado = loadImage(BASE_PATH + 'eye-slash.svg', null, function () {});
+    toolIcons.cadeadoAberto = loadImage(BASE_PATH + 'lock-open.svg', null, function () {});
+    toolIcons.cadeado = loadImage(BASE_PATH + 'lock.svg', null, function () {});
+    toolIcons.mais = loadImage(BASE_PATH + 'plus.svg', null, function () {});
+    toolIcons.flip = loadImage(BASE_PATH + 'flip.svg', null, function () {});
+    toolIcons.folha = loadImage(BASE_PATH + 'rectangle.svg', null, function () {});
+    toolIcons.folhaTracejada = loadImage(BASE_PATH + 'rectangle-dashed.svg', null, function () {});
+    toolIcons.setaBaixo = loadImage(BASE_PATH + 'caret-down.svg', null, function () {});
+    toolIcons.setaDireita = loadImage(BASE_PATH + 'caret-right.svg', null, function () {});
+    toolIcons.visto = loadImage(BASE_PATH + 'check.svg', null, function () {});
+    // O «squares-four», do botão Projects (7/Dez: ver PROJECTOS).
+    toolIcons.projectos = loadImage(BASE_PATH + 'projectos.svg', null, function () {});
+    // O palette.svg deixou de se pedir a 1/Dez: o botão da cor passou a ser a
+    // palavra «Colour» com um interruptor (ver desenharBotaoDaCor).
+}
+
+// Um ícone que chegou mesmo: o p5 dá uma imagem de 1 × 1 quando o ficheiro
+// falha (ver o carregamento, com aviso de falha).
+function iconeCarregado(img) { return !!img && img.width > 1; }
+
+// Um ícone da pasta data/ centrado em (x, y), com lado `lado`, na cor `cor`, e
+// rodado `angulo` graus. Devolve false se o ícone não chegou: aí quem chama
+// desenha o de antes.
+//
+// Os SVG são pretos, e o tint do p5 multiplica as cores: preto vezes verde dá
+// preto, só a transparência pega (é por isso que os ícones da barra de cima
+// ficam sempre pretos, e o verde da ferramenta activa vem da caixa). Aqui, onde
+// a cor diz alguma coisa — a opção escolhida das guias, a folha escolhida, o
+// visto —, usa-se uma cópia do ícone pintada na cor pedida (ver iconeNaCor).
+function desenharIconeDaPasta(img, x, y, lado, cor, angulo) {
+    if (!iconeCarregado(img)) return false;
+    var pintado = iconeNaCor(img, cor);
+    push();
+    translate(x, y);
+    if (angulo) rotate(angulo);
+    if (pintado) {
+        drawingContext.drawImage(pintado, -lado / 2, -lado / 2, lado, lado);
+    } else {
+        imageMode(CENTER);
+        tint(cor);
+        image(img, 0, 0, lado, lado);
+    }
+    pop();
+    return true;
+}
+
+// Uma cópia do ícone com a forma e a transparência dele, toda na cor pedida
+// (pintada por cima com «source-in»). Feita uma vez por ícone e por cor, e
+// guardada. null se não houver onde a fazer (sem a tela do ícone).
+var iconesPintados = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+function iconeNaCor(img, cor) {
+    var fonte = img && img.canvas;
+    if (!fonte || !fonte.width || !iconesPintados || typeof document === 'undefined') return null;
+    var r = red(cor), gr = green(cor), b = blue(cor), a = alpha(cor);
+    var chave = r + ',' + gr + ',' + b + ',' + a;
+    var porCor = iconesPintados.get(img);
+    if (!porCor) { porCor = {}; iconesPintados.set(img, porCor); }
+    var c = porCor[chave];
+    if (!c || c.width !== fonte.width || c.height !== fonte.height) {
+        c = document.createElement('canvas');
+        c.width = fonte.width; c.height = fonte.height;
+        var ctx = c.getContext('2d');
+        ctx.drawImage(fonte, 0, 0);
+        ctx.globalCompositeOperation = 'source-in';
+        ctx.fillStyle = 'rgba(' + r + ',' + gr + ',' + b + ',' + (a / 255) + ')';
+        ctx.fillRect(0, 0, c.width, c.height);
+        porCor[chave] = c;
+    }
+    return c;
 }
 
 function updateArtboardBounds() {
@@ -301,7 +441,9 @@ function isObjInsideArtboard(obj) {
     return true;
 }
 
-// Ao mudar de formato/orientação, apaga (com undo por letra) os módulos que ficam fora da folha
+// Ao mudar de formato/orientação, apaga os módulos que ficam fora da folha,
+// com um Cmd+Z por letra (ou pelo cartaz), que as repõe em todas as versões
+// dela (ver cleanupOutOfBoundsModules).
 // Uma vez por visita, e não guardado: o aviso é para não apanhar ninguém
 // desprevenido, não para ser lido sempre. Recomeça a cada visita porque é aí
 // que se volta a mexer em trabalho que se tinha esquecido.
@@ -309,10 +451,11 @@ function isObjInsideArtboard(obj) {
 // não é aceitar que as 36 letras passem a ser aparadas sem pergunta.
 var jaAvisouDaFolha = { alfabeto: false, cartaz: false };
 
-// As telas a que a folha actual se aplica: no alfabeto, as 36 letras, que
-// partilham o formato; no cartaz, só o cartaz aberto, que tem o seu.
+// As telas a que a folha actual se aplica: no alfabeto, as 36 letras com
+// todas as versões, que partilham o formato; no cartaz, o cartaz aberto, que
+// tem o seu, com todas as versões dele, que o partilham.
 function telasDaFolha() {
-    return modoCartaz ? [currentChar] : characters;
+    return modoCartaz ? versoesDaLetra(letraDaTela(currentChar)) : telasDoAlfabeto();
 }
 
 // Quanto se perderia se a folha mudasse agora. Percorre exactamente o que o
@@ -341,10 +484,13 @@ function aplicarMudancaDeFolha(mudar, repor) {
     // diz o manual, o alfabeto e os cartazes guardam cada um a sua. Só os que
     // têm desenho e cabem nesta folha: um vazio, ou um vindo de um ficheiro
     // desenhado noutra folha, continua a seguir o alfabeto até ser aberto.
+    // Com todas as versões dele, que têm o formato do cartaz.
     if (!modoCartaz) {
         listaDeCartazes().forEach(function (k) {
             var e = storedCharacters[k];
-            if (!temFormatoProprio(e) && e.objects.length > 0 && e.objects.every(isObjInsideArtboard)) {
+            var pecas = [];
+            versoesDaLetra(k).forEach(function (kv) { pecas = pecas.concat(storedCharacters[kv].objects); });
+            if (!temFormatoProprio(e) && pecas.length > 0 && pecas.every(isObjInsideArtboard)) {
                 e.formato = currentArtboardIdx;
                 e.landscape = isLandscape;
             }
@@ -356,12 +502,22 @@ function aplicarMudancaDeFolha(mudar, repor) {
 
     var fora = contarForaDoArtboard();
     if (fora.modulos > 0 && !jaAvisouDaFolha[contexto]) {
-        var quais = modoCartaz ? '"' + nomeDoCartaz(currentChar) + '"' : fora.chars.join(', ');
+        // As versões pelo nome que a pessoa vê (A.1, A.2; "Poster 1.2"), também
+        // a única que resta quando não é a número 1 (só a A.3: «A.3»; ver
+        // nomeParaMostrar); uma letra sem versões continua a ser só a letra, e
+        // um cartaz o nome dele.
+        var quais = fora.chars.map(function (k) {
+            return modoCartaz ? '"' + nomeParaMostrar(k) + '"' : nomeParaMostrar(k);
+        }).join(', ');
+        // Desde 3/Dez, um só Cmd+Z repõe o que cada letra (ou o cartaz) perdeu,
+        // em todas as versões dela (ver cleanupOutOfBoundsModules); até aí era
+        // um em cada versão, e o aviso dizia «one at a time».
         var msg = 'This sheet is smaller. ' + fora.modulos +
                   (fora.modulos === 1 ? ' module that falls' : ' modules that fall') +
                   ' outside will be deleted, in: ' + quais +
-                  (modoCartaz ? '.\n\nThey can be recovered with undo, on a sheet where they fit.\n\n'
-                              : '.\n\nEach letter can be recovered one at a time with undo, on a sheet where they fit.\n\n') +
+                  (modoCartaz && fora.chars.length < 2 ? '.\n\nThey can be recovered with undo, on a sheet where they fit.\n\n'
+                   : modoCartaz ? '.\n\nThey can be recovered with one undo, on a sheet where they fit.\n\n'
+                   : '.\n\nEach letter, with all its versions, can be recovered with its own undo, on a sheet where they fit.\n\n') +
                   'This is only asked once — after this, changing sheet trims straight away.\n\nContinue?';
         if (!perguntar(msg)) {
             repor();
@@ -374,14 +530,20 @@ function aplicarMudancaDeFolha(mudar, repor) {
     }
 
     cleanupOutOfBoundsModules();
+    // As guias passam a caber na folha nova do alfabeto (ver
+    // encaixarGuiasNaFolha). No cartaz não: a folha é a dele, e a do alfabeto
+    // fica como estava.
+    if (!modoCartaz && encaixarGuiasNaFolha()) guardarGuias();
     // No cartaz, o formato pertence ao cartaz aberto: fica gravado na entrada
-    // dele, e o alfabeto continua com o seu.
-    if (modoCartaz && storedCharacters[currentChar]) {
-        storedCharacters[currentChar].formato = currentArtboardIdx;
-        storedCharacters[currentChar].landscape = isLandscape;
+    // dele (a da versão 1, também com outra versão aberta: as versões
+    // partilham-no), e o alfabeto continua com o seu.
+    var doCartaz = modoCartaz ? storedCharacters[letraDaTela(currentChar)] : null;
+    if (doCartaz) {
+        doCartaz.formato = currentArtboardIdx;
+        doCartaz.landscape = isLandscape;
         guardarTrabalho();   // um cartaz vazio não mexe na assinatura do autosave
     }
-    panX = 0; panY = 0; calculateLayout();
+    centrarAFolha();
     return true;
 }
 
@@ -389,6 +551,12 @@ function cleanupOutOfBoundsModules() {
     saveCharacter(currentChar); // garante que a letra atual está na memória antes do varrimento
 
     var telas = telasDaFolha();
+    // Um passo do histórico por letra (ou pelo cartaz) que perde peças, com as
+    // versões dela que as perdem: um Cmd+Z repõe-nas todas (decisão do Ângelo,
+    // 3/Dez: o histórico é da letra; até aí era um passo em cada versão). No
+    // alfabeto, as letras que não estão abertas também ganham o seu (o Cmd+Z
+    // delas espera que se abram).
+    var porBase = {}, bases = [];
     for (var i = 0; i < telas.length; i++) {
         var char = telas[i];
         var store = storedCharacters[char];
@@ -397,13 +565,23 @@ function cleanupOutOfBoundsModules() {
         var inside = store.objects.filter(isObjInsideArtboard);
         if (inside.length === store.objects.length) continue; // nada fora, nada a fazer
 
-        // Regista o undo desta letra antes de apagar (mesma regra do saveHistory)
-        if (store.history.length >= 15) store.history.shift();
-        store.history.push(JSON.parse(JSON.stringify(store.objects)));
-        store.redoHistory = [];
+        var b = letraDaTela(char);
+        if (!porBase[b]) { porBase[b] = []; bases.push(b); }
+        porBase[b].push({ entrada: store, objects: JSON.parse(JSON.stringify(store.objects)) });
 
         store.objects = inside;
     }
+    // O passo é da versão que perdeu peças: a aberta, se perdeu; senão, a
+    // primeira que perdeu. O Cmd+Z abre-a e trá-la para a vista antes de as
+    // repor, como nos outros passos (o princípio aprovado pelo Ângelo a 3/Dez:
+    // o Cmd+Z abre a versão do passo). Até 6/Dez ficava a aberta na altura,
+    // que podia não ter perdido nada (ou nenhuma, nas letras fechadas), e com
+    // zoom alto as peças voltavam fora da vista: parecia que não fazia nada.
+    bases.forEach(function (b) {
+        var aberta = entradaAbertaDe(b), dela = porBase[b].some(function (f) { return f.entrada === aberta; });
+        var e = dela ? aberta : porBase[b][0].entrada;
+        novoPasso({ base: b, tipo: 'folha', fotos: porBase[b], aqui: e, ali: e });
+    });
 
     // Recarrega a letra atual, que pode ter perdido módulos
     placedObjects = JSON.parse(JSON.stringify(storedCharacters[currentChar].objects));
@@ -438,12 +616,23 @@ function forceCanvasLayout(cnv) {
         nodes[i].style.setProperty('margin', '0', 'important');
         nodes[i].style.setProperty('padding', '0', 'important');
         nodes[i].style.setProperty('overflow', 'hidden', 'important');
+        // Os atalhos de teclado do Cargo para quem visita o site estão à
+        // escuta na janela: Shift+A e Shift+E abrem o editor do Cargo (a
+        // ferramenta saía da página ao exportar com o atalho — só online,
+        // visto a 27/Nov em pragmatipo.pt/play), o Esc pode levar à página
+        // inicial por trás do canvas e as setas e o R a outras páginas. O
+        // Cargo ignora a tecla quando o alvo tem a classe mcforms-wrapper,
+        // que no código dele não faz mais nada. No localhost não há Cargo.
+        nodes[i].classList.add('mcforms-wrapper');
     }
+    if (el) el.classList.add('mcforms-wrapper');
 }
 
 function setup() {
+    fotografarMemoria();   // a memória de uma página acabada de abrir (ver PROJECTOS)
     // Desenha à resolução real do ecrã (Retina = 2x): sem isto, o p5 pode
-    // renderizar a 1x e o texto/linhas ficam com ar pixelizado.
+    // renderizar a 1x e o texto/linhas ficam com ar pixelizado. Se ela mudar
+    // depois (zoom do Safari, outro ecrã), o acompanharDensidadeDoEcra segue-a.
     pixelDensity(displayDensity());
     var cnv = createCanvas(windowWidth, windowHeight);
     forceCanvasLayout(cnv);
@@ -463,11 +652,9 @@ function setup() {
 
     for (var i = 0; i < 22; i++) {
         redModulesFill[i] = createRedVersion(modulesFill[i]);
-        blueModulesFill[i] = createBlueVersion(modulesFill[i]);
         // Com o texto já aqui: se a repintura de algum falhar, o realce mantém os pontos.
         var textoDot = moduleSVGStringsDotted[i] && moduleSVGStringsDotted[i].join ? moduleSVGStringsDotted[i].join('\n') : '';
         redModulesDotted[i] = createRedVersion(modulesDotted[i], textoDot);
-        blueModulesDotted[i] = createBlueVersion(modulesDotted[i], textoDot);
     }
     repintarSVGsSemTamanho();   // o Safari pinta-os com o tamanho errado (ver a função)
 
@@ -478,20 +665,72 @@ function setup() {
     initAllCharacters();
     loadCharacter("A");
 
-    recuperarGuias();   // antes do trabalho: as guias não dependem dele
-
-    // Devolve o trabalho da sessão anterior, se existir
-    if (recuperarTrabalho()) {
-        avisoRecuperado = 300;              // ~5 segundos de nota no canto
-        ultimaAssinatura = assinaturaDoTrabalho();
-        calculateLayout();
+    // O trabalho e as guias de cada projecto entram quando ele se abre (desde
+    // 7/Dez: ver abrirProjecto), e não aqui: primeiro sabe-se quem é e qual
+    // deles. A consulta não tem projectos, e fica com as guias deste browser,
+    // como sempre.
+    if (MODO_CONSULTA) {
+        recuperarGuias();
+        if (encaixarGuiasNaFolha()) guardarGuias();
     }
+    ajustarZoomDeArranque();
 
     aplicarTipoDeLetraDoSite();
     // Num telemóvel não se entra: só o aviso, e nada é recolhido (sem portão
     // não há participante nem sessão, e sem sessão nada é enviado).
     if (eTelemovel()) { mostrarAvisoTelemovel(); noLoop(); return; }
+    pedirIconesDoMenu();
     iniciarPortao();   // o manual só abre depois do portão
+}
+
+// O zoom de arranque (decisão do Ângelo, 1/Dez, da revisão de 30/Nov): até aí
+// era sempre 15, e em portáteis de 1280 × 700 ou 1366 × 768 (com o F2 ou o F3)
+// e no iPad deitado a barra por baixo da folha (as guias, o «Colour», o Flip)
+// ficava fora da vista ou por baixo da barra de toque, onde não se lhe chega
+// (até 30/Nov estas coisas estavam na barra de cima). Agora desce até a folha
+// aberta caber inteira, com o cabeçalho por cima (26: 20 de altura e 6 de
+// distância, à escala da interface), as duas linhas da barra por baixo (50: 6,
+// 20, 4 e 20; era uma só, 26, até 7/Dez) e 13 de folga, entre a barra de cima e
+// o fundo da janela — no tablet, a barra de toque, que está sempre à vista (40,
+// a 14 do fundo; ver barraDeToque). A folha fica ao meio desse espaço, como
+// sempre; numa janela baixa, sobe só o que for preciso para a barra, que é mais
+// alta do que o cabeçalho, ficar também a 13 do fundo. Conta a folha onde ela
+// está mesmo: com um número ímpar de quadrículas, tem mais uma por baixo do
+// meio do que por cima (ver updateArtboardBounds). No tablet,
+// fica fora da coluna das notas da direita (a caixa das camadas em cima, a
+// legenda das guias e a miniatura em baixo, 120 + 13): o toque que lá cai é
+// das notas (sobreNotasDoCanto), e os botões da folha debaixo delas não
+// respondiam (no iPad mini ao alto, em F3 com a cor ligada, os cinco). No
+// computador não fazia falta. Só ao abrir: depois, o zoom é de quem desenha.
+// Nunca abaixo do mínimo do zoom.
+function ajustarZoomDeArranque() {
+    var e = espacoDaFolha();
+    var cabeV = (e.alto - 2 * e.folga - e.emCima - e.emBaixo) / artH;
+    var cabeH = (availableW - e.coluna - 2 * e.folga) / artW;
+    var cabe = Math.floor(Math.min(cabeV, cabeH));
+    if (cabe < tileSize) tileSize = Math.max(ZOOM_MINIMO, cabe);
+    centrarAFolha(panX);
+}
+
+// O espaço da folha, para as duas: as medidas de cima, à escala da interface.
+function espacoDaFolha() {
+    var g = globalScale, fundo = ecraTatil ? height - (14 + 40) * g : height;
+    return { folga: MARGEM_DA_JANELA * g, emCima: 26 * g, emBaixo: 50 * g, fundo: fundo, alto: fundo - topBarHeight,
+             coluna: ecraTatil ? (LARGURA_BOTAO_MENU + MARGEM_DA_JANELA) * g : 0 };
+}
+
+// A folha nesse sítio, com o zoom que tiver: ao abrir, com a tecla C, com o Fit
+// numa folha vazia e ao mudar de folha. Até à revisão de 7/Dez, as três últimas
+// punham-na ao meio da janela: numa janela baixa a segunda linha da barra ficava
+// cortada, e no tablet por baixo da barra de toque. `x`: a posição na
+// horizontal, no computador (ao abrir, fica como está).
+function centrarAFolha(x) {
+    var e = espacoDaFolha();
+    var porCima = (GRID_CY - artOffsetY) * tileSize, porBaixo = artH * tileSize - porCima;
+    var sobe = Math.min(porBaixo + e.emBaixo + e.folga - e.alto / 2, e.alto / 2 - e.folga - e.emCima - porCima);
+    panY = (e.fundo - height) / 2 - Math.max(0, sobe);
+    panX = ecraTatil ? -e.coluna / 2 : (x || 0);
+    calculateLayout();
 }
 
 // --- TELEMÓVEIS ---
@@ -536,13 +775,14 @@ function mostrarAvisoTelemovel() {
     document.body.appendChild(ov);
 }
 
+// O vermelho do que não cabe (um módulo por pousar, ou as peças que se arrastam).
 // `texto` (opcional): o SVG do módulo. Os Dot têm duas cores — forma clara,
 // pontos escuros — e pintar a imagem toda com a cor do realce apagava os
 // pontos. Para esses, o realce sai do próprio SVG (ver svgNaCorDoRealce).
 function createRedVersion(img, texto) { return versaoColorida(img, texto, [255, 50, 50]); }
-function createBlueVersion(img, texto) { return versaoColorida(img, texto, [0, 200, 0]); }
 
-function versaoColorida(img, texto, cor) {
+// `clarearNasEscuras` (opcional): é uma tinta das camadas (ver tomNaTinta).
+function versaoColorida(img, texto, cor, clarearNasEscuras) {
     var w = img.width > 10 ? img.width : 100;
     var h = img.height > 10 ? img.height : 100;
     // A imagem do módulo já tem os píxeis do ecrã que o zoom pede; com a
@@ -556,16 +796,49 @@ function versaoColorida(img, texto, cor) {
     pg.drawingContext.globalCompositeOperation = 'source-in';
     pg.background(cor[0], cor[1], cor[2]);
     // Fica liso até o SVG recolorido carregar (ou para sempre, se falhar).
-    var recolorido = texto ? svgNaCorDoRealce(texto, cor) : null;
+    var recolorido = texto ? svgNaCorDoRealce(texto, cor, clarearNasEscuras) : null;
     if (recolorido) pintarSVGNaTela(pg, recolorido);
     return pg;
+}
+
+// Os pontos dos Dot nas tintas escuras das camadas (pedido do Ângelo, 2/Dez):
+// escurecidos, como nas outras, quase não se viam no Black (o da Layer 1) —
+// no ecrã e no SVG. Nessas, os pontos clareiam na mesma medida, para o branco.
+// «Sempre que as cores forem mais escuras podemos clarear os pontos» (decisão
+// dele, 3/Dez, depois da revisão de 2/Dez): escura é a tinta com a luminância
+// relativa (a do WCAG, sobre as cores sem gama) abaixo de 0,18. São nove:
+// Black, Grey, Brown, Ochre, Dark red, Dark green, Blue, Dark blue e Purple.
+// A regra de 2/Dez (os pesos do Rec. 601 sobre as cores com gama, abaixo de
+// 75) deixava o Ochre, o Blue e o Grey com os pontos escuros, os menos
+// visíveis da paleta; o Vermilion (0,19) e o Pink (0,21) ficam com os pontos
+// mais escuros, que neles se vêem melhor.
+var LUMINANCIA_DAS_TINTAS_ESCURAS = 0.18;
+function linearDoCanal(c) {
+    c = c / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+function tintaEscura(cor) {
+    var l = 0.2126 * linearDoCanal(cor[0]) + 0.7152 * linearDoCanal(cor[1]) + 0.0722 * linearDoCanal(cor[2]);
+    return l < LUMINANCIA_DAS_TINTAS_ESCURAS;
+}
+// O tom, na tinta `cor`, de uma das cores de um SVG de várias (os Dot): `f` é a
+// luz dela a dividir pela da mais clara do ficheiro (a forma é 1, os pontos
+// menos). Escurecida nessa proporção; numa tinta escura das camadas
+// (`clarearNasEscuras`), clareada na mesma medida. Um [r, g, b].
+function tomNaTinta(cor, f, clarearNasEscuras) {
+    if (clarearNasEscuras && f < 1 && tintaEscura(cor)) {
+        return [cor[0] + (255 - cor[0]) * (1 - f), cor[1] + (255 - cor[1]) * (1 - f), cor[2] + (255 - cor[2]) * (1 - f)];
+    }
+    return [cor[0] * f, cor[1] * f, cor[2] * f];
 }
 
 // Troca cada cor de preenchimento pela do realce, escurecida na mesma
 // proporção em que era mais escura do que a mais clara do ficheiro: a forma
 // fica na cor do realce e os pontos num tom mais fundo dela. Com uma cor só
 // (os Fill, pretos e sem fill escrito) devolve null e basta o source-in.
-function svgNaCorDoRealce(texto, cor) {
+// `clarearNasEscuras`: é uma tinta das camadas (ver tomNaTinta); o realce (o
+// vermelho do que não cabe) fica como sempre.
+function svgNaCorDoRealce(texto, cor, clarearNasEscuras) {
     var padrao = /fill="#([0-9a-fA-F]{6})"/g;
     var luzes = {}, maisClara = 0, n = 0;
     texto.replace(padrao, function (m, hex) {
@@ -578,8 +851,8 @@ function svgNaCorDoRealce(texto, cor) {
     });
     if (n < 2 || !(maisClara > 0)) return null;
     return texto.replace(padrao, function (m, hex) {
-        var f = luzes[hex] / maisClara;
-        return 'fill="rgb(' + Math.round(cor[0] * f) + ',' + Math.round(cor[1] * f) + ',' + Math.round(cor[2] * f) + ')"';
+        var t = tomNaTinta(cor, luzes[hex] / maisClara, clarearNasEscuras);
+        return 'fill="rgb(' + Math.round(t[0]) + ',' + Math.round(t[1]) + ',' + Math.round(t[2]) + ')"';
     });
 }
 
@@ -609,7 +882,8 @@ function pintarSVGNaTela(pg, texto) {
 }
 
 // --- SVG SEM LARGURA NEM ALTURA ---
-// Os SVG dos módulos (e o ícone exportar-alfabeto) só têm viewBox. O p5 cria
+// Os SVG dos módulos só têm viewBox (o exportar-alfabeto.svg também, até ser
+// trocado pelo files.svg, a 30/Nov). O p5 cria
 // a imagem com a medida que o browser lhe dá e pinta o SVG lá dentro sem
 // dizer o tamanho. O Safari mais recente (macOS 27, e o do iPhone) dá uma
 // medida — 150 px — e pinta com outra — a do viewBox: o módulo de 2×2 saía
@@ -632,6 +906,8 @@ function resolucaoParaOZoom() {
     // A faixa da palavra desenha os módulos maiores do que a tela, quando o
     // zoom está baixo (até 26 px por quadrícula).
     var porQuadricula = showWordPreview ? Math.max(tileSize, 26 * globalScale) : tileSize;
+    // E a Preview alphabet, com as letras que ela mostra.
+    if (showAlphabetPreview) porQuadricula = Math.max(porQuadricula, escalaDoAlfabeto);
     var precisa = porQuadricula * pixelDensity();
     for (var i = 0; i < RESOLUCOES_MODULO.length; i++) {
         if (RESOLUCOES_MODULO[i] >= precisa) return RESOLUCOES_MODULO[i];
@@ -687,8 +963,8 @@ var zoomVisto = 0, zoomMudouEm = 0;
 
 function conjuntoDeModulos(nome) {
     return nome === 'dot'
-        ? { imgs: modulesDotted, textos: moduleSVGStringsDotted, vermelhos: redModulesDotted, azuis: blueModulesDotted }
-        : { imgs: modulesFill, textos: moduleSVGStringsFill, vermelhos: redModulesFill, azuis: blueModulesFill };
+        ? { imgs: modulesDotted, textos: moduleSVGStringsDotted, vermelhos: redModulesDotted }
+        : { imgs: modulesFill, textos: moduleSVGStringsFill, vermelhos: redModulesFill };
 }
 
 function pintarConjunto(nome, porQuadricula, depois) {
@@ -706,12 +982,13 @@ function pintarConjunto(nome, porQuadricula, depois) {
             // a «a pintar» até se recarregar a página.
             try {
                 if (pintou) {
-                    // Os fantasmas vermelho e azul saem desta imagem: refazem-se.
-                    var r = c.vermelhos[i], a = c.azuis[i];
+                    // O fantasma vermelho sai desta imagem: refaz-se.
+                    var r = c.vermelhos[i];
                     c.vermelhos[i] = createRedVersion(c.imgs[i], texto);
-                    c.azuis[i] = createBlueVersion(c.imgs[i], texto);
                     if (r) libertarGraphics(r);
-                    if (a) libertarGraphics(a);
+                    // As cópias nas tintas das camadas também (refazem-se no
+                    // frame seguinte, à resolução nova: ver imagemNaCor).
+                    esquecerCoresDoModulo(nome, i);
                 }
             } finally {
                 acabou();
@@ -720,6 +997,58 @@ function pintarConjunto(nome, porQuadricula, depois) {
         if (!ok) pendentes--;
     })(i);
     if (pendentes === 0) { aPintar[nome] = false; if (depois) depois(); }
+}
+
+// --- AS PEÇAS NA TINTA DA CAMADA ---
+// Com a cor ligada numa folha, cada peça desenha-se na tinta da camada dela
+// (ver desenharPecas): uma cópia da imagem do módulo pintada nessa cor, como os
+// realces (versaoColorida) — no Fill, a peça toda na cor; no Dot, a forma na
+// cor e os pontos num tom mais escuro dela, ou mais claro nas tintas escuras
+// (o svgNaCorDoRealce, com o tomNaTinta). Feita uma vez
+// por tema, módulo e cor, e guardada: nove versões lado a lado, com zoom alto,
+// não pintam nada a cada frame, e só se fazem as que se desenham. Saem quando a
+// imagem do módulo é pintada de novo, noutro degrau de resolução (ver
+// pintarConjunto), e refazem-se no frame seguinte a partir da nova. Como os
+// realces, com densidade 1: a imagem do módulo já tem os píxeis que o zoom pede.
+var pecasNaCor = { fill: {}, dot: {} };
+
+// A cópia do módulo `tipo`, no tema à vista, na cor `rgb` ([r, g, b]); null
+// enquanto a imagem do módulo não chegou (quem desenha usa a de sempre). Com
+// `liso`, toda nessa cor, também no Dot (sem os pontos noutro tom): é a
+// silhueta das peças a multiplicar (ver desenharPecas).
+function imagemNaCor(tipo, rgb, liso) {
+    var tema = (modules === modulesDotted) ? 'dot' : 'fill';
+    var c = conjuntoDeModulos(tema), img = c.imgs[tipo];
+    if (!img || !(img.width > 1)) return null;
+    var porTipo = pecasNaCor[tema][tipo] || (pecasNaCor[tema][tipo] = {});
+    var chave = rgb[0] + ',' + rgb[1] + ',' + rgb[2] + (liso ? ',liso' : '');
+    if (!porTipo[chave]) {
+        var linhas = c.textos[tipo];
+        porTipo[chave] = versaoColorida(img, (!liso && linhas && linhas.join) ? linhas.join('\n') : '', rgb, true);
+    }
+    return porTipo[chave];
+}
+
+// Larga as cópias de um módulo em todas as cores (a memória das telas volta
+// logo: ver libertarGraphics).
+function esquecerCoresDoModulo(tema, tipo) {
+    var porTipo = pecasNaCor[tema] && pecasNaCor[tema][tipo];
+    if (!porTipo) return;
+    for (var k in porTipo) libertarGraphics(porTipo[k]);
+    delete pecasNaCor[tema][tipo];
+}
+
+// Larga as cópias de todos os módulos numa tinta das camadas, nos dois temas
+// (a silhueta branca do Overprint fica: ver imagemNaCor). Para a tinta que sai
+// de uma camada (ver mudarTintaDaCamada).
+function esquecerCoresDaTinta(nome) {
+    var chave = rgbDaTinta(nome).join(',');
+    for (var tema in pecasNaCor) {
+        for (var tipo in pecasNaCor[tema]) {
+            var porTipo = pecasNaCor[tema][tipo];
+            if (porTipo[chave]) { libertarGraphics(porTipo[chave]); delete porTipo[chave]; }
+        }
+    }
 }
 
 // Cada conjunto segue o zoom enquanto está a ser usado. O Fill segue-o também
@@ -733,17 +1062,58 @@ function resolucaoDesejada(nome) {
 }
 
 // Corre a cada frame. Só volta a pintar quando o zoom está parado há 300 ms:
-// a meio de um gesto de dois dedos ou de um arrasto do slider passava por
+// a meio de um gesto de dois dedos ou de um arrasto da lupa passava por
 // todos os degraus. Trocar de estilo, ligar a referência ou abrir a faixa da
 // palavra não mexem no zoom, e pintam logo.
 function acompanharResolucaoDosModulos() {
     if (!resolucaoPintada.fill) return;   // antes da primeira pintura, nada
     if (tileSize !== zoomVisto) { zoomVisto = tileSize; zoomMudouEm = Date.now(); return; }
-    if (isDraggingSlider || toque.gesto || Date.now() - zoomMudouEm < 300) return;
+    if (arrastoDoZoom || toque.gesto || Date.now() - zoomMudouEm < 300) return;
     ['fill', 'dot'].forEach(function (n) {
         var r = resolucaoDesejada(n);
         if (!aPintar[n] && resolucaoPintada[n] !== r) pintarConjunto(n, r);
     });
+}
+
+// --- A NITIDEZ ACOMPANHA O ECRÃ ---
+// O setup lê a densidade do ecrã uma vez só. Uma página aberta com uma e vista
+// com outra — o zoom do Safari mudado com ela aberta (Cmd + e Cmd −), a janela
+// passada para outro ecrã, ou o separador reaberto pelo Safari com o ecrã
+// apagado — ficava a desenhar com a antiga, esticada: a ferramenta inteira
+// desfocada até se recarregar a página (o Ângelo viu-a assim a 27/Nov, no
+// Safari com o zoom a 115%: o ecrã pedia 2,3 píxeis por ponto e o desenho
+// tinha 1). Corre no início de cada frame: se a densidade do ecrã mudou, o
+// canvas passa a ela. Os módulos seguem sozinhos (resolucaoParaOZoom lê o
+// pixelDensity). As telas guardadas que nasceram com a antiga — a da letra de
+// referência e as miniaturas dos cartazes — libertam-se e refazem-se no
+// desenho seguinte. As dos realces têm densidade 1 de propósito e ficam.
+//
+// No Safari isto não chegava (visto a 8/Dez: a página aberta com o monitor
+// apagado, que conta 1 píxel por ponto, e vista depois com ele aceso, que são 2).
+// Um canvas que esteja algum tempo com menos píxeis do que o ecrã, por a página
+// estar tapada ou escondida e o draw não correr, ganha no Safari uma camada de 1
+// píxel por ponto, e fica nela mesmo depois de crescer: o desenho certo, mostrado
+// com metade da definição até se recarregar (WebKit, erro 256260). Tirar o canvas
+// da página e voltar a pô-lo, tudo antes de o browser mostrar a imagem seguinte,
+// dá-lhe uma camada nova. Nos outros browsers não faz diferença.
+function acompanharDensidadeDoEcra() {
+    // Corre fora do try do desenharFrame: um erro que saísse daqui parava o
+    // p5 de vez (não volta a pedir o frame seguinte).
+    try {
+        var d = displayDensity();
+        if (!(d > 0) || Math.abs(d - pixelDensity()) < 0.001) return;
+        pixelDensity(d);
+        var tela = document.querySelector('canvas.p5Canvas');
+        if (tela) {
+            tela.style.setProperty('display', 'none', 'important');
+            void tela.offsetWidth;   // obriga o browser a largar já a camada antiga
+            tela.style.setProperty('display', 'block', 'important');   // como no forceCanvasLayout
+        }
+        if (bufferReferencia) { libertarGraphics(bufferReferencia); bufferReferencia = null; }
+        for (var k in miniaturasCartaz) esquecerMiniatura(k);
+    } catch (e) {
+        console.error(e);
+    }
 }
 
 function repintarSVGsSemTamanho() {
@@ -752,14 +1122,9 @@ function repintarSVGsSemTamanho() {
     function acabou() { if (--faltam === 0) miniaturasDeOutroProjecto(); }
     pintarConjunto('fill', r, acabou);
     pintarConjunto('dot', r, acabou);
-    // O único ícone da barra sem tamanho no ficheiro.
-    var icone = toolIcons.exportarAlfabeto;
-    if (icone && window.fetch) {
-        fetch(BASE_PATH + 'exportar-alfabeto.svg')
-            .then(function (r) { return r.ok ? r.text() : ''; })
-            .then(function (t) { repintarSVG(icone, t); })
-            .catch(function () {});
-    }
+    // Até 30/Nov o exportar-alfabeto.svg (feito no Illustrator, sem tamanho no
+    // ficheiro) também era pintado de novo aqui. O files.svg que o substitui
+    // traz a largura e a altura, como os outros ícones da Phosphor.
 }
 
 function calculateLayout() {
@@ -769,12 +1134,22 @@ function calculateLayout() {
     // sobravam 24 px de folga — o intervalo nunca chegava ao mínimo, ficava
     // preso nos 35. Derivado, a folga é consumida primeiro e só depois é que
     // a interface inteira encolhe.
+    // Conta a mais comprida das duas linhas, a da paleta e a das ferramentas.
+    // De 28 a 30/Nov, com o controlo Guides e o Flip nela, a das ferramentas
+    // acabava depois da paleta (a 1082, à escala 1) e a interface encolhia
+    // abaixo de 1183 px; desde que eles passaram para a barra por baixo das
+    // folhas, acaba antes dela (a 857 e, desde 8/Dez, com a lupa no lugar da
+    // barra do zoom e sem a grelha e os centros, a 542) e a largura ideal volta
+    // a 1136 (992 + 11 + 120 + 13).
     var nModulos = (typeof modules !== 'undefined' && modules.length) ? modules.length : 22;
     var fimDaPaleta = 30 + (nModulos - 1) * 45 + 34 / 2;
-    var idealTotalWidth = fimDaPaleta + 11 + LARGURA_BOTAO_MENU + 18;   // paleta · intervalo · menu · margem
+    var maisComprida = max(fimDaPaleta, fimDaLinhaDasFerramentas());
+    var idealTotalWidth = maisComprida + 11 + LARGURA_BOTAO_MENU + MARGEM_DA_JANELA;   // linha · intervalo · menu · margem
     globalScale = min(1.0, width / idealTotalWidth);
 
-    topBarHeight = 160 * globalScale;
+    // A barra acaba a 13 da última linha, como começa a 13 da borda de cima
+    // (ver LINHA_MODULOS; até 1/Dez, 160, com 18 em cima e em baixo).
+    topBarHeight = (LINHA_MODULOS + 34 / 2 + MARGEM_DA_JANELA) * globalScale;
 
     sidebarWidth = 150 * globalScale;
     availableW = width - sidebarWidth;
@@ -782,28 +1157,23 @@ function calculateLayout() {
 
     centerX = sidebarWidth + availableW / 2 + panX;
     centerY = topBarHeight + availableH / 2 + panY;
-
-    var tBoxSize = 34 * globalScale;
-    var toolGapX = 45 * globalScale;
-    var toolStartX = 30 * globalScale;
-    var ty = LINHA_FERRAMENTAS * globalScale;
-
-    // Matemática base do nosso Novo Slider JS
-    var sliderBoxW = (4 * toolGapX) + tBoxSize;
-    var sliderBoxCX = toolStartX + (14 * toolGapX);
-
-    uiSlider.w = sliderBoxW - (30 * globalScale); // A largura real da calha
-    uiSlider.x = sliderBoxCX - (uiSlider.w / 2); // Onde começa a calha
-    uiSlider.y = ty;
 }
 
-// Com o rato em cima de um menu aberto (Clear, Export, o do botão direito), o
-// canvas por baixo não o vê. O p5 escuta o mousemove na janela e continuava a
-// mexer o mouseX por baixo do menu: os botões (Export, Import), a paleta, as
-// ferramentas e as peças tapadas pelo menu acendiam-se ao passar. Durante este
-// frame o ponteiro fica longe de tudo; volta no fim, para os cliques e o resto.
+// Com o rato em cima de um menu aberto (o Export, o do botão direito, a escolha
+// da tinta de uma camada), o canvas por baixo não o vê. O p5 escuta o
+// mousemove na janela e continuava a mexer o mouseX por baixo do menu: os
+// botões (Export, Projects), a paleta, as ferramentas e as peças tapadas pelo
+// menu acendiam-se ao passar. Durante este frame o ponteiro fica longe de tudo;
+// volta no fim, para os cliques e o resto. A meio do arrasto da lupa também: ele
+// vai por cima da lista das letras e das barras, e nada lá se acende.
 function draw() {
-    if (!ratoSobreMenu()) { desenharFrame(); return; }
+    // A página dos projectos tapa a ferramenta toda: por baixo dela não se
+    // desenha nada (poupa a bateria), a não ser o Guide aberto por cima dela.
+    // Ao tirá-la, desenha-se primeiro (ver tirarPaginaDosProjectos).
+    if (overlayProjectos) { if (guideNaPagina) desenharGuideNaPagina(); return; }
+    acompanharDensidadeDoEcra();   // antes de tudo: mudar a densidade limpa o canvas
+    if (zCarregado && zCarregado.largado && !arrastoDoZoom) largarOZ();   // o Z largou-se antes do rato
+    if (!ratoSobreMenu() && !arrastoDoZoom) { desenharFrame(); return; }
     var mx = mouseX, my = mouseY;
     mouseX = -100000; mouseY = -100000;
     try { desenharFrame(); } finally { mouseX = mx; mouseY = my; }
@@ -812,39 +1182,28 @@ function draw() {
 function desenharFrame() {
     background(238);
 
-    // LÓGICA DAS GUIAS
-    if (draggedGuide) {
-        if (draggedGuide === 'left' || draggedGuide === 'right') {
-            var localX = mouseX - centerX;
-            var gX = round(localX / tileSize) + GRID_CX;
-            if (draggedGuide === 'left') gX = constrain(gX, 0, guidesX.right - 1);
-            else if (draggedGuide === 'right') gX = constrain(gX, guidesX.left + 1, GRID_W - 1);
-            guidesX[draggedGuide] = gX;
-        } else {
-            var localY = mouseY - centerY;
-            var gY = round(localY / tileSize) + GRID_CY;
-            if (draggedGuide === 'ascender') gY = constrain(gY, 0, guidesY.capHeight - 1);
-            else if (draggedGuide === 'capHeight') gY = constrain(gY, guidesY.ascender + 1, guidesY.xHeight - 1);
-            else if (draggedGuide === 'xHeight') gY = constrain(gY, guidesY.capHeight + 1, guidesY.baseline - 1);
-            else if (draggedGuide === 'baseline') gY = constrain(gY, guidesY.xHeight + 1, guidesY.descender - 1);
-            else if (draggedGuide === 'descender') gY = constrain(gY, guidesY.baseline + 1, GRID_H - 1);
-            guidesY[draggedGuide] = gY;
-        }
-    }
+    // LÓGICA DAS GUIAS: a guia em arrasto segue o rato, na folha onde foi
+    // apanhada (ver moverGuiaArrastada).
+    if (draggedGuide) moverGuiaArrastada();
 
     try {
-        if (telaPorEscolher) {
+        // A Preview alphabet fica no lugar das folhas: não se desenha nada
+        // delas por baixo (ver PREVIEW ALPHABET).
+        if (showAlphabetPreview) {
+            desenharPreviewAlfabeto();
+        } else if (telaPorEscolher) {
             desenharConviteAEscolher();
         } else {
             drawGrid();
             desenharLetraReferencia();   // por baixo da letra atual, nunca por cima
+            desenharPecasDasVersoes();   // as outras versões da letra, ao lado
             drawModules();
         }
     } catch (e) {
         console.error(e);
     }
 
-    if (!telaPorEscolher && selectionBox.active) {
+    if (!showAlphabetPreview && !telaPorEscolher && selectionBox.active) {
         selectionBox.currentX = max(sidebarWidth, min(width, mouseX));
         selectionBox.currentY = max(topBarHeight, min(height, mouseY));
 
@@ -880,9 +1239,22 @@ function desenharFrame() {
         pop();
     }
 
-    if (telaPorEscolher) {
-        cursor(ARROW);               // sem tela não há fantasma nem cruz
+    if (telaPorEscolher || showAlphabetPreview) {
+        cursor(ARROW);               // sem tela (ou tapada) não há fantasma nem contornos
     } else {
+        // O nome de cada versão, o interruptor e o «+», por cima de cada
+        // folha, e a barra por baixo dela: as guias, os dois centros, o «Colour»,
+        // a Print list, a contagem e o Flip (no cartaz, sem as guias e com os
+        // centros por cima do «Colour»). Antes da caixa da
+        // selecção: o punho de rotação pode cair em cima de um cabeçalho ou de
+        // uma barra por baixo de uma folha, e ganha-lhes (também no clique).
+        // Por baixo das barras da interface, que são opacas. Nas folhas que não
+        // são a aberta, só com o ponteiro por cima delas.
+        acompanharComandosDasFolhas();
+        desenharCabecalhosDasVersoes();
+        desenharRodapesDasFolhas();
+        desenharVeuDasFolhas();      // com a Print list aberta, as outras folhas esbatidas
+        desenharContornosDaFolha();  // o das peças escolhidas ou, ao passar por uma linha da Print list, o das desse módulo
         drawSelectionBoundingBox();
         handleInteraction();
         drawCustomCursor(); // desenhado ANTES da UI para os fantasmas ficarem por baixo dos painéis
@@ -893,25 +1265,9 @@ function desenharFrame() {
     drawShortcutsModal();
     drawWordPreview();
 
-    desenharReguaReferencia();
-
-    // Contagem de módulos: a mesma cápsula do aviso de recuperação, em cinzento.
-    // Pousa por cima da miniatura da letra; sem miniatura, encosta ao fundo (ou
-    // ao topo da faixa da palavra, para não cair sobre a composição).
-    // É uma nota do canvas: com o manual aberto não deve flutuar por cima dele.
-    // A meio de um arrasto conta o desenho de antes dele (pecasDoDesenho).
-    var pil = getContagemBounds();
-    if (pil) {
-        desenharPilula('modules: ' + pecasDoDesenho().length,
-                       pil.cx, pil.cy, [249, 235], [120],
-                       { larguraFixa: pil.largura, contorno: 238 });
-    }
-    // Por cima da contagem, só no Letterpress, a lista para impressão — esta é
-    // um botão. Depois a dica da peça sob o ponteiro, por cima de tudo o que é
-    // do canvas: desenhada junto do fantasma, a régua, a contagem, a faixa da
-    // palavra e a barra de baixo passavam-lhe por cima.
-    desenharListaImpressao();
-    desenharDicaDaPeca();
+    // As notas e as dicas da prancheta são da folha aberta: com a Preview
+    // alphabet no lugar das folhas, não aparecem por cima dela.
+    if (!showAlphabetPreview) desenharNotasDaPrancheta();
 
     verificarAutosave();
     verificarAvaliacao();
@@ -919,11 +1275,32 @@ function desenharFrame() {
     desenharAvisoRecuperado();
 }
 
+// A régua da letra de referência, a Print list aberta, a caixa das camadas, a
+// legenda das guias e as dicas, por cima da interface. A contagem dos módulos
+// e o botão da Print list estão, desde 7/Dez, na barra por baixo de cada folha
+// (ver desenharRodapesDasFolhas).
+function desenharNotasDaPrancheta() {
+    desenharReguaReferencia();
+    desenharCamadas();           // no canto de cima, com a cor ligada na folha aberta
+    desenharLegendaDasGuias();   // por cima da miniatura da letra, com as guias à vista
+    desenharListaImpressao();    // ao lado do botão dela, só no Letterpress
+    // A seguir, as dicas, por cima de tudo o que é do canvas: desenhadas junto
+    // do fantasma, as notas, a faixa da palavra e a barra de baixo
+    // passavam-lhes por cima.
+    desenharNotaDaBarraDeToque();
+    desenharDicaDaPeca();
+    desenharDicaDasVersoes();
+    desenharDicaDasCamadas();
+    desenharDicaDaCamadaBloqueada();
+}
+
 function handleInteraction() {
     // Sem tela escolhida não há onde desenhar. O draw() já não chama isto
     // nesse caso; a camada de toque chama-o ao fim de um toque rápido, e sem
     // esta linha pousava uma peça escondida atrás do convite.
     if (telaPorEscolher) return;
+    // Com a Preview alphabet no lugar das folhas, nada se pinta nem se apaga.
+    if (showAlphabetPreview) return;
     // Bloqueia o desenho se o manual estiver aberto, ou se o rato estiver
     // sobre a faixa da pré-visualização (fora dela continua tudo a funcionar)
     if (interfaceBloqueada()) return;
@@ -931,7 +1308,13 @@ function handleInteraction() {
     if (showShortcutsModal) return;
     if (sobreFaixaPreview()) return;
     if (sobreBarraDeToque()) return;
-    if (sobreListaImpressao()) return;   // a lista para impressão é interface: nada se pinta nem apaga por baixo
+    // A Print list aberta, a caixa das camadas e a legenda das guias são
+    // interface: nada se pinta nem apaga por baixo delas.
+    if (sobreListaImpressao() || sobreCamadas() || sobreLegendaDasGuias()) return;
+    // Nem por baixo dos controlos das folhas: o cabeçalho de cada versão (o
+    // nome, o interruptor, o «+»…) e a barra por baixo de cada folha (as
+    // guias, o «Colour», a contagem, a Print list e o Flip).
+    if (sobreControlosDasFolhas(mouseX, mouseY)) return;
     // Dois dedos são zoom, não desenho — nem o dedo que fica depois de um sair.
     if (toque.gesto || toque.aguardarLevantar) return;
     // Só um toque que começou na prancheta pousa ou apaga: arrastar a lista,
@@ -956,7 +1339,7 @@ function handleInteraction() {
         suppressDrawUntilRelease = false;
     }
 
-    if (keyIsDown(32) || selectedModule === -3) return;
+    if (keyIsDown(32) || selectedModule === -3 || selectedModule === -4) return;
     if (mouseIsPressed && mouseButton == LEFT) {
         if (draggedGuide) return;
 
@@ -975,8 +1358,8 @@ function handleInteraction() {
                 // Ao levantar, a peça vai para onde o fantasma foi visto no
                 // último frame, não para o ponto exacto da saída do dedo — que
                 // pode ter mudado de célula depois desse frame. Se o último
-                // frame não o desenhou (sobre uma guia, por exemplo), vale o
-                // ponto onde o dedo saiu.
+                // frame não o desenhou (um toque mais curto do que a espera
+                // do dedo, por exemplo), vale o ponto onde o dedo saiu.
                 var cf = toque.aLevantar ? toque.celulaFantasma : null;
                 if (cf && cf.frame === frameCount) attemptSetTile(selectedModule, { x: cf.x, y: cf.y });
                 else attemptSetTile(selectedModule);
@@ -986,39 +1369,11 @@ function handleInteraction() {
     }
 }
 
+// A guia que se apanha debaixo do ponteiro ('ascender' … 'right'), em qualquer
+// folha da letra, com o Move / Select; senão null. É o guiaEm no ponteiro.
 function getHoveredGuide() {
-    // A MAGIA ESTÁ AQUI: 
-    // Só permite interagir com as guias se a ferramenta "Mover" (-2) estiver ativa.
-    if (!showGuides || selectedModule !== FERRAMENTA_GUIAS) return null;
-
-    var closest = null;
-    var minDist = 10;
-
-    // Verificar Guias Horizontais (Y)
-    var orderY = ['ascender', 'capHeight', 'xHeight', 'baseline', 'descender'];
-    for (var i = 0; i < orderY.length; i++) {
-        var key = orderY[i];
-        var screenY = centerY + (guidesY[key] - GRID_CY) * tileSize;
-        var d = abs(mouseY - screenY);
-        if (d < minDist && mouseX > sidebarWidth) {
-            minDist = d;
-            closest = key;
-        }
-    }
-
-    // Verificar Guias Verticais (X)
-    var orderX = ['left', 'right'];
-    for (var i = 0; i < orderX.length; i++) {
-        var key = orderX[i];
-        var screenX = centerX + (guidesX[key] - GRID_CX) * tileSize;
-        var d = abs(mouseX - screenX);
-        if (d < minDist && mouseY > topBarHeight) {
-            minDist = d;
-            closest = key;
-        }
-    }
-
-    return closest;
+    var g = guiaEm(mouseX, mouseY);
+    return g ? g.chave : null;
 }
 
 function mousePressed(evento) {
@@ -1038,8 +1393,30 @@ function mousePressed(evento) {
         else if (outros & 2) mouseButton = RIGHT;
         return false;
     }
+    // Se o largar da lupa se perdeu, o gesto acaba aqui, sem clique. O botão
+    // direito e o do meio, carregados a meio dele, não o acabam.
+    if (arrastoDoZoom && !(evento && evento.button > 0)) largarLupa(null);
+    // Um clique esquerdo com outro gesto do rato ainda a meio: o largar dele
+    // perdeu-se (noutra aplicação, por exemplo). Uma linha ou o quadrado da
+    // caixa Layers ficam como estavam (o clique pode estar longe da caixa). Os
+    // outros gestos acabam no largar deste clique, no sítio dele, e o clique não
+    // começa outro: a caixa de selecção, ou outro arrasto por cima, tiravam do
+    // desenho as peças levantadas (até à revisão de 13/Dez).
+    if (evento && evento.type === 'mousedown' && evento.button === 0) {
+        arrastoDeCamada = null; arrastoDeQuadrado = null;
+        if (isDraggingSelection || outroGestoEmCurso()) return false;
+    }
+    frameDoClique = null;
     arrastoComecouNaTela = false;
     cliqueFechouSobreposicao = false;
+    // O clique anterior foi num controlo das versões? (Ver o bloco das versões
+    // mais abaixo: o 2.º clique de um duplo clique não pousa nada.)
+    cliqueAnteriorFoiDeVersao = ultimoCliqueFoiDeVersao;
+    ultimoCliqueFoiDeVersao = false;
+    botaoCarregado = null;   // um clique novo larga o botão do anterior (ver botaoCarregadoAgora)
+    // E para a letra aberta na Preview alphabet (ver cliqueNoAlfabeto).
+    cliqueAnteriorAbriuLetra = ultimoCliqueAbriuLetra;
+    ultimoCliqueAbriuLetra = false;
     // Toques fora do canvas (formulários, menus, a caixa de texto) são do
     // HTML: o p5 escuta a janela inteira, e sem isto um toque numa opção do
     // menu fechava o menu antes de a opção o receber.
@@ -1052,10 +1429,40 @@ function mousePressed(evento) {
     // O clique de rato que o browser fabrica a seguir a um toque: o toque já
     // foi tratado, e tratá-lo duas vezes abria e fechava as secções do manual.
     if (eRatoDeCompatibilidade(evento)) return false;
+    // A letra do clique anterior nas previews (ver segundoCliqueNaLetra). Só
+    // depois das saídas de cima: um toque adiado passa por aqui duas vezes, ao
+    // pousar e ao levantar, e o pousar do 2.º toque apagava a letra do 1.º.
+    letraDoCliqueAnterior = letraDoUltimoClique;
+    letraDoUltimoClique = null;
+    // O Guide por cima da página dos projectos: o clique é dele. Menos o 2.º de
+    // um duplo clique no botão que o abriu, que o fechava logo.
+    if (guideNaPagina) {
+        if (seguiuSeA(guideNaPagina.aberto, evento)) return false;
+        if (mouseButton === LEFT && !(evento && evento.button === 2)) cliqueNoGuide();
+        if (!showShortcutsModal) fecharGuideNaPagina();
+        return false;
+    }
     if (interfaceBloqueada()) return;
+    // O 3.º clique seguido, depois do duplo clique que abriu um projecto na
+    // página dos projectos, não escolhe nem pousa nada na ferramenta.
+    if (cliqueDeQuemAbriuOProjecto(evento)) { suppressDrawUntilRelease = true; return false; }
+    if (evento && evento.type === 'mousedown' && evento.button === 0) frameDoClique = frameCount;
+    if (evento && evento.type === 'mousedown' && naTela(evento)) largarCaixaDaPalavra();
+    // Com a escolha da tinta aberta, um clique na caixa das camadas (pedido do
+    // Ângelo, 1/Dez): na amostra da mesma camada, fecha-a (o 2.º clique de um
+    // duplo clique não: fica aberta); noutro sítio da caixa, fecha-a e faz logo
+    // o que esse sítio faz — a amostra de outra camada abre a escolha dela com
+    // um clique só (até aqui eram dois: um fechava, o outro abria).
+    if (menuDeQuem === 'cores' && mouseButton === LEFT && !(evento && evento.button === 2) && sobreCamadas()) {
+        var naCaixa = alvoNasCamadasEm(mouseX, mouseY);
+        var daMesma = !!naCaixa && naCaixa.tipo === 'amostra' && naCaixa.n === camadaDaPaletaAberta;
+        if (daMesma && evento && evento.detail > 1) { suppressDrawUntilRelease = true; return false; }
+        fecharMenu();
+        if (daMesma) { suppressDrawUntilRelease = true; return false; }
+    }
     // Um menu aberto apanha o próximo clique: fecha-se, e o clique não passa
     // para o canvas — senão fechar o menu deixava um módulo no artboard.
-    if (menuAberto && !dentroDe(btnClear) && !dentroDe(btnExport)) {
+    if (menuAberto && !dentroDe(btnExport)) {
         fecharMenu();
         suppressDrawUntilRelease = true;   // este clique fecha, não desenha
         return;
@@ -1065,6 +1472,24 @@ function mousePressed(evento) {
     // antes reescrevia o Shift e o Option de um arrasto em curso, deslocava a
     // prancheta com a Mão e carregava nos botões da barra de toque.
     if (evento && evento.button === 2) return false;
+    // A Preview alphabet tapa as folhas: um clique nela só conta para o duplo
+    // clique que abre uma letra (ou fecha a vista, no ✕), e nada chega à
+    // prancheta escondida por baixo — nem o botão do meio, que a deslocava. Um
+    // 3.º clique seguido, depois do duplo clique que abriu uma letra, já cai na
+    // prancheta à vista: também não faz nada (um 4.º também não). Com o Guide
+    // aberto por cima, o clique é dele.
+    if (!showShortcutsModal) {
+        if (sobreAlfabetoEm(mouseX, mouseY)) {
+            suppressDrawUntilRelease = true;
+            if (mouseButton === LEFT) cliqueNoAlfabeto(mouseX, mouseY, evento);
+            return false;
+        }
+        if (cliqueAnteriorAbriuLetra && evento && evento.detail > 1) {
+            ultimoCliqueAbriuLetra = true;
+            suppressDrawUntilRelease = true;
+            return false;
+        }
+    }
     shiftNoClique = evento ? !!evento.shiftKey : keyIsDown(SHIFT);
     // No toque não há tecla Shift: o botão Shift da barra de baixo faz as vezes dela,
     // só no canvas — na lista, a letra de referência fixa-se com toque longo.
@@ -1078,9 +1503,18 @@ function mousePressed(evento) {
                            !sobreNotasDoCanto(mouseX, mouseY);
     panUltimoX = mouseX; panUltimoY = mouseY;
     if (cliqueNaBarraDeToque()) return false;
-    // A lista para impressão também é interface, nunca prancheta: o clique (na
-    // cabeça ou nas linhas) fica nela.
-    if (mouseButton === LEFT && cliqueNaListaImpressao()) return false;
+    // A Print list aberta é interface, nunca prancheta: o clique fica nela e
+    // não faz nada, nem um arrasto que parta dela pinta ou apaga por baixo
+    // (abre-se e fecha-se no botão da barra por baixo da folha: ver
+    // alternarListaDaFolha).
+    if (mouseButton === LEFT && sobreListaImpressao()) { suppressDrawUntilRelease = true; return false; }
+    // A caixa das camadas também (ver cliqueNasCamadas).
+    // Só um carregar de rato a sério pode começar a mudar uma camada de sítio
+    // (no toque, este clique chega ao levantar, sem arrasto a seguir).
+    if (mouseButton === LEFT && cliqueNasCamadas(!!evento && !eToque(evento), evento)) return false;
+    // A legenda das guias também: o clique (ou o toque) fica nela, e nem ele
+    // nem um arrasto que parta dela pintam, apagam ou escolhem por baixo.
+    if (mouseButton === LEFT && sobreLegendaDasGuias()) { suppressDrawUntilRelease = true; return false; }
     // Lido do evento, como o Shift: o keyIsDown(ALT) não é de fiar, porque o
     // Option no macOS não gera keydown repetido enquanto se arrasta.
     altNoClique = evento ? !!evento.altKey : false;
@@ -1099,61 +1533,15 @@ function mousePressed(evento) {
                 fecharPreview();
                 suppressDrawUntilRelease = true;
                 cliqueFechouSobreposicao = true;
+                fechouUmaVista(mouseX, mouseY);
             }
+            else if (!showShortcutsModal) cliqueNaPalavra(mouseX, mouseY, evento);
             return;
         }
 
-        if (showShortcutsModal) {
-            var b = getModalBounds();
-
-            // Botão fechar
-            var closeX = b.x + b.w / 2 - 30 * globalScale;
-            var closeY = b.y - b.h / 2 + 30 * globalScale;
-            if (dist(mouseX, mouseY, closeX, closeY) < 18 * globalScale) {
-                showShortcutsModal = false; suppressDrawUntilRelease = true; cliqueFechouSobreposicao = true;
-                return;
-            }
-
-            // Clique num cabeçalho de categoria: abre/fecha o acordeão.
-            // Só conta dentro da área de conteúdo (títulos fora dela estão
-            // recortados e não devem responder).
-            var areaTop = (b.y - b.h / 2) + b.headerH;
-            var areaBot = (b.y + b.h / 2) - 14 * globalScale;
-            for (var bi = 0; bi < modalBotoes.length; bi++) {
-                var mb = modalBotoes[bi];
-                if (mouseX > mb.x0 && mouseX < mb.x1 && mouseY > mb.y0 && mouseY < mb.y1 &&
-                    mouseY > areaTop && mouseY < areaBot) {
-                    suppressDrawUntilRelease = true;
-                    if (mb.acao === 'dividir') pedirParaDividir();
-                    else if (mb.acao === 'sozinho') continuarSozinho();
-                    else if (mb.acao === 'copiar') copiarCodigo(mb.valor);
-                    return;
-                }
-            }
-            for (var ci = 0; ci < modalCatAreas.length; ci++) {
-                var a = modalCatAreas[ci];
-                var meio = (a.y0 + a.y1) / 2;
-                if (mouseY >= a.y0 && mouseY <= a.y1 && meio > areaTop && meio < areaBot &&
-                    mouseX > b.x - b.w / 2 && mouseX < b.x + b.w / 2) {
-                    categoriasAbertas[a.nome] = !categoriasAbertas[a.nome];
-                    return;
-                }
-            }
-
-            // Clique fora do painel: fecha
-            if (mouseX < b.x - b.w / 2 || mouseX > b.x + b.w / 2 || mouseY < b.y - b.h / 2 || mouseY > b.y + b.h / 2) {
-                showShortcutsModal = false; suppressDrawUntilRelease = true; cliqueFechouSobreposicao = true;
-            }
-            return;
-        }
+        if (showShortcutsModal) { cliqueNoGuide(); return; }
 
         if (mouseY < topBarHeight) {
-            // Detetar Clique no Novo Slider JS
-            if (mouseX > uiSlider.x - 15 && mouseX < uiSlider.x + uiSlider.w + 15 && mouseY > uiSlider.y - 17 * globalScale && mouseY < uiSlider.y + 17 * globalScale) {
-                isDraggingSlider = true;
-                updateSliderFromMouse();
-                return;
-            }
             checkTopBarClick();
         }
         else if (mouseX < sidebarWidth) {
@@ -1175,8 +1563,12 @@ function mousePressed(evento) {
                 definirModoCartaz(mouseX > sm.x);   // metade esquerda = alfabeto
                 return;
             }
-            if (btnPreview.visivel && dentroDe(btnPreview)) {
+            if (btnPreview.visivel && naParteAVista(btnPreview)) {
                 if (showWordPreview) fecharPreview(); else abrirPreview();
+                return;
+            }
+            if (btnPreviewAlfabeto.visivel && naParteAVista(btnPreviewAlfabeto)) {
+                if (showAlphabetPreview) fecharPreviewAlfabeto(); else abrirPreviewAlfabeto();
                 return;
             }
             checkSidebarClick();
@@ -1192,7 +1584,34 @@ function mousePressed(evento) {
                 return false;
             }
             if (telaPorEscolher) return;   // ainda não há tela onde pousar nada
-            if (keyIsDown(32) || selectedModule === -3) return;
+            // Com a Mão, o Espaço e a lupa, um controlo das folhas é um botão,
+            // como na barra de cima (pedido do Ângelo, 14/Dez): faz o que faz com
+            // o Move / select (ver mais abaixo), e não desloca nem aproxima. Com a
+            // lupa, a folha de outra versão também: o clique só a abre, sem zoom
+            // (ver alvoDeVersaoEm). Fora disso, a Mão age em toda a prancheta,
+            // também por cima das outras versões, e a lupa na folha aberta e à
+            // volta dela. Nas notas do canto e na barra de toque, nada.
+            if (keyIsDown(32) || selectedModule === -3 || selectedModule === -4) {
+                var alvoNaMao = alvoDeVersaoEm(mouseX, mouseY);
+                // Com a lupa, o 2.º clique de um duplo clique na folha acabada de
+                // abrir aproxima: só o primeiro a abre. Até um clique rápido conta,
+                // para nenhum se perder. Sobre um botão, conta como sempre (ver
+                // cliqueRapidoConta).
+                var lupaNaFolha = selectedModule === -4 && !keyIsDown(32) && !alvoNaMao;
+                var repetidoNaMao = cliqueRepetido && cliqueAnteriorFoiDeVersao && !lupaNaFolha;
+                if (alvoNaMao || repetidoNaMao) {
+                    // Com o Z em baixo, um clique noutra folha ou num botão também é
+                    // usar a lupa de passagem: ao largar o Z, volta a ferramenta de antes.
+                    if (zCarregado) zCarregado.usou = true;
+                    arrastoComecouNaTela = false;
+                    ultimoCliqueFoiDeVersao = true;
+                    suppressDrawUntilRelease = true;
+                    if (alvoNaMao && (!repetidoNaMao || cliqueRapidoConta(alvoNaMao.tipo))) aplicarAlvoDeVersao(alvoNaMao);
+                    return false;
+                }
+                if (selectedModule === -4 && !keyIsDown(32)) { if (arrastoComecouNaTela) pegarNaLupa(evento); return false; }
+                return;
+            }
 
             // Punho de rotação: tem de ser testado antes de tudo, porque fica
             // por cima do artboard e pode sobrepor-se a módulos.
@@ -1215,10 +1634,42 @@ function mousePressed(evento) {
                 }
             }
 
-            if (showGuides && !modoCartaz) {
-                var hGuide = getHoveredGuide();
-                if (hGuide) { draggedGuide = hGuide; return; }
+            // Uma guia (ver guiaEm): com o Move / Select, fora das peças, em
+            // qualquer folha da letra. Arrasta-se sem ativar essa versão,
+            // porque a guia é a mesma em todas e a versão em que se trabalha
+            // não muda, e sem começar a caixa de selecção (a selecção fica).
+            // Antes das versões: perto de uma guia, a folha de outra versão não
+            // é alvo ao carregar; um clique sem arrastar abre-a ao largar (ver
+            // o mouseReleased). Sobre uma peça, de qualquer folha, a peça ganha
+            // e o clique segue para baixo, como sempre.
+            var guiaApanhada = guiaEm(mouseX, mouseY);
+            if (guiaApanhada) { apanharGuia(guiaApanhada, mouseX, mouseY); return false; }
+
+            // VERSÕES E BARRAS DAS FOLHAS: um controlo do cabeçalho
+            // (interruptor, «+», duplicar, apagar), o nome, a folha de outra
+            // versão, ou um controlo da barra por baixo de uma folha (a pílula
+            // das guias, os centros, o «Colour», a Print list, o Flip; num cartaz,
+            // sem as guias). Este clique só faz isso: não pousa, não apaga e não
+            // abre caixa de selecção — o handleInteraction pousava no frame
+            // seguinte, na versão acabada de abrir (com a borracha, apagava).
+            // O 2.º clique de um duplo clique que começou aqui também não pousa
+            // nem apaga: o primeiro pode ter aberto a folha que está debaixo do
+            // ponteiro. Mas nos botões conta, como todos os cliques rápidos
+            // (pedido do Ângelo, 1/Dez: «se eu clicar muito rápido no rato, o
+            // botão não funciona»): o «+» e o duplicar fazem uma versão por
+            // clique, o Flip vira a cada clique, o olho, o cadeado, os centros e o
+            // «Colour» trocam a cada clique (ver cliqueRapidoConta). Só o apagar, a
+            // folha e o nome de outra versão e a Print list não. Se o 1.º só
+            // fechou um menu, o 2.º conta.
+            var alvoV = alvoDeVersaoEm(mouseX, mouseY);
+            var repetidoNasVersoes = cliqueRepetido && cliqueAnteriorFoiDeVersao;
+            if (alvoV || repetidoNasVersoes) {
+                ultimoCliqueFoiDeVersao = true;
+                suppressDrawUntilRelease = true;
+                if (alvoV && (!repetidoNasVersoes || cliqueRapidoConta(alvoV.tipo))) aplicarAlvoDeVersao(alvoV);
+                return false;
             }
+
             if (selectedModule == -2 || selectedModule == -1) {
                 var localX = mouseX - centerX; var localY = mouseY - centerY;
                 var gX = floor(localX / tileSize) + GRID_CX; var gY = floor(localY / tileSize) + GRID_CY;
@@ -1231,6 +1682,11 @@ function mousePressed(evento) {
                     // debaixo do ponteiro, e com o grupo escolhido o
                     // attemptDeleteTile a seguir apagava-o todo.
                     var alvo = (selectedModule == -2) ? alvoDoClique(clickedObj, soEstaPecaNoClique) : [clickedObj];
+                    // Com a borracha, o Shift+clique só mexe na selecção, como a
+                    // caixa com o Shift: tira a peça, se estiver escolhida, ou
+                    // junta-a. Sem isto, o handleInteraction do frame seguinte
+                    // apagava-a, e numa por escolher a selecção toda com ela.
+                    if (selectedModule == -1 && shiftNoClique) suppressDrawUntilRelease = true;
                     // Shift numa peça que já está escolhida tira-a da seleção —
                     // o mesmo gesto que a acrescenta, ao contrário (com o grupo
                     // que o clique traz). E não começa arrasto nenhum: quem está
@@ -1252,6 +1708,9 @@ function mousePressed(evento) {
                         else alvo.forEach(function (o) { if (!selectedObjects.includes(o)) selectedObjects.push(o); });
                         resetRotationBase(); // seleção nova: base e punho a zero
                     }
+                    // Como no Illustrator, a camada da peça clicada passa a
+                    // ser a ativa (ver camadaAtivaPelasPecas).
+                    if (selectedModule == -2) camadaAtivaPelasPecas([clickedObj]);
                     if (selectedModule == -2) {
                         // Arrasta-se só o que está mesmo no tabuleiro (ver
                         // selecaoNoTabuleiro): uma peça da selecção que já lá
@@ -1270,16 +1729,16 @@ function mousePressed(evento) {
                         isDraggingSelection = true; dragStartGrid = { x: gX, y: gY }; currentRotation = 0;
                         dragOriginals = JSON.parse(JSON.stringify(selectedObjects));
                         dragOrigemIntacta = JSON.parse(JSON.stringify(selectedObjects));
-                        for (var i = 0; i < selectedObjects.length; i++) {
-                            var idx = placedObjects.indexOf(selectedObjects[i]);
-                            if (idx > -1) placedObjects.splice(idx, 1);
-                            removeObjFromCollisionMap(selectedObjects[i]);
-                        }
+                        // Com os lugares (levantarPecas), para a origem poder
+                        // voltar tal e qual se o arrasto acabar numa cópia.
+                        dragSelecaoLevantada = levantarPecas(selectedObjects);
+                        altAgora = altNoClique;
                         // Com a simetria ligada, os espelhos saem com as peças e
                         // só voltam se elas voltarem; se pousarem, os espelhos
-                        // novos ficam no lugar deles. No Option não: a origem
-                        // fica, e os espelhos dela também.
-                        var parceiros = altNoClique ? null : parceirosDeEspelho(selectedObjects);
+                        // novos ficam no lugar deles. Também com o Option: se
+                        // ele ainda estiver carregado ao largar, a origem e os
+                        // espelhos dela voltam antes de a cópia pousar.
+                        var parceiros = parceirosDeEspelho(selectedObjects);
                         dragEspelhosLevantados = parceiros ? levantarPecas(parceiros.pecas) : [];
                         dragParceirosPorPeca = parceiros ? parceiros.porPeca : [];
                     }
@@ -1309,7 +1768,55 @@ function mouseReleased(evento) {
     }
     if (eToque(evento) && !naTela(evento)) return;
     if (eToque(evento) && toque.ignorarFim) return false;   // fim de um gesto de dois dedos
-    if (isDraggingSlider) { isDraggingSlider = false; return; } // Liberta o slider
+    // Um clique que começou e acabou entre dois frames, como um toque no trackpad
+    // com o «tocar para clicar»: quem pousa e apaga é o draw, com o botão em
+    // baixo (ver handleInteraction), e não chegava a vê-lo, por isso o clique não
+    // fazia nada. Faz-se aqui o que esse frame faria.
+    var cliqueCurto = frameDoClique === frameCount && !!evento && evento.button === 0;
+    frameDoClique = null;
+    if (cliqueCurto) {
+        porPressao(true);
+        try { handleInteraction(); } finally { porPressao(false); }
+    }
+    // Largar uma camada arrastada na caixa das camadas: vai para o sítio onde
+    // está a linha verde (ver moverCamada). Sem arrasto, foi só um clique.
+    if (arrastoDeCamada) {
+        var arrasto = arrastoDeCamada;
+        arrastoDeCamada = null;
+        // Um toque longo parado (o dedo não passou do limiar) fica onde está
+        // (ver arrastoParadoDoToque): já a tornou ativa, como um toque.
+        if (arrasto.ativo && !arrastoParadoDoToque(arrasto)) {
+            var bCam = getCamadasBounds();
+            if (bCam) moverCamada(arrasto.n, destinoDoArrastoDeCamada(bCam));
+        }
+        return false;
+    }
+    // Largar o quadrado de uma camada: sem arrasto, escolhe as peças dela; com
+    // arrasto, passa as escolhidas dela para a linha onde se largou.
+    if (arrastoDeQuadrado) {
+        var aq = arrastoDeQuadrado;
+        arrastoDeQuadrado = null;
+        if (!aq.ativo) escolherPelaCamada(aq.n);
+        else {
+            // Um toque longo largado na própria linha, sem arrastar: escolhe as
+            // peças dela, como o toque curto (decisão do Ângelo, 2/Dez). Com o
+            // rato, voltar ao sítio continua a não fazer nada. Um toque longo
+            // parado (o dedo não passou do limiar) conta sempre na própria
+            // linha, mesmo que tenha tremido por cima da fronteira (ver
+            // arrastoParadoDoToque).
+            var bQ = getCamadasBounds(), destinoQ = (bQ && !arrastoParadoDoToque(aq)) ? destinoDoArrastoDeCamada(bQ) : aq.n;
+            if (destinoQ === aq.n) { if (aq.doToque) escolherPelaCamada(aq.n); }
+            else passarEscolhidasDaCamada(aq.n, destinoQ);
+        }
+        return false;
+    }
+    if (arrastoDoZoom) {
+        // Largou-se outro botão, carregado a meio: o esquerdo continua em baixo, e
+        // a lupa também (o p5 já o tinha dado por levantado).
+        if (evento && evento.button > 0 && (evento.buttons & 1)) porPressao(true);
+        else largarLupa(evento);
+        return false;
+    }
     if (isRotatingSelection) {
         isRotatingSelection = false; // o punho volta a seguir a rotação da peça
         snapshotAntesDoPunho = null;
@@ -1327,8 +1834,17 @@ function mouseReleased(evento) {
     // ao ponteiro, e as teclas paradas (outroGestoEmCurso), até outro clique.
     if (keyIsDown(32) && !isDraggingSelection && !selectionBox.active && !draggedGuide) return;
     if (draggedGuide) {
+        // Um clique ou um toque sem arrastar, na folha de outra versão, abre-a
+        // ao largar, como longe das guias: só o arrasto da guia é que não a
+        // ativa. Só com um largar a sério: o largarDono (um segundo dedo, a
+        // caneta) e o touchcancel chegam sem evento, e aí não se troca. Depois
+        // de limpar o arrasto, para o podeTrocarDeTela deixar.
+        var soClique = !!evento && !!guiaArrastoDesde && !guiaArrastoDesde.mexeu, tela = guiaArrastadaTela;
         draggedGuide = null;
+        guiaArrastadaTela = null;
+        guiaArrastoDesde = null;
         guardarGuias();          // ficam onde a pessoa as deixou
+        if (soClique && tela !== currentChar) ativarVersao(tela);
         return;
     }
 
@@ -1347,8 +1863,10 @@ function mouseReleased(evento) {
         var gMaxY = floor((maxY - centerY) / tileSize) + GRID_CY;
 
         var apanhadas = [];
+        var bloqCaixa = bloqueadasAgora();   // as das camadas bloqueadas não se apanham
         for (var i = 0; i < placedObjects.length; i++) {
             var obj = placedObjects[i];
+            if (bloqCaixa && pecaBloqueada(obj, bloqCaixa)) continue;
             // Agora já vai encontrar as peças porque está a procurar na zona certa (100)
             if (obj.x >= gMinX && obj.x <= gMaxX && obj.y >= gMinY && obj.y <= gMaxY) {
                 if (!selectedObjects.includes(obj)) selectedObjects.push(obj);
@@ -1367,6 +1885,9 @@ function mouseReleased(evento) {
                 if (!selectedObjects.includes(o)) selectedObjects.push(o);
             });
         }
+        // A camada das peças apanhadas passa a ser a ativa (a de cima, se
+        // forem de várias): ver camadaAtivaPelasPecas.
+        if (selectedModule == -2) camadaAtivaPelasPecas(apanhadas);
     } else if (isDraggingSelection) {
         var localX = mouseX - centerX;
         var localY = mouseY - centerY;
@@ -1383,16 +1904,22 @@ function mouseReleased(evento) {
         // origem, que fica, guarda os seus. Conta-se agora, antes de pousar
         // nada: as arrastadas estão fora do tabuleiro, por isso um grupo vai
         // inteiro se nenhuma das peças que ficaram for dele.
-        var comGrupos = altNoClique ? remapearGrupos(copiaComGruposInteiros(dragOriginals)) : dragOriginals;
+        // Copiar ou mover decide-se ao largar, pelo Option desse momento (no
+        // toque, pelo do início do toque: um iPad com teclado).
+        var copiar = (evento && !eToque(evento)) ? !!evento.altKey : altAgora;
+        var comGrupos = copiar ? remapearGrupos(copiaComGruposInteiros(dragOriginals)) : dragOriginals;
         for (var i = 0; i < dragOriginals.length; i++) {
             var o = dragOriginals[i];
             var nova = { type: o.type, x: o.x + dx, y: o.y + dy, rot: o.rot };
             definirGrupos(nova, gruposDe(comGrupos[i]));
+            definirCamada(nova, camadaDe(o));   // a cópia do Option também fica na camada dela
             objectsToPlace.push(nova);
         }
 
         var groupWithMirrors = juntarComEspelhos(objectsToPlace);
-        gruposNoCompleto(groupWithMirrors, objectsToPlace, dragParceirosPorPeca);
+        // Os espelhos novos herdam os grupos dos que se levantaram só num
+        // mover; na cópia, esses voltam ao sítio com a origem.
+        gruposNoCompleto(groupWithMirrors, objectsToPlace, copiar ? [] : dragParceirosPorPeca);
 
         var mexeu = (dx !== 0 || dy !== 0);
         // Um clique que não mudou nada — nem moveu, nem rodou com o R a meio
@@ -1407,7 +1934,22 @@ function mouseReleased(evento) {
             return !!s && o.type === s.type && o.x === s.x && o.y === s.y && o.rot === s.rot;
         });
 
-        if (!nadaMudou && checkPlacementValidGroup(groupWithMirrors)) {
+        // Na cópia (o Option ao largar), a origem e os espelhos dela voltam
+        // primeiro ao sítio, tal e qual — os espelhos antes, porque se
+        // levantaram depois dela —, e só depois se pousa a cópia, testada com a
+        // origem já no tabuleiro: no Letterpress nunca cai em cima dela, e, se
+        // não couber, fica tudo como estava (pedido do Ângelo, 1/Dez: a origem
+        // deve ver-se e ficar; até aí, a cópia pousava primeiro e, se a origem
+        // já não cabia, o Option passava a ser um mover). Um Option sem
+        // arrastar não chega aqui (nadaMudou): a origem volta pelo else.
+        var origemPosta = false;
+        if (copiar && !nadaMudou) {
+            reporPecas(dragEspelhosLevantados);
+            reporPecas(dragSelecaoLevantada);
+            origemPosta = true;
+        }
+
+        if (!nadaMudou && !(copiar && algumaPecaIgualJaPousada(groupWithMirrors)) && checkPlacementValidGroup(groupWithMirrors)) {
             // Mover ou rodar a pousar é um passo do histórico, e fecha-se no fim
             // deste ramo, com tudo pousado (ver fecharPasso). Antes só se guardava
             // ao mover: rodar com o R sem sair do sítio não ficava no histórico,
@@ -1417,54 +1959,22 @@ function mouseReleased(evento) {
                 placedObjects.push(groupWithMirrors[i]);
                 addObjToCollisionMap(groupWithMirrors[i]);
             }
-            // Os espelhos levantados ao começar ficam de fora: os novos, acabados
-            // de pousar, tomaram-lhes o lugar.
+            // Os espelhos levantados ao começar ficam de fora (num mover): os
+            // novos, acabados de pousar, tomaram-lhes o lugar. Fica escolhido o
+            // que se pousou — na cópia, a cópia, como no Illustrator.
             selectedObjects = movidasNoCompleto(groupWithMirrors, objectsToPlace);
             // A selecção está agora noutro sítio (ou é a cópia do Option): a base
             // de rotação, tirada antes do arrasto, deixa de valer, como nas
             // setas. Sem isto, o R a seguir rodava a partir dela, e as peças
             // saltavam para perto do sítio de onde tinham vindo.
             resetRotationBase();
-
-            // Option a arrastar: as peças de origem voltam ao lugar, e o que se
-            // arrastou passa a ser uma cópia. Testa-se DEPOIS de a cópia estar
-            // posta, para o teste ver o sítio como ele vai mesmo ficar. Um
-            // Option sem arrastar já não chega aqui (nadaMudou, acima): a origem
-            // caía por cima da cópia e, no Free e com as curvas no Letterpress,
-            // passava — ficavam duas peças iguais no mesmo sítio. A origem que
-            // volta é a cópia intocável: com o R a meio, voltava rodada como a
-            // cópia (e, se rodada não coubesse, perdia-se). Mesmo assim só volta
-            // se não ficar igual a uma peça já pousada — a cópia pode ter
-            // acabado exactamente no sítio dela.
-            if (altNoClique && !algumaPecaIgualJaPousada(dragOrigemIntacta) && checkPlacementValidGroup(dragOrigemIntacta)) {
-                for (var i = 0; i < dragOrigemIntacta.length; i++) {
-                    placedObjects.push(dragOrigemIntacta[i]);
-                    addObjToCollisionMap(dragOrigemIntacta[i]);
-                }
-            } else if (altNoClique) {
-                // A origem não voltou (não cabia, ou ficava repetida): o Option
-                // foi afinal um mover, e quem fica no lugar de cada peça de
-                // origem leva-lhe os grupos — senão a peça saía do grupo em
-                // silêncio. É o espelho da cópia que caiu exactamente onde ela
-                // estava, se o houver; senão, a própria peça arrastada. Uma
-                // arrastada que caiu no sítio de outra peça de origem não conta
-                // como espelho: fica com os grupos da sua, como num mover.
-                for (var i = 0; i < dragOrigemIntacta.length; i++) {
-                    var origem = dragOrigemIntacta[i], gOrigem = gruposDe(origem);
-                    if (gOrigem.length === 0) continue;
-                    var fica = objectsToPlace[i];
-                    for (var k = 0; k < groupWithMirrors.length; k++) {
-                        var q = groupWithMirrors[k];
-                        if (objectsToPlace.indexOf(q) < 0 && q.type === origem.type && q.x === origem.x &&
-                            q.y === origem.y && q.rot === origem.rot) { fica = q; break; }
-                    }
-                    definirGrupos(fica, gOrigem);
-                }
-            }
-            // Só aqui se sabe como ficaram as peças: uma cópia que acaba em cima
-            // da própria origem traz ids de grupo novos, que o ramo de cima troca
-            // pelos de antes, e fica tudo igual: isso não é um passo.
             fecharPasso(snapshotAntesDoArrasto);
+        } else if (origemPosta) {
+            // A cópia não coube (ou ficava exactamente em cima de uma peça
+            // igual): a origem já está no sítio dela, como antes do arrasto, e
+            // continua escolhida. Não é um passo.
+            selectedObjects = dragSelecaoLevantada.map(function (l) { return l.peca; });
+            resetRotationBase();
         } else {
             // Não pousou, ou nada mudou: volta tudo como estava. A cópia
             // intocável, e não as dragOriginals — com o R a meio voltavam
@@ -1490,15 +2000,29 @@ function mouseReleased(evento) {
         dragOrigemIntacta = [];
         dragEspelhosLevantados = [];
         dragParceirosPorPeca = [];
+        dragSelecaoLevantada = [];
+        altAgora = false;
         snapshotAntesDoArrasto = null;
     }
 }
 
+// A peça de cima numa quadrícula: a que o clique escolhe, a borracha apaga, o
+// realce e a dica mostram. Com a cor ligada na folha aberta, as peças
+// desenham-se camada a camada (ver pecasPorCamada), e a de cima é a da camada
+// mais alta e, dentro dela, a última da lista; sem cor, a última da lista.
+// As das camadas bloqueadas não contam (ver alternarBloqueioDaCamada): o
+// clique, a borracha, o realce e a dica passam por elas, como no Illustrator.
 function findObjectAt(x, y) {
+    var porCamadas = corLigadaNaFolha(currentChar), achada = -1, camadaAchada = 0;
+    var bloq = porCamadas ? bloqueadasAgora() : null;
     for (var k = placedObjects.length - 1; k >= 0; k--) {
-        if (doesObjectCover(placedObjects[k], x, y)) return k;
+        if (!doesObjectCover(placedObjects[k], x, y)) continue;
+        if (!porCamadas) return k;
+        var n = camadaDe(placedObjects[k]);
+        if (bloq && bloq[n]) continue;
+        if (n > camadaAchada) { achada = k; camadaAchada = n; }
     }
-    return -1;
+    return achada;
 }
 
 // --- CORE: COLISÃO E OTIMIZAÇÃO ---
@@ -1663,6 +2187,10 @@ function getMirroredGroup(baseObj) {
             if (!containsObj(group, mH)) group.push(mH);
         }
     }
+    // Os espelhos ficam na camada da peça (ver definirCamada). Ao mover ou
+    // rodar, o que toma o lugar de um espelho antigo fica na camada dele (ver
+    // gruposNoCompleto).
+    for (var k = 1; k < group.length; k++) definirCamada(group[k], camadaDe(baseObj));
     return group;
 }
 
@@ -1734,6 +2262,9 @@ function espelhosPorTipo(p) {
 function parceirosDeEspelho(conjunto) {
     var r = { pecas: [], porPeca: [] };
     var tipos = ['V', 'H', 'VH'];
+    // Uma peça numa camada bloqueada nunca é parceira: não se mexe nem se
+    // passa de camada com a outra (ver alternarBloqueioDaCamada).
+    var bloq = (isMirrorModeV || isMirrorModeH) ? bloqueadasAgora() : null;
     for (var i = 0; i < conjunto.length; i++) {
         var par = { V: null, H: null, VH: null };
         if (isMirrorModeV || isMirrorModeH) {
@@ -1744,7 +2275,7 @@ function parceirosDeEspelho(conjunto) {
                 for (var k = placedObjects.length - 1; k >= 0; k--) {
                     var q = placedObjects[k];
                     if (q.type === alvo.type && q.x === alvo.x && q.y === alvo.y && q.rot === alvo.rot &&
-                        conjunto.indexOf(q) < 0 && r.pecas.indexOf(q) < 0) {
+                        conjunto.indexOf(q) < 0 && r.pecas.indexOf(q) < 0 && !(bloq && pecaBloqueada(q, bloq))) {
                         par[tipos[t]] = q;
                         r.pecas.push(q);
                         break;
@@ -1781,6 +2312,62 @@ function reporPecas(levantadas) {
         placedObjects.splice(Math.min(levantadas[k].lugar, placedObjects.length), 0, levantadas[k].peca);
         addObjToCollisionMap(levantadas[k].peca);
     }
+}
+
+// --- O ARRASTO COM O OPTION (uma cópia; pedido do Ângelo, 1/Dez) ---
+// A meio do arrasto, com o Option carregado, a origem e os espelhos dela
+// continuam à vista no sítio deles (desenham-se fora do tabuleiro, de onde
+// saíram ao começar), e o fantasma testa-se com eles lá, como vai ser ao largar.
+// No toque também (um iPad com teclado): o Option do início do toque faz uma
+// cópia ao levantar, e sem isto a origem não se via e, no Letterpress, uma
+// cópia em cima dela parecia caber e era recusada em silêncio.
+function copiaNoArrasto() { return isDraggingSelection && altAgora; }
+function origemDoArrasto() {
+    return dragSelecaoLevantada.map(function (l) { return l.peca; })
+        .concat(dragEspelhosLevantados.map(function (l) { return l.peca; }));
+}
+function cabeComOrigem(grupo) {
+    var postas = origemDoArrasto();
+    postas.forEach(function (p) { placedObjects.push(p); addObjToCollisionMap(p); });
+    var ok = !algumaPecaIgualJaPousada(grupo) && checkPlacementValidGroup(grupo);
+    for (var i = postas.length - 1; i >= 0; i--) {
+        var j = placedObjects.lastIndexOf(postas[i]);
+        if (j > -1) placedObjects.splice(j, 1);
+        removeObjFromCollisionMap(postas[i]);
+    }
+    return ok;
+}
+
+// As peças que se arrastam, (dx, dy) quadrículas adiante do sítio de onde
+// saíram, com os espelhos da simetria, e cada uma na camada com que vai pousar
+// (ver o mouseReleased).
+function pecasNaMao(dx, dy) {
+    var movidas = dragOriginals.map(function (o) {
+        var n = { type: o.type, x: o.x + dx, y: o.y + dy, rot: o.rot };
+        definirCamada(n, camadaDe(o));
+        return n;
+    });
+    var grupo = juntarComEspelhos(movidas);
+    gruposNoCompleto(grupo, movidas, copiaNoArrasto() ? [] : dragParceirosPorPeca);
+    return grupo;
+}
+
+// As peças da folha aberta como ficariam se o arrasto acabasse agora: o
+// tabuleiro, as arrastadas no sítio do ponteiro (com os espelhos da
+// simetria) e, numa cópia, a origem. Para a Preview word acompanhar o arrasto
+// em tempo real (pedido do Ângelo, 1/Dez: até aí, a letra da faixa perdia as
+// peças que se tinham na mão até as largar). Fora de um arrasto, o tabuleiro.
+// Com alguma das arrastadas (ou dos espelhos delas) fora da folha, o largar
+// vai ser recusado e tudo volta: conta o desenho de antes do arrasto. Sem
+// isto, com o ponteiro sobre a lista lateral, a letra media dezenas de
+// células e a palavra inteira encolhia até se largar.
+function pecasAoVivo() {
+    if (!isDraggingSelection) return placedObjects;
+    var gX = floor((mouseX - centerX) / tileSize) + GRID_CX, gY = floor((mouseY - centerY) / tileSize) + GRID_CY;
+    var grupo = pecasNaMao(gX - dragStartGrid.x, gY - dragStartGrid.y);
+    if (grupo.some(function (n) { return !isObjInsideArtboard(n); })) return pecasDoDesenho();
+    var pecas = placedObjects.concat(grupo);
+    return copiaNoArrasto() ? pecas.concat(origemDoArrasto()) : pecas;
 }
 
 // As peças do desenho da tela aberta, para quem o conta ou o fotografa: a linha
@@ -1860,7 +2447,7 @@ function juntarComEspelhos(movidas) {
 // checkPlacementValidGroup, limitesDoGrupo…); aqui é o grupo guardado, o que o
 // Cmd+G faz. Os ids nunca se reutilizam, para não colidirem entre artboards,
 // entre cópias, nem com peças levantadas a meio de um arrasto. Os grupos não
-// vão para a folha (o pecasDaTela só leva tipo, x, y e rotação); vão no
+// vão para a folha (o pecasDaTela só leva tipo, x, y, rotação e camada); vão no
 // autosave, no histórico e no JSON exportado, que copiam as peças inteiras.
 // Por isso quem faz uma peça nova a partir de outra (mover, rodar, virar)
 // passa-lhe os grupos, e quem faz uma cópia dá-lhe ids novos.
@@ -1970,7 +2557,9 @@ function remapearGrupos(lista) {
 // As peças mais as dos seus grupos de topo, sem repetir, com as peças
 // primeiro (a primeira da selecção é a que o punho e o ângulo da barra lêem).
 // Os grupos de topo marcam-se num mapa e o tabuleiro percorre-se uma vez, em
-// vez de uma vez por peça: uma caixa pode apanhar um cartaz inteiro.
+// vez de uma vez por peça: uma caixa pode apanhar um cartaz inteiro. As peças
+// do grupo que estão numa camada bloqueada ficam de fora: não se escolhem (e,
+// como no Illustrator, ficam no sítio quando o resto do grupo se mexe).
 function comGruposDeTopo(pecas) {
     var out = pecas.slice();
     var topos = {}, algum = false;
@@ -1979,7 +2568,9 @@ function comGruposDeTopo(pecas) {
         if (t) { topos[t] = true; algum = true; }
     }
     if (!algum) return out;
+    var bloq = bloqueadasAgora();
     for (var k = 0; k < placedObjects.length; k++) {
+        if (bloq && pecaBloqueada(placedObjects[k], bloq)) continue;
         var g = gruposDe(placedObjects[k]);
         for (var j = 0; j < g.length; j++) {
             if (topos[g[j]]) {
@@ -2044,9 +2635,12 @@ function podeDesagrupar() {
 // espelho novo de outra fica ela, com os seus grupos, e não o espelho. E o
 // espelho novo que toma o lugar de um espelho antigo levantado — do mesmo tipo
 // (V, H ou VH) e da mesma peça — herda os grupos dele, para não desfazer em
-// silêncio um grupo do lado espelhado. Os outros espelhos novos ficam sem
-// grupo, como os de uma peça pintada. `porPeca[i]` são os espelhos antigos de
-// `movidas[i]` (parceirosDeEspelho); sem ele, só a primeira parte.
+// silêncio um grupo do lado espelhado, e a camada dele: com a simetria
+// desligada, o espelho pode ter passado para outra camada, e mover ou rodar a
+// peça mudava-lhe a cor sem aviso. Os outros espelhos novos ficam sem grupo e
+// na camada da peça, como os de uma peça pintada. `porPeca[i]` são os
+// espelhos antigos de `movidas[i]` (parceirosDeEspelho); sem ele, só a
+// primeira parte.
 function gruposNoCompleto(completo, movidas, porPeca) {
     var tipos = ['V', 'H', 'VH'];
     var i, c, o;
@@ -2072,7 +2666,7 @@ function gruposNoCompleto(completo, movidas, porPeca) {
         for (var t = 0; t < tipos.length; t++) {
             var antigo = porPeca[i][tipos[t]], pos = novos[tipos[t]];
             var g = antigo ? gruposDe(antigo) : [];
-            if (!pos || g.length === 0) continue;
+            if (!pos || !antigo) continue;
             var herdeiro = null;
             for (c = 0; c < completo.length; c++) {
                 o = completo[c];
@@ -2081,9 +2675,724 @@ function gruposNoCompleto(completo, movidas, porPeca) {
                     if (herdaram.indexOf(o) < 0) { herdeiro = o; break; }
                 }
             }
-            if (herdeiro) { definirGrupos(herdeiro, g); herdaram.push(herdeiro); }
+            if (herdeiro) {
+                if (g.length) definirGrupos(herdeiro, g);
+                definirCamada(herdeiro, camadaDe(antigo));
+                herdaram.push(herdeiro);
+            }
         }
     }
+}
+
+// --- CAMADAS E COR (pedido do Ângelo, 30/Nov) ---------------------------------
+// Para o workshop de uma letra em cinco pesos (Thin… Bold, feitos com as
+// versões), cada peso na sua cor, impresso com o escantilhão. Cada folha —
+// cada versão de uma letra, cada versão de um cartaz — tem a cor ligada ou
+// desligada, no botão da barra por baixo dela (ver geometriaDosRodapes e
+// alternarCorDaFolha). Ligada, as peças dessa folha desenham-se na tinta da
+// camada delas (ver desenharPecas), e a caixa «Layers» aparece nas notas do
+// canto (ver getCamadasBounds). As camadas são da letra ou do cartaz inteiro,
+// as mesmas em todas as versões dele (como as guias são as mesmas em todas as
+// folhas): até nove, cada uma com uma tinta da paleta fixa, e uma ativa, onde
+// entram as peças novas. Uma peça nunca muda de cor sozinha: muda passando-a
+// para outra camada (um passo do histórico, como agrupar), ou mudando a tinta
+// da camada inteira (em todas as versões).
+//
+// Onde vive cada coisa. Fica no autosave e no ficheiro do projecto. Até 13/Dez
+// nada disto ia para a folha de recolha; desde aí vão a cor de cada folha, as
+// tintas, o Overprint e a camada de cada peça (decisão do Ângelo: ver A COR NA
+// FOLHA DE RECOLHA). A camada ativa e os cadeados continuam a não ir.
+// - Na peça, `camada`: de 2 a 9. Na camada 1 não tem a propriedade — nunca
+//   `camada: 1` —, e por isso as peças, os autosaves e os ficheiros antigos
+//   ficam todos na 1, sem conversão.
+// - Na entrada de cada folha, `corLigada: true`; desligada, não a tem.
+// - Na entrada da versão 1 (a base), `camadas`, as tintas pela ordem das
+//   camadas, pelo nome (['Black', 'Vermilion']; sem a propriedade, uma camada
+//   só, na tinta de omissão), `camadaAtiva` (sem ela, a 1), `sobreimpressao`
+//   (o Overprint: ver sobreimpressaoDe) e `camadasBloqueadas` (os cadeados:
+//   ver bloqueiosDe). Estão nas PROPRIEDADES_DA_BASE: passam para a nova
+//   versão 1 quando se apaga a 1.
+// Acrescentar uma camada, apagá-las, mudá-las de sítio e mudar a tinta de uma
+// são passos do histórico da letra (ou do cartaz), que é comum às versões
+// (decisão do Ângelo, 3/Dez: ver O HISTÓRICO SEQUENCIAL); escolher a ativa,
+// os cadeados e o Overprint não são (são da letra, como as guias). Acrescentar,
+// mudar de sítio, mudar a tinta e escolher a ativa também não são trabalho:
+// gravam-se à mão, como ligar uma versão. Passar peças para outra camada é um
+// passo, mas não é trabalho para a sessão (ver depoisDeMudarCamadas).
+
+// As tintas do workshop (dois conjuntos de almofadas), com os tons parecidos
+// juntos numa só cor — pedido do Ângelo, 30/Nov; cores aproximadas, tiradas
+// das fotografias dos produtos. Pela ordem da escolha (ver abrirPaletaDaCamada),
+// dos neutros aos quentes, verdes, azuis, roxos e rosas. O nome é o da dica, e
+// é ele que as camadas guardam, e não a posição nem a cor: acertar uma cor, ou
+// mudar a ordem, não troca a tinta de nenhuma camada.
+var PALETA_DAS_CAMADAS = [
+    { nome: 'Black', cor: '#28282a' },
+    { nome: 'Grey', cor: '#72726f' },
+    { nome: 'Brown', cor: '#5c3a2e' },
+    { nome: 'Ochre', cor: '#895d25' },
+    { nome: 'Dark red', cor: '#8e0f1c' },
+    { nome: 'Vermilion', cor: '#dc4220' },
+    { nome: 'Orange', cor: '#e37c10' },
+    { nome: 'Yellow', cor: '#f8ca11' },
+    { nome: 'Lime', cor: '#acfa85' },
+    { nome: 'Light green', cor: '#69ab33' },
+    { nome: 'Dark green', cor: '#0a6537' },
+    { nome: 'Turquoise', cor: '#32a8a1' },
+    { nome: 'Sky blue', cor: '#4d92dd' },
+    { nome: 'Blue', cor: '#0763c5' },
+    { nome: 'Dark blue', cor: '#1a4a93' },
+    { nome: 'Purple', cor: '#341f66' },
+    { nome: 'Pink', cor: '#f31864' },
+    { nome: 'Baby pink', cor: '#f3a4cf' }
+];
+// As tintas de omissão das camadas 1 a 9, todas diferentes: a camada n nasce
+// com a n-ésima.
+var TINTAS_DE_OMISSAO = ['Black', 'Vermilion', 'Blue', 'Yellow', 'Dark green', 'Purple', 'Orange', 'Pink', 'Turquoise'];
+var MAX_CAMADAS = 9;
+
+// A posição de uma tinta na paleta, pelo nome, ou -1.
+function indiceDaTinta(nome) {
+    for (var i = 0; i < PALETA_DAS_CAMADAS.length; i++) if (PALETA_DAS_CAMADAS[i].nome === nome) return i;
+    return -1;
+}
+
+// A tinta de omissão da camada n (1 a 9). Se a lista de omissão nomear uma
+// tinta que a paleta já não tem, a n-ésima da paleta.
+function tintaDeOmissao(n) {
+    var nome = TINTAS_DE_OMISSAO[(n - 1) % TINTAS_DE_OMISSAO.length];
+    return indiceDaTinta(nome) > -1 ? nome : PALETA_DAS_CAMADAS[(n - 1) % PALETA_DAS_CAMADAS.length].nome;
+}
+
+// A cor de uma tinta, [r, g, b], pelo nome: lida uma vez do '#rrggbb' e
+// guardada na própria entrada da paleta.
+function rgbDaTinta(nome) {
+    var t = PALETA_DAS_CAMADAS[Math.max(0, indiceDaTinta(nome))];
+    if (!t.rgb) t.rgb = [parseInt(t.cor.substr(1, 2), 16), parseInt(t.cor.substr(3, 2), 16), parseInt(t.cor.substr(5, 2), 16)];
+    return t.rgb;
+}
+
+// As tintas das camadas de uma letra ou de um cartaz (de qualquer tela dele:
+// as camadas são da base), pela ordem das camadas: uma lista nova, de 1 a 9
+// nomes, todos da paleta. O que vier estragado de fora (um ficheiro mexido à
+// mão) fica com a tinta de omissão dessa camada.
+function camadasDe(k) {
+    var e = storedCharacters[letraDaTela(k)];
+    var lista = (e && Array.isArray(e.camadas) && e.camadas.length) ? e.camadas.slice(0, MAX_CAMADAS) : [tintaDeOmissao(1)];
+    for (var n = 0; n < lista.length; n++) if (indiceDaTinta(lista[n]) < 0) lista[n] = tintaDeOmissao(n + 1);
+    return lista;
+}
+
+// A camada ativa de uma letra ou de um cartaz: a das peças novas.
+function camadaAtivaDe(k) {
+    var e = storedCharacters[letraDaTela(k)], n = e ? e.camadaAtiva : null;
+    return (typeof n === 'number' && n === Math.floor(n) && n >= 1 && n <= camadasDe(k).length) ? n : 1;
+}
+
+// A camada de uma peça, de 1 a 9: sem a propriedade, ou com lixo, a 1.
+function camadaDe(p) {
+    var n = p ? p.camada : null;
+    return (typeof n === 'number' && n === Math.floor(n) && n >= 2 && n <= MAX_CAMADAS) ? n : 1;
+}
+
+// Escreve a camada de uma peça; na 1 a propriedade sai (como o `g` dos
+// grupos). Quem faz uma peça nova a partir de outra (mover, rodar, virar,
+// colar, os espelhos da simetria) passa-lhe a camada, como lhe passa os grupos.
+function definirCamada(p, n) {
+    if (typeof n === 'number' && n === Math.floor(n) && n >= 2 && n <= MAX_CAMADAS) p.camada = n;
+    else delete p.camada;
+}
+
+// A cor ligada numa folha (pela chave exacta: 'A', 'A.2', '@CARTAZ3.2').
+function corLigadaNaFolha(k) {
+    return temTela(k) && storedCharacters[k].corLigada === true;
+}
+
+// --- CAMADAS BLOQUEADAS (pedido do Ângelo, 1/Dez: «bloquear as layers
+// individualmente, como também acontece no Illustrator») ---
+// O cadeado de cada linha da caixa das camadas. Uma camada bloqueada continua
+// à vista (e na Print list, na exportação e na folha de recolha), mas as peças
+// dela não se escolhem (o clique, a caixa e o Cmd+A passam por elas, e o
+// quadrado dela fica sem efeito), não se apagam com a borracha, não se mexem,
+// e não entram peças novas nela: com ela ativa, o módulo não pousa (o fantasma
+// fica vermelho e uma dica diz porquê, e a recusa não conta nos dados), o colar
+// leva as peças dela para a ativa (e não cola, se também estiver bloqueada), e
+// o quadrado de outra camada não as passa para lá. Bloquear tira da selecção as
+// peças dessa camada. O que é da folha inteira ou da própria camada continua a
+// valer para todas, bloqueadas ou não: esvaziar a folha (o lixo do
+// cabeçalho), o Flip, apagar a camada, mudar-lhe a tinta ou o sítio, o Cmd+Z.
+// Como as tintas, é da letra ou do cartaz inteiro: vive na base,
+// `camadasBloqueadas`, uma lista de true/false pela ordem das camadas (sem
+// nenhuma bloqueada, não a tem; está nas PROPRIEDADES_DA_BASE), anda com elas
+// quando mudam de sítio, se apagam ou voltam pelo Cmd+Z (ver reporCamadas), e
+// não é passo do histórico nem vai para a folha. Só vale onde a caixa se vê:
+// numa folha com a cor desligada as camadas não se vêem, e escolhe-se tudo,
+// como sempre.
+
+// Os cadeados de uma letra ou de um cartaz, pela ordem das camadas: uma lista
+// nova de true/false, uma por camada.
+function bloqueiosDe(k) {
+    var e = storedCharacters[letraDaTela(k)], n = camadasDe(k).length, out = [];
+    var lista = (e && Array.isArray(e.camadasBloqueadas)) ? e.camadasBloqueadas : [];
+    for (var i = 0; i < n; i++) out.push(lista[i] === true);
+    return out;
+}
+
+// Escreve os cadeados na base; sem nenhum fechado, a propriedade sai.
+function gravarBloqueios(base, lista) {
+    var e = storedCharacters[base];
+    if (!e) return;
+    var limpa = [], algum = false;
+    for (var i = 0; i < lista.length; i++) { limpa.push(lista[i] === true); if (lista[i] === true) algum = true; }
+    if (algum) e.camadasBloqueadas = limpa;
+    else delete e.camadasBloqueadas;
+}
+
+// As camadas bloqueadas na folha aberta, para testar muitas peças de seguida:
+// null sem nenhuma (ou com a cor desligada nela); senão, true no número de
+// cada bloqueada.
+function bloqueadasAgora() {
+    if (telaPorEscolher || !corLigadaNaFolha(currentChar)) return null;
+    var e = storedCharacters[letraDaTela(currentChar)];
+    if (!e || !Array.isArray(e.camadasBloqueadas)) return null;
+    var n = camadasDe(currentChar).length, out = null;
+    for (var i = 0; i < n; i++) if (e.camadasBloqueadas[i] === true) { out = out || {}; out[i + 1] = true; }
+    return out;
+}
+
+// A camada n da folha aberta está bloqueada?
+function camadaBloqueada(n) {
+    var b = bloqueadasAgora();
+    return !!b && b[n] === true;
+}
+
+// A peça está numa camada bloqueada da folha aberta? `bloq` (opcional): o
+// bloqueadasAgora, para quem testa muitas.
+function pecaBloqueada(p, bloq) {
+    if (bloq === undefined) bloq = bloqueadasAgora();
+    return !!bloq && bloq[camadaDe(p)] === true;
+}
+
+// Só as peças que se podem escolher.
+function semBloqueadas(pecas) {
+    var bloq = bloqueadasAgora();
+    return bloq ? pecas.filter(function (p) { return !pecaBloqueada(p, bloq); }) : pecas.slice();
+}
+
+// A selecção perde as peças das camadas bloqueadas (ao bloquear uma, ou ao
+// ligar a cor numa folha que as tem).
+function tirarBloqueadasDaSelecao() {
+    var bloq = bloqueadasAgora();
+    if (!bloq || !selectedObjects.length) return;
+    var antes = selectedObjects.length;
+    selectedObjects = selectedObjects.filter(function (p) { return !pecaBloqueada(p, bloq); });
+    if (selectedObjects.length !== antes) resetRotationBase();
+}
+
+// O cadeado da camada n (um clique na coluna dele, na caixa das camadas):
+// fecha-a ou abre-a. Não muda a ativa nem a ferramenta. Não é passo do
+// histórico (decisão do Ângelo, 3/Dez: é uma protecção, como o cadeado das
+// guias): grava-se à mão, como escolher a ativa.
+function alternarBloqueioDaCamada(n) {
+    var base = letraDaTela(currentChar);
+    if (!temTela(base)) return false;
+    var bl = bloqueiosDe(base);
+    if (n < 1 || n > bl.length) return false;
+    if (isDraggingSelection || isRotatingSelection) return false;
+    bl[n - 1] = !bl[n - 1];
+    gravarBloqueios(base, bl);
+    if (bl[n - 1]) tirarBloqueadasDaSelecao();
+    guardarTrabalho();
+    return true;
+}
+
+// As cores com que se desenham as peças da folha k, uma por camada (a
+// posição 0 é a camada 1), ou null com a cor desligada. Sempre nove: uma peça
+// numa camada que a letra não tenha (não devia haver) fica com a tinta de
+// omissão dessa camada.
+function coresDaFolha(k) {
+    if (!corLigadaNaFolha(k)) return null;
+    var tintas = camadasDe(k), out = [];
+    for (var n = 1; n <= MAX_CAMADAS; n++) out.push(rgbDaTinta(n <= tintas.length ? tintas[n - 1] : tintaDeOmissao(n)));
+    return out;
+}
+
+// A camada com que uma peça copiada entra na tela aberta (colar, também
+// vinda de outra letra): a mesma, se a letra ou o cartaz aberto a tiver;
+// senão a 1. Numa camada bloqueada não entram peças (ver
+// alternarBloqueioDaCamada): vão para a ativa, como no Illustrator; se também
+// essa estiver bloqueada, fica a bloqueada, e o colar recusa (ver
+// colarAreaTransferencia).
+function camadaParaColar(p) {
+    var n = camadaDe(p);
+    if (n > camadasDe(currentChar).length) n = 1;
+    if (camadaBloqueada(n)) n = camadaAtivaDe(currentChar);
+    return n;
+}
+
+// As peças pela ordem do desenho com a cor ligada: camada a camada, a 1 por
+// baixo (no Free, a de cima tapa as de baixo), e dentro de cada uma pela ordem
+// da lista. Sem peças fora da 1, a própria lista.
+function pecasPorCamada(objs) {
+    var porCamada = [], outras = false, k;
+    for (k = 0; k < objs.length; k++) {
+        var n = camadaDe(objs[k]);
+        if (n > 1) outras = true;
+        (porCamada[n] = porCamada[n] || []).push(objs[k]);
+    }
+    if (!outras) return objs;
+    var out = [];
+    for (k = 1; k <= MAX_CAMADAS; k++) if (porCamada[k]) out = out.concat(porCamada[k]);
+    return out;
+}
+
+// Arruma as camadas de uma letra ou de um cartaz vindos de fora (autosave,
+// ficheiro do projecto): as tintas e a ativa na base, válidas, a cor ligada
+// só como `true`, e cada peça (no desenho guardado de cada versão) numa camada
+// que a letra tem; as outras vão para a 1. As versões 2–9 não guardam tintas
+// nem ativa (ver normalizarTelas). Até 3/Dez arrumava também os passos do
+// histórico e do refazer de cada versão, que vinham no ficheiro; desde então o
+// histórico não vive nas entradas (ver O HISTÓRICO SEQUENCIAL).
+function arrumarCamadas(base) {
+    var e = storedCharacters[base];
+    if (!e) return;
+    if (e.camadas !== undefined) {
+        if (Array.isArray(e.camadas) && e.camadas.length) e.camadas = camadasDe(base);
+        else delete e.camadas;
+    }
+    if (e.camadaAtiva !== undefined) {
+        var ativa = camadaAtivaDe(base);
+        if (ativa > 1) e.camadaAtiva = ativa; else delete e.camadaAtiva;
+    }
+    if (e.sobreimpressao !== undefined && e.sobreimpressao !== true) delete e.sobreimpressao;
+    // Os cadeados: só true/false, um por camada (ver bloqueiosDe).
+    if (e.camadasBloqueadas !== undefined) gravarBloqueios(base, bloqueiosDe(base));
+    var n = camadasDe(base).length;
+    versoesDaLetra(base).forEach(function (k) {
+        var v = storedCharacters[k];
+        if (v.corLigada !== undefined && v.corLigada !== true) delete v.corLigada;
+        var lista = v.objects;
+        if (!Array.isArray(lista)) return;
+        for (var i = 0; i < lista.length; i++) {
+            var p = lista[i];
+            if (p && typeof p === 'object' && p.camada !== undefined) definirCamada(p, camadaDe(p) <= n ? camadaDe(p) : 1);
+        }
+    });
+}
+
+// Ligar ou desligar a cor numa folha (o botão da barra por baixo dela): só
+// nessa, e sem a abrir — é a vista dela, como as guias, e não mexe nas peças.
+// Não é desenho nem passo do histórico: grava-se à mão, como ligar uma versão.
+function alternarCorDaFolha(k) {
+    if (!temTela(k)) return false;
+    var e = storedCharacters[k];
+    if (e.corLigada === true) delete e.corLigada;
+    else e.corLigada = true;
+    // Desligada na aberta, a caixa das camadas sai, e a escolha da tinta, se
+    // estava aberta ao lado dela, também.
+    if (menuDeQuem === 'cores' && !corLigadaNaFolha(currentChar)) fecharMenu();
+    // Ligada, os cadeados voltam a valer: as peças bloqueadas saem da selecção.
+    if (k === currentChar) tirarBloqueadasDaSelecao();
+    guardarTrabalho();
+    return true;
+}
+
+// Como no Illustrator (pedido do Ângelo, 1/Dez): escolher peças com o Move /
+// Select, com um clique ou com a caixa, torna ativa a camada delas — a da peça
+// clicada; numa caixa que apanhe peças de várias camadas, a de cima (a de
+// número mais alto, a que se desenha por cima). Também com a cor desligada:
+// as peças novas vão sempre para a ativa. Não grava nada se ela não mudar.
+function camadaAtivaPelasPecas(pecas) {
+    if (!pecas || !pecas.length) return false;
+    var n = 0;
+    for (var i = 0; i < pecas.length; i++) n = Math.max(n, camadaDe(pecas[i]));
+    if (n < 1 || n > camadasDe(currentChar).length) return false;
+    // Já é a ativa: não grava nada, mas as escolhidas com o Shift ficam só ela
+    // (ver camadasEscolhidas), como com peças de outra camada (o
+    // escolherCamadaAtiva limpa-as). Até aqui ficavam, e o lixo a seguir
+    // apagava camadas que já não pareciam escolhidas.
+    if (n === camadaAtivaDe(currentChar)) { limparCamadasEscolhidas(); return false; }
+    return escolherCamadaAtiva(n);
+}
+
+// No Move / Select, um clique numa camada da caixa escolhe as peças dela na
+// folha aberta (pedido do Ângelo, 1/Dez: «sempre que clicamos numa layer
+// diferente ali no painel das layers, elas devem ficar todas automaticamente
+// selecionadas»), como o alvo de uma camada no Illustrator. Com um módulo ou
+// com a borracha, o clique só muda a ativa: é para onde vão as peças que se
+// pousam a seguir, e não há selecção nessas ferramentas.
+function selecionarPecasDaCamada(n) {
+    if (isDraggingSelection || isRotatingSelection) return false;
+    if (camadaBloqueada(n)) return false;   // as peças dela não se escolhem
+    selectedObjects = placedObjects.filter(function (p) { return camadaDe(p) === n; });
+    resetRotationBase();
+    return true;
+}
+
+// A camada das peças novas (um clique numa linha da caixa das camadas).
+function escolherCamadaAtiva(n) {
+    var base = letraDaTela(currentChar);
+    if (!temTela(base) || n < 1 || n > camadasDe(base).length) return false;
+    if (n > 1) storedCharacters[base].camadaAtiva = n;
+    else delete storedCharacters[base].camadaAtiva;
+    // Só ela fica escolhida na caixa (ver camadasEscolhidas).
+    limparCamadasEscolhidas();
+    guardarTrabalho();
+    return true;
+}
+
+// --- AS CAMADAS ESCOLHIDAS NA CAIXA (pedido do Ângelo, 2/Dez: «deveria ser
+// possível selecionarmos com o Shift mais do que uma layer para podermos
+// eliminar») ---
+// Um Shift+clique numa linha da caixa junta essa camada às escolhidas, ou
+// tira-a, uma de cada vez, como o Shift nas peças (no toque, com o Shift da
+// barra de baixo). A que se junta passa a ser a ativa. O lixo apaga todas de
+// uma vez, num passo só do Cmd+Z (ver apagarCamadas). Um clique sem Shift, ou
+// qualquer coisa que mude as camadas (o «+», apagar, mudar de sítio, o Cmd+Z
+// delas), ou escolher peças, deixa só a ativa. É só desta página: não se
+// grava, e a ativa conta sempre como escolhida.
+var camadasEscolhidas = { base: null, tintas: '', ns: [] };
+
+// As escolhidas da letra (ou do cartaz) aberta, pela ordem das camadas, sempre
+// com a ativa. Uma lista de outra letra, ou de outras camadas (as tintas
+// noutra ordem: um ficheiro importado, uma letra apagada), não conta.
+function camadasEscolhidasAgora() {
+    var base = letraDaTela(currentChar), total = camadasDe(currentChar).length, out = [camadaAtivaDe(currentChar)];
+    var c = camadasEscolhidas;
+    if (c.base === base && c.tintas === camadasDe(base).join('|')) {
+        c.ns.forEach(function (n) { if (n >= 1 && n <= total && out.indexOf(n) < 0) out.push(n); });
+    }
+    return out.sort(function (a, b) { return a - b; });
+}
+
+function limparCamadasEscolhidas() {
+    camadasEscolhidas = { base: null, tintas: '', ns: [] };
+}
+
+// O Shift+clique na linha n: junta-a às escolhidas e torna-a ativa; se já lá
+// estava (e não é a única), tira-a. Tirar a ativa passa a ativa à escolhida
+// mais próxima acima dela (a de número mais baixo seguinte; sem nenhuma acima,
+// a mais próxima abaixo), como ao apagar. Não é passo do histórico.
+function alternarCamadaEscolhida(n) {
+    var base = letraDaTela(currentChar), total = camadasDe(base).length;
+    if (!temTela(base) || n < 1 || n > total) return false;
+    if (isDraggingSelection || isRotatingSelection) return false;
+    var esc = camadasEscolhidasAgora(), i = esc.indexOf(n), ativa = camadaAtivaDe(base);
+    if (i > -1) {
+        if (esc.length < 2) return false;
+        esc.splice(i, 1);
+        if (ativa === n) {
+            var acima = esc.filter(function (m) { return m < n; }), abaixo = esc.filter(function (m) { return m > n; });
+            ativa = acima.length ? acima[acima.length - 1] : abaixo[0];
+        }
+    } else {
+        esc.push(n);
+        ativa = n;
+    }
+    if (ativa > 1) storedCharacters[base].camadaAtiva = ativa;
+    else delete storedCharacters[base].camadaAtiva;
+    camadasEscolhidas = { base: base, tintas: camadasDe(base).join('|'), ns: esc };
+    guardarTrabalho();
+    return true;
+}
+
+// Os nomes de várias camadas, para as perguntas e as dicas: «Layer 2»,
+// «Layers 2 and 5», «Layers 1, 2 and 5».
+function nomesDasCamadas(ns) {
+    var l = ns.slice().sort(function (a, b) { return a - b; });
+    if (l.length === 1) return 'Layer ' + l[0];
+    return 'Layers ' + l.slice(0, -1).join(', ') + ' and ' + l[l.length - 1];
+}
+
+// Uma camada nova (o «+» da caixa), ativa, como uma camada nova no
+// Illustrator. Até nove. A tinta é a primeira das de omissão que nenhuma
+// camada da letra usa (desde 1/Dez: depois de apagar camadas, a do número
+// dela podia já estar noutra); se todas estiverem em uso, a do número dela.
+// Desde 2/Dez é um passo do histórico (pedido do Ângelo: «criei mais 5 layers
+// e queria voltar para trás… É um passo e deve ser contabilizado no Ctrl Z»):
+// o Cmd+Z tira-a outra vez, e o Redo volta a pô-la. Desde 3/Dez, do histórico
+// da letra (ou do cartaz), comum às versões (ver O HISTÓRICO SEQUENCIAL): as
+// peças pousadas nela depois, em qualquer versão, desfazem-se antes dele, e
+// o Cmd+Z já não recusa tirá-la (até aí, com peças dela noutra versão,
+// recusava). Nunca a meio de um arrasto ou de uma rotação pelo punho: as
+// peças arrastadas andam fora do tabuleiro.
+function acrescentarCamada() {
+    var base = letraDaTela(currentChar), lista = camadasDe(base);
+    if (!temTela(base) || lista.length >= MAX_CAMADAS) return false;
+    if (isDraggingSelection || isRotatingSelection) return false;
+    var nova = tintaDeOmissao(lista.length + 1);
+    for (var i = 1; i <= TINTAS_DE_OMISSAO.length; i++) {
+        if (lista.indexOf(tintaDeOmissao(i)) < 0) { nova = tintaDeOmissao(i); break; }
+    }
+    // O passo guarda as camadas de antes, cada uma no lugar onde fica (o
+    // `de`: o «+» não muda nenhuma de sítio); as peças não mudam.
+    var antes = retratoDasCamadas(base);
+    for (var j = 1; j <= lista.length; j++) antes.de.push(j);
+    porCamadaNoFim(base, nova);
+    antes.deixada = camadaAtivaDe(base);   // a nova (ver reporCamadas)
+    novoPasso({ base: base, tipo: 'camadas', camadas: antes });
+    guardarTrabalho();
+    return true;
+}
+
+// A camada que entra no fim da lista (o «+»), com a tinta dada, aberta (sem
+// cadeado) e ativa. (O Redo do «+» repõe as camadas pelo passo, com o cadeado
+// que ela tinha: ver reporCamadas.)
+function porCamadaNoFim(base, tinta) {
+    var lista = camadasDe(base), bl = bloqueiosDe(base);   // lidos antes de a lista crescer
+    lista.push(tinta);
+    bl.push(false);
+    storedCharacters[base].camadas = lista;
+    gravarBloqueios(base, bl);
+    storedCharacters[base].camadaAtiva = lista.length;
+    limparCamadasEscolhidas();
+}
+
+// Apagar camadas da letra (ou do cartaz) aberta: o lixo da cabeça da caixa,
+// que apaga a ativa (pedido do Ângelo, 1/Dez: «não consigo eliminar layers»)
+// ou, desde 2/Dez, todas as escolhidas com o Shift (ver camadasEscolhidas).
+// Como no Illustrator, as peças delas apagam-se com elas, em todas as versões
+// (decisão dele, 1/Dez), e as das camadas de baixo sobem, como as tintas. Com
+// peças, pergunta antes. Nos dados é como apagá-las à mão, nas telas que vão
+// para a folha. É um passo do histórico (pedido dele, 1/Dez: «quero que o
+// Ctrl+Z funcione em layers eliminadas»): o Cmd+Z repõe as camadas, as tintas,
+// os cadeados, a ativa e as peças de todas as versões. Desde 3/Dez é um passo
+// do histórico da letra (ou do cartaz), comum às versões (ver O HISTÓRICO
+// SEQUENCIAL); até aí era da versão aberta, e um passo das camadas noutra
+// versão tornava-o definitivo. A ativa passa a ser a de cima da mais alta
+// apagada (da 1, a nova 1). Fica sempre pelo menos uma camada; nunca a meio de
+// um arrasto ou de uma rotação pelo punho.
+function apagarCamadas(ns) {
+    var base = letraDaTela(currentChar), lista = camadasDe(base);
+    if (!temTela(base) || !Array.isArray(ns)) return false;
+    var validas = [];
+    ns.forEach(function (n) {
+        if (typeof n === 'number' && n === Math.floor(n) && n >= 1 && n <= lista.length && validas.indexOf(n) < 0) validas.push(n);
+    });
+    // A de número mais alto primeiro: os números das outras não mudam pelo caminho.
+    validas.sort(function (a, b) { return b - a; });
+    if (!validas.length || lista.length - validas.length < 1) return false;
+    if (isDraggingSelection || isRotatingSelection) return false;
+    var versoes = versoesDaLetra(base), quantas = 0;
+    versoes.forEach(function (k) {
+        var objs = (k === currentChar) ? placedObjects : storedCharacters[k].objects;
+        for (var i = 0; i < objs.length; i++) if (validas.indexOf(camadaDe(objs[i])) > -1) quantas++;
+    });
+    if (menuAberto) fecharMenu();
+    if (quantas > 0) {
+        var uma = validas.length === 1, maisBaixa = validas[validas.length - 1], depois = false;
+        for (var m = maisBaixa + 1; m <= lista.length; m++) if (validas.indexOf(m) < 0) depois = true;
+        var sim = perguntar('Delete ' + nomesDasCamadas(validas) + '?\n\n' +
+                            (quantas === 1 ? (uma ? 'Its module is deleted with it' : 'The module in them is deleted with them')
+                                           : (uma ? 'Its ' + quantas + ' modules are deleted with it'
+                                                  : 'The ' + quantas + ' modules in them are deleted with them')) +
+                            (versoes.length > 1 ? ', in every version' : '') + '.' +
+                            (depois ? (uma ? ' The layers after it move back one number.' : ' The layers after them move back.') : ''));
+        // O diálogo abre-se dentro do mousedown e engole o mouseup (ver o
+        // apagarVersao): acaba aqui.
+        porPressao(false);
+        arrastoComecouNaTela = false;
+        if (!sim) return false;
+    }
+    // O passo guarda as camadas de antes (o `de` diz em que lugar fica cada
+    // uma depois, 0 nas apagadas, que levam o cadeado nos `soltos`) e o
+    // desenho de antes de todas as versões (a aberta, em dia).
+    var antes = retratoDasCamadas(base), blAntes = bloqueiosDe(base);
+    for (var c = 1; c <= lista.length; c++) {
+        if (validas.indexOf(c) > -1) { antes.de.push(0); antes.soltos[c] = blAntes[c - 1] === true; }
+        else antes.de.push(c - validas.filter(function (d) { return d < c; }).length);
+    }
+    saveCharacter(currentChar);
+    var fotos = versoes.map(function (k) {
+        return { entrada: storedCharacters[k], objects: JSON.parse(JSON.stringify(storedCharacters[k].objects)) };
+    });
+    apagarCamadasDaBase(base, validas);
+    saveCharacter(currentChar);
+    antes.deixada = camadaAtivaDe(base);   // a de cima da mais alta apagada (ver reporCamadas)
+    novoPasso({ base: base, tipo: 'camadas', fotos: fotos, camadas: antes });
+    limparCamadasEscolhidas();
+    rebuildCollisionMap();
+    selectedObjects = selectedObjects.filter(function (o) { return placedObjects.indexOf(o) > -1; });
+    resetRotationBase();
+    guardarTrabalho();
+    return true;
+}
+
+// Uma camada só, para os testes (a interface chama o apagarCamadas: ver
+// aplicarAlvoDasCamadas).
+function apagarCamada(n) { return apagarCamadas([n]); }
+
+// Apaga as camadas `ns` da letra `base`, pela ordem dada (a de número mais
+// alto primeiro): as peças delas saem de todas as versões (a aberta, do
+// tabuleiro: quem chama grava-a depois), e as das camadas de baixo sobem um
+// número a cada uma; as tintas e os cadeados saem, e a ativa acompanha. Os
+// passos guardados no histórico ficam como estão: são de antes, e o Cmd+Z
+// repõe as camadas com eles (ver aplicarPasso). Até 3/Dez as peças saíam
+// também dos passos guardados das outras versões, e as do tabuleiro só a
+// pedido (no Redo não).
+function apagarCamadasDaBase(base, ns) {
+    var ativaAntes = camadaAtivaDe(base);
+    ns.forEach(function (n) {
+        versoesDaLetra(base).forEach(function (k) {
+            limparCamadaEm([k === currentChar ? placedObjects : storedCharacters[k].objects], n);
+        });
+        tirarTintaDaCamada(base, n, camadaAtivaDe(base));
+    });
+    // Com a ativa entre as apagadas (o lixo apaga sempre a ativa), fica a de
+    // cima da mais alta apagada (sem nenhuma por cima, a nova 1), seja qual
+    // for das escolhidas a que estava ativa: camada a camada (no
+    // tirarTintaDaCamada) dependia dela, e por isso da ordem dos Shift+cliques.
+    // O Cmd+Z repõe a de antes (ver reporCamadas).
+    if (ns.indexOf(ativaAntes) > -1) {
+        var a = Math.max(1, Math.max.apply(null, ns) - ns.length);
+        if (a > 1) storedCharacters[base].camadaAtiva = a; else delete storedCharacters[base].camadaAtiva;
+    }
+}
+
+// Em cada lista de peças: as da camada n saem, as das camadas de baixo sobem
+// um número. Cada peça uma vez só (o número novo não se pode aplicar duas
+// vezes, e uma já renumerada para n não é da camada apagada).
+function limparCamadaEm(listas, n) {
+    var vistas = typeof WeakSet === 'function' ? new WeakSet() : null, vistasLista = [];
+    listas.forEach(function (objs) {
+        if (!Array.isArray(objs)) return;
+        for (var i = objs.length - 1; i >= 0; i--) {
+            var p = objs[i];
+            if (!p || typeof p !== 'object') continue;
+            if (vistas ? vistas.has(p) : vistasLista.indexOf(p) > -1) continue;
+            var c = camadaDe(p);
+            if (c === n) {
+                objs.splice(i, 1);
+                continue;
+            }
+            if (vistas) vistas.add(p); else vistasLista.push(p);
+            if (c > n) definirCamada(p, c - 1);
+        }
+    });
+}
+
+// A tinta da camada n sai da lista, com o cadeado dela, e a ativa acompanha (a
+// de cima, se era a apagada). `ativaAntes`: a ativa antes de apagar.
+function tirarTintaDaCamada(base, n, ativaAntes) {
+    // Os números das camadas mudam: a escolha da tinta aberta (no toque fica
+    // aberta) mudava outra camada.
+    if (menuDeQuem === 'cores') fecharMenu();
+    var lista = camadasDe(base), saiu = lista[n - 1], bl = bloqueiosDe(base);
+    lista.splice(n - 1, 1);
+    bl.splice(n - 1, 1);
+    storedCharacters[base].camadas = lista;
+    gravarBloqueios(base, bl);
+    var ativa = (ativaAntes === n) ? Math.max(1, n - 1) : (ativaAntes > n ? ativaAntes - 1 : ativaAntes);
+    if (ativa > 1) storedCharacters[base].camadaAtiva = ativa;
+    else delete storedCharacters[base].camadaAtiva;
+    limparCamadasEscolhidas();
+    // As cópias dos módulos na tinta que saiu, se nenhuma outra camada a usa
+    // (como no mudarTintaDaCamada).
+    if (lista.indexOf(saiu) < 0) esquecerCoresDaTinta(saiu);
+}
+
+// Outra tinta para a camada n da letra (ou do cartaz) `base`: muda logo todas
+// as peças dela, em todas as versões. É um passo do histórico da letra
+// (decisão do Ângelo, 3/Dez; até aí não era): o Cmd+Z repõe a tinta de antes.
+function mudarTintaDaCamada(base, n, nome) {
+    if (!temTela(base) || indiceDaTinta(nome) < 0) return false;
+    var lista = camadasDe(base);
+    if (n < 1 || n > lista.length || lista[n - 1] === nome) return false;
+    var saiu = lista[n - 1], chaveAntes = lista.join('|');
+    // O passo guarda só as camadas de antes (cada uma fica no lugar dela, e a
+    // ativa não muda); as peças não mudam.
+    var antes = retratoDasCamadas(base);
+    for (var j = 1; j <= lista.length; j++) antes.de.push(j);
+    antes.deixada = antes.ativa;
+    novoPasso({ base: base, tipo: 'camadas', camadas: antes });
+    lista[n - 1] = nome;
+    storedCharacters[base].camadas = lista;
+    // As camadas são as mesmas, só a tinta de uma mudou: as escolhidas com o
+    // Shift ficam (até aqui, a chave das tintas deixava de bater e ficava só a
+    // ativa, sem aviso). Só se ainda valiam: uma escolha de antes de importar
+    // um ficheiro (ver camadasEscolhidasAgora) não volta.
+    if (camadasEscolhidas.base === base && camadasEscolhidas.tintas === chaveAntes) camadasEscolhidas.tintas = lista.join('|');
+    // As cópias dos módulos na tinta que saiu (ver imagemNaCor), se nenhuma
+    // outra camada desta letra a usa: ficavam na memória até o zoom mudar de
+    // degrau, uma por módulo em cada tinta experimentada na escolha, e com zoom
+    // alto pesavam no iPad. Se outra letra a usar, refazem-se ao abri-la (ou
+    // logo, se ela estiver à vista na Preview word). As das outras camadas
+    // ficam (no Dot, refeitas, piscavam lisas um instante).
+    if (lista.indexOf(saiu) < 0) esquecerCoresDaTinta(saiu);
+    guardarTrabalho();
+    return true;
+}
+
+// --- OVERPRINT (pedido do Ângelo, 30/Nov: «neste caso vai ser só na versão
+// free que vai funcionar») ---
+// Com ele ligado, as peças a cores desenham-se a multiplicar: onde se
+// sobrepõem, as tintas misturam-se como impressas umas por cima das outras (o
+// Overprint do Illustrator); desligado, a camada de cima tapa a de baixo (ver
+// desenharPecas). Como as camadas, é da letra ou do cartaz inteiro (todas as
+// versões), vive na entrada da versão 1 (`sobreimpressao: true`; desligado,
+// não a tem; está nas PROPRIEDADES_DA_BASE) e, desde 13/Dez, vai para a folha
+// Desenhos, em `sobreimpressao` (ver A COR NA FOLHA DE RECOLHA). Desde a
+// noite de 1/Dez liga-se e desliga-se nos dois modos (pedido do Ângelo); até
+// aí, no Letterpress o interruptor ficava esbatido e sem efeito. As colisões
+// do Letterpress não mudaram: lá as peças continuam a não se sobrepor, nem
+// entre camadas (ver canPlaceTile), e o Overprint só se vê onde já havia
+// sobreposições (uma letra desenhada no Free e aberta no Letterpress).
+function sobreimpressaoDe(k) {
+    var e = storedCharacters[letraDaTela(k)];
+    return !!e && e.sobreimpressao === true;
+}
+// A cor das silhuetas por baixo das peças a multiplicar (ver desenharPecas):
+// o branco, que multiplicado deixa cada tinta exacta.
+var BRANCO_DA_SOBREIMPRESSAO = [255, 255, 255];
+
+// Liga ou desliga o Overprint da letra (ou do cartaz) aberta. Não é passo do
+// histórico (decisão do Ângelo, 3/Dez: é um modo de ver, como a cor da folha;
+// mudar uma tinta passou a ser) nem trabalho: grava-se à mão.
+function alternarSobreimpressao() {
+    var base = letraDaTela(currentChar);
+    if (!temTela(base)) return false;
+    if (sobreimpressaoDe(base)) delete storedCharacters[base].sobreimpressao;
+    else storedCharacters[base].sobreimpressao = true;
+    guardarTrabalho();
+    return true;
+}
+
+// O que passa de camada: a selecção que está mesmo no tabuleiro e, com a
+// simetria ligada, os espelhos dela — o espelho fica na camada da peça, como
+// vai com ela ao mover e ao apagar.
+function pecasParaPassar() {
+    var sel = selecaoNoTabuleiro();
+    return sel.length ? sel.concat(parceirosDeEspelho(sel).pecas) : sel;
+}
+
+// Passar a selecção para a camada n: um passo do histórico, como agrupar. Com
+// tudo já nessa camada não faz nada, nem gasta um passo. Nunca a meio de um
+// arrasto ou de uma rotação pelo punho (ver podeAgrupar). A selecção fica.
+// Sem chamadas na interface desde 0feebd0 (1/Dez: o quadrado passou a escolher
+// as peças da camada, e arrastá-lo passa as escolhidas — ver
+// passarEscolhidasDaCamada); fica, porque os testes ainda a usam.
+function passarSelecaoParaCamada(n) {
+    if (isDraggingSelection || isRotatingSelection) return false;
+    if (n < 1 || n > camadasDe(currentChar).length || camadaBloqueada(n)) return false;
+    var pecas = pecasParaPassar();
+    if (!pecas.length || pecas.every(function (p) { return camadaDe(p) === n; })) return false;
+    saveHistory();
+    pecas.forEach(function (p) { definirCamada(p, n); });
+    depoisDeMudarCamadas();
+    return true;
+}
+
+// Como depois de agrupar (ver depoisDeMudarGrupos): a base de rotação é uma
+// cópia da selecção com as camadas de antes, e grava-se já. A assinatura que
+// decide a gravação vê as camadas, mas a da folha não, de propósito — se as
+// visse, o tique chamava também o registarActividade, que mexe na sessão, e
+// passar peças de camada não é desenhar (ver assinaturaDoTrabalho e
+// assinaturaDaFolha). Desde 13/Dez a camada de cada peça vai para a folha (o
+// quinto número na Desenhos, e o pecasPorTinta na Letras): o tique seguinte põe
+// as linhas da sessão em dia, sem a abrir (ver verificarAutosave).
+function depoisDeMudarCamadas() {
+    resetRotationBase();
+    guardarTrabalho();
 }
 
 function checkPlacementValidGroup(group) {
@@ -3821,13 +5130,29 @@ function pivoCentrado(type, rot, px, py) {
     return { x: Math.floor(ux - cx), y: Math.floor(uy - cy) };
 }
 
+// O ponto está dentro da folha aberta? Pela quadrícula em que cai, como os
+// módulos. As folhas das outras versões não contam: um clique nelas abre-as.
+// É só aí que o módulo da paleta se vê e se pousa (ver drawCustomCursor).
+function naFolhaAberta(x, y) {
+    var gx = floor((x - centerX) / tileSize) + GRID_CX, gy = floor((y - centerY) / tileSize) + GRID_CY;
+    return gx >= artOffsetX && gx < artOffsetX + artW && gy >= artOffsetY && gy < artOffsetY + artH;
+}
+
 // `pivo` (opcional): a célula já escolhida — a do fantasma, ao levantar o dedo.
 function attemptSetTile(type, pivo) {
+    // Com o ponteiro fora da folha não há módulo à vista, só a seta: um clique aí
+    // não tenta pousar nada, e não conta como recusa (até 7/Dez contava: o
+    // módulo ia até lá, a vermelho).
+    if (!pivo && !naFolhaAberta(mouseX, mouseY)) return;
     var pv = pivo || pivoCentrado(type, currentRotation, mouseX, mouseY);
     var gridX = pv.x;
     var gridY = pv.y;
 
     if (gridX < 0 || gridX >= GRID_W || gridY < 0 || gridY >= GRID_H) return;
+    // Numa camada bloqueada não entram peças (ver alternarBloqueioDaCamada): o
+    // fantasma está vermelho e a dica diz porquê. Não é uma recusa de lugar, e
+    // não conta nos dados.
+    if (camadaBloqueada(camadaAtivaDe(currentChar))) return;
 
     for (var i = 0; i < placedObjects.length; i++) {
         var obj = placedObjects[i];
@@ -3835,7 +5160,14 @@ function attemptSetTile(type, pivo) {
     }
 
     var baseObj = { type: type, x: gridX, y: gridY, rot: currentRotation };
+    // Na camada ativa da letra (ou do cartaz), com a cor ligada ou não nesta
+    // folha: as camadas são da letra, e a cor só decide se se vêem. Os
+    // espelhos vão com ela (getMirroredGroup).
+    definirCamada(baseObj, camadaAtivaDe(currentChar));
     var groupToTest = getMirroredGroup(baseObj);
+    // As recusas contam em todas as versões (fase 4, decisão do Ângelo, 2/Dez:
+    // o trabalho em qualquer versão conta; até aí, as das versões 2–9 não
+    // contavam, como as colocações delas).
 
     if (checkPlacementValidGroup(groupToTest)) {
         ultimaRecusa = '';
@@ -3847,10 +5179,14 @@ function attemptSetTile(type, pivo) {
     } else {
         // Isto corre a cada frame com o rato premido: sem desduplicar, parar
         // um segundo em cima de uma peça valia 60 recusas. Só conta quando o
-        // alvo muda — uma recusa por tentativa, não por frame.
-        var alvo = gridX + ',' + gridY + ',' + type + ',' + currentRotation;
+        // alvo muda — uma recusa por tentativa, não por frame. O alvo leva a
+        // versão (o id dela: ver idDaVersao): as versões partilham as
+        // coordenadas, e sem ela uma recusa na A.2 calava a mesma tentativa,
+        // logo a seguir, na A (fase 4, 2/Dez: contam as duas).
+        var alvo = idDaVersao(currentChar) + ':' + gridX + ',' + gridY + ',' + type + ',' + currentRotation;
         // As do cartaz contam também à parte: cada cartaz tem a sua folha, que
-        // não é recolhida, e o `formatoFinal` só diz a do alfabeto.
+        // não é recolhida, e o `formatoFinal` só diz a do alfabeto. As do
+        // cartaz são parte das recusas.
         if (alvo !== ultimaRecusa) {
             ultimaRecusa = alvo;
             acoes.recusas++;
@@ -3867,17 +5203,14 @@ function attemptDeleteTile() {
 
     if (gridX < 0 || gridX >= GRID_W || gridY < 0 || gridY >= GRID_H) return;
 
-    var foundIndex = -1;
-    for (var k = placedObjects.length - 1; k >= 0; k--) {
-        if (doesObjectCover(placedObjects[k], gridX, gridY)) {
-            foundIndex = k;
-            break;
-        }
-    }
+    // A de cima, a que se vê e a que o contorno vermelho mostra (com a cor
+    // ligada, pela ordem das camadas: ver findObjectAt).
+    var foundIndex = findObjectAt(gridX, gridY);
 
     if (foundIndex != -1) {
         var objToDelete = placedObjects[foundIndex];
         saveHistory();
+        var bloq = bloqueadasAgora();   // uma vez, e não por peça percorrida
 
         // Se clicou numa peça que já faz parte da seleção, apaga TODOS os selecionados
         var objectsToDelete = [];
@@ -3892,8 +5225,15 @@ function attemptDeleteTile() {
 
             for (var g = 0; g < groupToDelete.length; g++) {
                 var m = groupToDelete[g];
+                // A própria peça (a primeira do grupo) sai pela referência: com
+                // a cor ligada, a achada é a de cima à vista, e pelo valor saía
+                // a última igual da lista, que podia ser outra, escondida por
+                // baixo dela, noutra camada. Os espelhos, pelo valor, como antes.
+                var j0 = (g === 0) ? placedObjects.indexOf(m) : -1;
+                if (j0 > -1) { placedObjects.splice(j0, 1); removeObjFromCollisionMap(m); continue; }
                 for (var j = placedObjects.length - 1; j >= 0; j--) {
                     var p = placedObjects[j];
+                    if (pecaBloqueada(p, bloq)) continue;   // o espelho numa camada bloqueada fica
                     if (p.type == m.type && p.x == m.x && p.y == m.y && p.rot == m.rot) {
                         placedObjects.splice(j, 1);
                         removeObjFromCollisionMap(p);
@@ -3904,6 +5244,34 @@ function attemptDeleteTile() {
         }
         selectedObjects = []; // Limpa a seleção depois de apagar
     }
+}
+
+// As peças que saem ao apagar estas (com a borracha ou o Delete): elas e os
+// espelhos que a simetria ligada lhes faz e que estão mesmo pousados, fora das
+// camadas bloqueadas. As contas do attemptDeleteTile e do apagarSelecao, numa
+// cópia da lista: não mexe em nada. É o que o contorno vermelho da borracha
+// mostra (ver drawCustomCursor e desenharContornosDaFolha); até à revisão de
+// 13/Dez mostrava só as peças, e com a simetria o clique e o Delete levavam
+// também os espelhos.
+function pecasQueSaem(alvos) {
+    var resto = placedObjects.slice(), fora = [], bloq = bloqueadasAgora();
+    for (var s = 0; s < alvos.length; s++) {
+        var grupo = getMirroredGroup(alvos[s]);
+        for (var g = 0; g < grupo.length; g++) {
+            var m = grupo[g];
+            var j0 = (g === 0) ? resto.indexOf(m) : -1;
+            if (j0 > -1) { fora.push(resto.splice(j0, 1)[0]); continue; }
+            for (var j = resto.length - 1; j >= 0; j--) {
+                var p = resto[j];
+                if (pecaBloqueada(p, bloq)) continue;   // o espelho numa camada bloqueada fica
+                if (p.type == m.type && p.x == m.x && p.y == m.y && p.rot == m.rot) {
+                    fora.push(resto.splice(j, 1)[0]);
+                    break;
+                }
+            }
+        }
+    }
+    return fora;
 }
 
 function doesObjectCover(obj, targetX, targetY) {
@@ -3950,7 +5318,8 @@ function papelA() {
 // escuro, a margem confundia-se com o fundo e a folha parecia acabar na linha.
 // O SVG do cartaz sai cortado às peças, por isso o que conta para caber no
 // papel é o tamanho do desenho, não o sítio: quem fica dentro da linha cabe.
-function desenharPapelA(gridStartX, gridStartY) {
+var rotuloDoPapelA = null;   // a caixa do nome do papel A na folha aberta, neste frame (ou null)
+function desenharPapelA(gridStartX, gridStartY, semRotulo) {
     var a = papelA();
     var fw = artW * tileSize, fh = artH * tileSize;
     var x0 = gridStartX + a.x * tileSize;
@@ -3967,12 +5336,55 @@ function desenharPapelA(gridStartX, gridStartY) {
     drawingContext.setLineDash([6, 4]);
     rect(x0, y0, w, h);
     drawingContext.setLineDash([]);
-    // Por cima da linha, como os rótulos das guias tipográficas; quando a
-    // margem de cima tem menos de 14 px não há lá espaço e passa para dentro
-    // (F1 deitada até ≈ 9 px por quadrícula; F1 ao alto e F2 deitada no zoom mínimo).
+    if (semRotulo) { pop(); return; }
+    // Por cima da linha; quando a margem de cima tem menos de 14 px não há lá
+    // espaço e passa para dentro (F1 deitada até ≈ 9 px por quadrícula; F1 ao
+    // alto e F2 deitada no zoom mínimo).
+    // «Printing area» à frente do papel (pedido do Ângelo, 14/Dez). Quando não
+    // cabe até ao bordo direito da folha (zoom pequeno), fica só o papel.
     noStroke(); fill(COR_PAPEL_A[0], COR_PAPEL_A[1], COR_PAPEL_A[2], 200); textSize(9);
-    if (y0 - gridStartY >= 14) { textAlign(LEFT, BOTTOM); text(rotulo, x0, y0 - 3); }
-    else { textAlign(LEFT, TOP); text(rotulo, x0 + 3, y0 + 3); }
+    var porCima = y0 - gridStartY >= 14;
+    var xRotulo = porCima ? x0 : x0 + 3;
+    var comNome = 'Printing area \u00b7 ' + rotulo;
+    if (textWidth(comNome) <= gridStartX + fw - xRotulo - 3) rotulo = comNome;
+    if (porCima) { textAlign(LEFT, BOTTOM); text(rotulo, xRotulo, y0 - 3); }
+    else { textAlign(LEFT, TOP); text(rotulo, xRotulo, y0 + 3); }
+    rotuloDoPapelA = { x: xRotulo, y: porCima ? y0 - 14 : y0 + 3, w: textWidth(rotulo), h: 11 };
+    pop();
+}
+
+// As guias em todas as folhas da letra aberta (pedido do Ângelo, 28/Nov), só
+// dentro de cada uma: cada folha recorta as suas. Só as linhas: os nomes estão
+// na legenda do canto, por cima da miniatura da letra (desenharLegendaDasGuias),
+// e por isso não fogem de nada dentro das folhas. Por cima da grelha e do papel
+// A; as peças, os eixos da simetria, os cabeçalhos e as barras ficam-lhes por
+// cima.
+function desenharGuiasNasFolhas(versoes) {
+    var folhas = folhasDaPrancheta(versoes);
+    push();
+    strokeWeight(0.75);
+    for (var i = 0; i < folhas.length; i++) {
+        var f = folhas[i];
+        if (!f.aVista) continue;
+        var j, k, c, y, x;
+        // Num push() do p5, e não num save() à mão: o pop() volta a ler as
+        // cores, que o p5 guarda à parte. Com um píxel de folga, para uma guia
+        // no bordo ficar com o traço inteiro.
+        push();
+        drawingContext.beginPath();
+        drawingContext.rect(f.x - 1, f.y - 1, f.w + 2, f.h + 2);
+        drawingContext.clip();
+        drawingContext.setLineDash([8, 4]);
+        for (j = 0; j < ORDEM_GUIAS_Y.length; j++) {
+            k = ORDEM_GUIAS_Y[j]; c = CORES_DAS_GUIAS[k]; y = yDaGuia(f, k);
+            stroke(c[0], c[1], c[2]); line(f.x, y, f.x + f.w, y);
+        }
+        for (j = 0; j < ORDEM_GUIAS_X.length; j++) {
+            k = ORDEM_GUIAS_X[j]; c = CORES_DAS_GUIAS[k]; x = xDaGuia(f, k);
+            stroke(c[0], c[1], c[2]); line(x, f.y, x, f.y + f.h);
+        }
+        pop();   // tira o recorte e o tracejado
+    }
     pop();
 }
 
@@ -3984,6 +5396,12 @@ function drawGrid() {
     var gridEndY = gridStartY + (artH * tileSize);
     var gridPixW = artW * tileSize;
     var gridPixH = artH * tileSize;
+
+    // As outras versões da letra, ao lado: só a folha, sem grelha fina, por
+    // baixo das guias (que se desenham em todas as folhas, no bloco 2) e dos
+    // eixos da ativa. As peças delas vêm depois, no desenharFrame.
+    var versoes = geometriaDasVersoes();
+    desenharFolhasDasVersoes(versoes);
 
     // Fundo do Artboard (token bg/artboard = #f9f9f9)
     fill(249); noStroke(); rectMode(CORNER);
@@ -4032,45 +5450,61 @@ function drawGrid() {
     }
 
     // 1b. Papel A, no alfabeto e no cartaz. Liga-se no controlo da folha.
+    rotuloDoPapelA = null;
     if (showPapelA) desenharPapelA(gridStartX, gridStartY);
 
-    // 2. GUIAS TIPOGRÁFICAS E LATERAIS
-    if (showGuides && !modoCartaz) {
-        var guideColors = {
-            ascender: [220, 100, 150], capHeight: [180, 120, 200], xHeight: [100, 150, 220],
-            baseline: [0, 200, 150], descender: [220, 150, 80], left: [255, 150, 0], right: [255, 150, 0]
-        };
-        var labels = {
-            ascender: "Ascender", capHeight: "Cap height", xHeight: "X-height",
-            baseline: "Baseline", descender: "Descender", left: "Left", right: "Right"
-        };
-
-        for (var keyY in guidesY) {
-            var screenY = centerY + (guidesY[keyY] - GRID_CY) * tileSize;
-            var colY = guideColors[keyY];
-            stroke(colY[0], colY[1], colY[2]); strokeWeight(0.75); drawingContext.setLineDash([8, 4]); line(sidebarWidth, screenY, width, screenY); drawingContext.setLineDash([]);
-            noStroke(); fill(colY[0], colY[1], colY[2]); textAlign(LEFT, BOTTOM); textSize(9); text(labels[keyY], sidebarWidth + 10, screenY - 2);
-        }
-
-        for (var keyX in guidesX) {
-            var screenX = centerX + (guidesX[keyX] - GRID_CX) * tileSize;
-            var colX = guideColors[keyX];
-            stroke(colX[0], colX[1], colX[2]); strokeWeight(0.75); drawingContext.setLineDash([8, 4]); line(screenX, topBarHeight, screenX, height); drawingContext.setLineDash([]);
-            noStroke(); fill(colX[0], colX[1], colX[2]); textAlign(LEFT, TOP); textSize(9); text(labels[keyX], screenX + 5, topBarHeight + 10);
-        }
+    // Com mais de uma versão, contorno verde na ativa — o mesmo verde da letra
+    // aberta na barra lateral —, por cima da grelha fina, que o tapava.
+    if (versoes && versoes.varias) {
+        push(); rectMode(CORNER); stroke(0, 200, 0); strokeWeight(0.75); noFill();
+        rect(gridStartX, gridStartY, gridPixW, gridPixH); pop();
     }
 
-    if (showCenterV) { push(); stroke(200, 50, 255, 180); strokeWeight(0.75); drawingContext.setLineDash([10, 5]); line(centerX, topBarHeight, centerX, height); pop(); }
-    if (showCenterH) { push(); stroke(200, 50, 255, 180); strokeWeight(0.75); drawingContext.setLineDash([10, 5]); line(sidebarWidth, centerY, width, centerY); pop(); }
+    // 2. GUIAS TIPOGRÁFICAS E LATERAIS, em todas as folhas da letra e só dentro
+    // de cada uma (ver desenharGuiasNasFolhas). Sem nomes: estão na legenda do
+    // canto (ver desenharLegendaDasGuias).
+    if (showGuides && !modoCartaz) desenharGuiasNasFolhas(versoes);
+
+    // Os centros. Há um par de botões por baixo de cada folha (desde 8/Dez), e por
+    // isso as linhas vêem-se em todas, no meio de cada uma. Só dentro das folhas
+    // (pedido do Ângelo, 14/Dez): até aí atravessavam a prancheta de ponta a ponta.
+    if (showCenterV || showCenterH) {
+        push(); stroke(200, 50, 255, 180); strokeWeight(0.75); drawingContext.setLineDash([10, 5]);
+        var folhasC = folhasDaPrancheta(versoes);
+        var yDaAtiva = folhasC.filter(function (f) { return f.ativa; }).map(function (f) { return f.y; })[0];
+        folhasC.forEach(function (f) {
+            if (!f.aVista) return;
+            var yc = centerY + (yDaAtiva === undefined ? 0 : f.y - yDaAtiva);
+            if (showCenterV) line(centerX + f.dx, f.y, centerX + f.dx, f.y + f.h);
+            if (showCenterH) line(f.x, yc, f.x + f.w, yc);
+        });
+        pop();
+    }
 
     if (isMirrorModeV || isMirrorModeH) {
+        // Os eixos só dentro da folha aberta, onde a simetria desenha (pedido do
+        // Ângelo, 14/Dez, como os centros): até aí atravessavam a prancheta.
         stroke(255, 50, 50, 180); strokeWeight(0.75); drawingContext.setLineDash([5, 5]);
-        if (isMirrorModeV) line(centerX, topBarHeight, centerX, height);
-        if (isMirrorModeH) line(sidebarWidth, centerY, width, centerY);
+        if (isMirrorModeV) line(centerX, gridStartY, centerX, gridEndY);
+        if (isMirrorModeH) line(gridStartX, centerY, gridEndX, centerY);
         drawingContext.setLineDash([]);
         noStroke(); fill(255, 50, 50, 180); textSize(9);
-        if (isMirrorModeV) { textAlign(LEFT, TOP); text("Vertical symmetry", centerX + 10, topBarHeight + 15); }
-        if (isMirrorModeH) { textAlign(RIGHT, BOTTOM); text("Horizontal symmetry", width - 15, centerY - 5); }
+        // Os rótulos também, ao pé do eixo, na parte da folha à vista: o vertical
+        // em cima, à direita do eixo, e por baixo do nome do papel A se lhe cair
+        // em cima; o horizontal à direita, por cima do eixo. Só se couberem na
+        // folha. Os controlos das folhas ficam fora dela, como o «No mirror» fica
+        // dentro.
+        var vCima = max(gridStartY, topBarHeight), vDireita = min(gridEndX, width), twSim;
+        if (isMirrorModeV) {
+            twSim = textWidth("Vertical symmetry");
+            var ySim = fugirDosControlosDasFolhas(rotuloDoPapelA ? [rotuloDoPapelA] : [], centerX + 10, vCima + 10, twSim, 11).y;
+            if (centerX + 10 + twSim <= gridEndX - 3 && ySim + 11 <= gridEndY - 3) {
+                textAlign(LEFT, TOP); text("Vertical symmetry", centerX + 10, ySim);
+            }
+        }
+        if (isMirrorModeH && vDireita - 15 - textWidth("Horizontal symmetry") >= gridStartX + 3) {
+            textAlign(RIGHT, BOTTOM); text("Horizontal symmetry", vDireita - 15, centerY - 5);
+        }
 
         // Numa folha de largura ímpar (F1 e F2 ao alto, F1 deitada), o eixo da
         // simetria vertical é o meio da grelha, meia quadrícula ao lado do meio
@@ -4115,6 +5549,10 @@ var cliqueRepetido = false;  // 2.º toque de um duplo clique (evento.detail > 1
 var arrastoComecouNaTela = false;  // o arrasto em curso começou na prancheta (Mão, Espaço)
 var panUltimoX = 0, panUltimoY = 0;  // onde ia o ponteiro no último passo do arrasto da Mão
 var altNoClique = false;     // Option/Alt no momento do clique: arrastar duplica
+// O Option carregado ou largado a meio de um arrasto, sem mexer o rato (ver
+// altAgora): o desenho da origem e o fantasma mudam logo.
+window.addEventListener('keydown', function (e) { if (e.key === 'Alt' && isDraggingSelection && !toque.ativo) altAgora = true; });
+window.addEventListener('keyup', function (e) { if (e.key === 'Alt' && isDraggingSelection && !toque.ativo) altAgora = false; });
 var soEstaPecaNoClique = false;   // Cmd (Ctrl no PC) no momento do clique: só a peça, mesmo num grupo
 var snapshotAntesDoArrasto = null;   // tabuleiro antes de as peças saírem, para o undo
 var snapshotAntesDoPunho = null;     // tabuleiro ao carregar no punho; null depois da primeira rotação do gesto que mude o desenho
@@ -4122,13 +5560,12 @@ var passoDoPunho = null;             // o passo que o punho guardou neste gesto,
 
 // Empurra para o histórico uma fotografia já tirada, em vez da do momento.
 // O saveHistory() normal fotografa o estado atual, e há gestos — arrastar — em
-// que o estado atual já não é aquele a que se quer voltar.
+// que o estado atual já não é aquele a que se quer voltar. É um passo do
+// histórico da letra (ou do cartaz) aberta, com a versão aberta: o Cmd+Z
+// abre-a, se entretanto se abriu outra (ver O HISTÓRICO SEQUENCIAL).
 function empurrarHistorico(snapshot) {
     if (!snapshot) return;
-    var hist = storedCharacters[currentChar].history;
-    if (hist.length >= 15) hist.shift();
-    hist.push(snapshot);
-    storedCharacters[currentChar].redoHistory = [];
+    novoPasso({ tipo: 'desenho', fotos: [{ entrada: storedCharacters[currentChar], objects: snapshot }] });
 }
 var letraReferencia = null;
 var ALPHA_REFERENCIA = 45;
@@ -4136,12 +5573,16 @@ var ALPHA_REFERENCIA = 45;
 // mesmos dos Dot). Os Dot pousados já são cinzento claro: a 45 a referência
 // ficaria quase do tom deles; a 30 fica entre eles e a grelha, e sem pontos.
 var ALPHA_REFERENCIA_DOT = 30;
-var bufferReferencia = null;   // recriado quando a janela muda de tamanho
+var bufferReferencia = null;   // recriado quando a janela muda de tamanho ou o ecrã de densidade
 
 function desenharLetraReferencia() {
-    if (!letraReferencia || letraReferencia === currentChar) return;
-    var ref = storedCharacters[letraReferencia];
-    if (!ref || !ref.objects || ref.objects.length === 0) return;
+    // A referência é a versão LIGADA da letra fixada (a que a miniatura dela
+    // mostra), e nunca a própria letra aberta, seja qual for a versão.
+    // Fixar a própria letra estando noutra versão dela mostra a ligada por
+    // baixo: dá para comparar duas versões.
+    if (!letraReferencia || telaLigada(letraReferencia) === currentChar) return;
+    var ref = { objects: objectosDaTela(telaLigada(letraReferencia)) };
+    if (!ref.objects || ref.objects.length === 0) return;
 
     // Desenha-se a letra opaca num buffer e só no fim se esbate tudo de uma vez.
     // Com alfa módulo a módulo, as sobreposições — possíveis em modo livre —
@@ -4157,23 +5598,8 @@ function desenharLetraReferencia() {
     g.imageMode(CENTER); g.rectMode(CENTER); g.noStroke();
 
     for (var k = 0; k < ref.objects.length; k++) {
-        var obj = ref.objects[k];
-        var cellCenterX = centerX + (obj.x - GRID_CX) * tileSize + tileSize / 2;
-        var cellCenterY = centerY + (obj.y - GRID_CY) * tileSize + tileSize / 2;
-        var dims = getModuleDims(obj.type);
-        var offX = (dims.len - 1) * (tileSize / 2);
-        var offY = (dims.wid - 1) * (tileSize / 2);
-
-        g.push();
-        g.translate(cellCenterX, cellCenterY);
-        g.rotate(obj.rot * 90);
-        if (modulesFill[obj.type] && modulesFill[obj.type].width > 1) {
-            g.image(modulesFill[obj.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
-        } else {
-            g.fill(150);
-            g.rect(offX, offY, tileSize * dims.len, tileSize * dims.wid);
-        }
-        g.pop();
+        var img = modulesFill[ref.objects[k].type];
+        desenharImagemDaPeca(ref.objects[k], centerX, centerY, (img && img.width > 1) ? img : null, [150, 150, 150], undefined, g);
     }
 
     push();
@@ -4185,64 +5611,153 @@ function desenharLetraReferencia() {
 }
 
 function drawModules() {
-    for (var k = 0; k < placedObjects.length; k++) {
-        var obj = placedObjects[k];
-        var isSelected = selectedObjects.includes(obj);
+    // Numa cópia com o Option, a origem continua à vista no sítio dela, e no
+    // lugar dela na ordem do desenho, como volta ao largar (ver reporPecas:
+    // primeiro os espelhos, depois a selecção). No fim da lista, uma peça que
+    // estava por baixo de outra (no Free) passava para cima até se largar.
+    var pecas = placedObjects;
+    if (copiaNoArrasto()) {
+        pecas = placedObjects.slice();
+        [dragEspelhosLevantados, dragSelecaoLevantada].forEach(function (lev) {
+            lev.forEach(function (l) { pecas.splice(Math.min(l.lugar, pecas.length), 0, l.peca); });
+        });
+    }
+    desenharPecas(pecas, centerX, centerY, coresDaFolha(currentChar), sobreimprimirNaFolha(currentChar));
+}
 
-        var cornerX = centerX + (obj.x - GRID_CX) * tileSize;
-        var cornerY = centerY + (obj.y - GRID_CY) * tileSize;
-        var cellCenterX = cornerX + tileSize / 2;
-        var cellCenterY = cornerY + tileSize / 2;
+// O Overprint vale nesta folha agora: com a cor ligada nela e o Overprint da
+// letra (ou do cartaz) ligado, no Free e no Letterpress (desde a noite de 1/Dez,
+// pedido do Ângelo: «vamos esquecer a distinção entre letterpress e free mode»;
+// até aí, só no Free).
+function sobreimprimirNaFolha(k) {
+    return corLigadaNaFolha(k) && sobreimpressaoDe(k);
+}
 
-        var dims = getModuleDims(obj.type);
-        var offX = (dims.len - 1) * (tileSize / 2);
-        var offY = (dims.wid - 1) * (tileSize / 2);
-
-        push();
-        translate(cellCenterX, cellCenterY);
-        rotate(obj.rot * 90);
-
-        if (isSelected && (selectedModule == -2 || selectedModule == -1)) {
-            if (selectedModule == -1) {
-                // BORRACHA - Ficam Vermelhos
-                if (redModules[obj.type] && redModules[obj.type].width > 1) {
-                    image(redModules[obj.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                } else {
-                    fill(255, 50, 50); noStroke();
-                    rect(offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                }
-            } else {
-                // MOVER - Ficam Azuis
-                if (blueModules[obj.type] && blueModules[obj.type].width > 1) {
-                    image(blueModules[obj.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                } else {
-                    fill(0, 200, 0); noStroke();
-                    rect(offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                }
-            }
-        } else {
-            if (modules[obj.type] && modules[obj.type].width > 1) {
-                image(modules[obj.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
-            } else {
-                fill(150); noStroke();
-                rect(offX, offY, tileSize * dims.len, tileSize * dims.wid);
-            }
-        }
-        pop();
+// Uma peça desenhada com a imagem `img` (ou, se ainda não chegou, um
+// rectângulo na cor `cor`), com a quadrícula 100 em (cx0, cy0). `esc` e `p`
+// (opcionais): os píxeis por quadrícula, em vez do tileSize, e uma p5.Graphics
+// onde desenhar (a letra de referência), em vez do canvas. No modo
+// global do p5, as funções do canvas estão na janela; o p5.instance não serve
+// (no Cargo fica indefinido). Quem chama deixa os ângulos em DEGREES e as
+// imagens e os rectângulos em CENTER.
+function desenharImagemDaPeca(obj, cx0, cy0, img, cor, esc, p) {
+    var naFolha = (esc === undefined);
+    if (naFolha) esc = tileSize;
+    if (!p) p = window;
+    var dims = getModuleDims(obj.type);
+    var x = cx0 + (obj.x - GRID_CX) * esc + esc / 2, y = cy0 + (obj.y - GRID_CY) * esc + esc / 2;   // à volta de onde se roda
+    var offX = (dims.len - 1) * (esc / 2), offY = (dims.wid - 1) * (esc / 2);                       // daí ao meio da peça
+    var w = esc * dims.len, h = esc * dims.wid;
+    // Na folha, a meio de um zoom, as bordas caem em partes de píxel: cada uma vai
+    // para o píxel do ecrã mais perto, e duas peças encostadas ficam com a mesma.
+    // Sem isso, via-se uma linha clara entre elas (ver escalaSemLinhas).
+    if (naFolha && !(emPixelInteiro(esc) && emPixelInteiro(cx0) && emPixelInteiro(cy0))) {
+        var c = caixaDaPeca(obj.type, obj.rot, obj.x, obj.y);
+        var x0 = noPixelDoEcra(cx0 + (c.minX - GRID_CX) * esc), x1 = noPixelDoEcra(cx0 + (c.maxX + 1 - GRID_CX) * esc);
+        var y0 = noPixelDoEcra(cy0 + (c.minY - GRID_CY) * esc), y1 = noPixelDoEcra(cy0 + (c.maxY + 1 - GRID_CY) * esc);
+        x = (x0 + x1) / 2; y = (y0 + y1) / 2; offX = offY = 0;
+        w = obj.rot % 2 ? y1 - y0 : x1 - x0;   // com um quarto de volta, a largura da imagem fica ao alto
+        h = obj.rot % 2 ? x1 - x0 : y1 - y0;
+    }
+    p.push();
+    try {
+        p.translate(x, y);
+        p.rotate(obj.rot * 90);
+        if (img) p.image(img, offX, offY, w, h);
+        else { p.fill(cor[0], cor[1], cor[2]); p.noStroke(); p.rect(offX, offY, w, h); }
+    } finally {
+        p.pop();   // também com uma excepção (ver desenharPecas)
     }
 }
 
+// As peças de uma lista, com a quadrícula 100 em (cx0, cy0) no ecrã. A tela
+// aberta passa a sua origem de sempre; as outras versões da letra passam a
+// delas, ao lado. Com `cores` (as da folha com a cor ligada: ver coresDaFolha),
+// cada peça sai na tinta da camada dela, e pela ordem das camadas (a 1 por
+// baixo). As escolhidas também: o que as mostra é o contorno, desenhado depois
+// por cima de todas (ver contornarPecas; até 8/Dez ficavam pintadas a verde, e
+// as da borracha a vermelho).
+//
+// Com `sobreimprimir` (o Overprint, nos dois modos: ver sobreimprimirNaFolha), as
+// peças a cores multiplicam-se umas pelas outras, como tintas impressas umas
+// por cima das outras. Em duas passagens: primeiro a silhueta de cada uma a
+// branco, por cima da folha (tapa a grelha, as guias, o papel A e os eixos,
+// como uma peça opaca tapava: multiplicada por eles, a peça ficava riscada por
+// baixo), e depois as peças na tinta, a multiplicar — sobre o branco ficam na
+// tinta exacta, e umas sobre as outras misturam-se. A ordem já não conta.
+function desenharPecas(objs, cx0, cy0, cores, sobreimprimir, esc) {
+    // `esc` (opcional, desde 6/Dez, para as vistas fora da prancheta): os
+    // píxeis por quadrícula, em vez do tileSize.
+    // Cada push tem o seu pop num finally: uma excepção a meio (uma cópia na
+    // tinta que o Safari não consegue criar, sem memória de telas) não deixa o
+    // multiply ligado nem níveis a mais na pilha — dentro de um clip (a faixa
+    // da Preview word), o restore de quem chamou desfazia o nível errado e o
+    // clip ficava para o resto do ecrã.
+    if (cores) objs = pecasPorCamada(objs);
+    var i;
+    if (cores && sobreimprimir) {
+        for (i = 0; i < objs.length; i++) desenharImagemDaPeca(objs[i], cx0, cy0, imagemNaCor(objs[i].type, BRANCO_DA_SOBREIMPRESSAO, true), BRANCO_DA_SOBREIMPRESSAO, esc);
+        push();
+        drawingContext.globalCompositeOperation = 'multiply';
+        try {
+            for (i = 0; i < objs.length; i++) {
+                var tinta = cores[camadaDe(objs[i]) - 1];
+                desenharImagemDaPeca(objs[i], cx0, cy0, imagemNaCor(objs[i].type, tinta), tinta, esc);
+            }
+        } finally {
+            drawingContext.globalCompositeOperation = 'source-over';
+            pop();
+        }
+        return;
+    }
+    for (i = 0; i < objs.length; i++) {
+        var cor = cores ? cores[camadaDe(objs[i]) - 1] : null;
+        var img = cor ? imagemNaCor(objs[i].type, cor) : null, modulo = modules[objs[i].type];
+        if (!img && modulo && modulo.width > 1) img = modulo;
+        desenharImagemDaPeca(objs[i], cx0, cy0, img, cor || [150, 150, 150], esc);
+    }
+}
+
+// As peças de uma tela fora da prancheta, no canvas da ferramenta (a Preview
+// alphabet, por exemplo): como na folha — o tema à vista e, com a cor ligada
+// nessa folha, a tinta de cada camada e o Overprint —, com `esc`
+// píxeis por quadrícula e a quadrícula 100 em (cx0, cy0). `k`: a chave EXACTA
+// da tela que se mostra (a cor liga-se em cada versão; as tintas e o Overprint
+// são da letra). Não deixa nada mudado. Um erro fica aqui: o que se desenha
+// fora do try do desenharFrame (a faixa da Preview word), parava o p5 de vez.
+function desenharPecasForaDaFolha(objs, k, cx0, cy0, esc) {
+    // Com 0, o image() do p5 desenhava cada módulo do tamanho da imagem dele.
+    if (!objs || !objs.length || !(esc > 0)) return;
+    push();
+    rectMode(CENTER); imageMode(CENTER); noTint();
+    drawingContext.imageSmoothingQuality = 'high';   // reduções grandes: sem escada (o pop repõe)
+    try {
+        desenharPecas(objs, cx0, cy0, coresDaFolha(k), sobreimprimirNaFolha(k), esc);
+    } catch (e) {
+        console.error(e);
+    }
+    pop();
+}
+
+var ALPHA_NA_MAO = 180 / 255;   // as peças que se arrastam, depois de saírem do sítio
 function drawCustomCursor() {
     if (interfaceBloqueada()) { cursor(ARROW); return; }
     if (showShortcutsModal) { cursor(ARROW); return; } // <-- ADICIONE ESTA LINHA AQUI!
+    // A meio do arrasto da lupa, ela fica onde quer que o ponteiro vá: com o +
+    // enquanto aproxima, com o − enquanto afasta.
+    if (arrastoDoZoom) {
+        cursor((arrastoDoZoom.mexeu ? tileSize < arrastoDoZoom.tile0 : altNaLupa) ? 'zoom-out' : 'zoom-in');
+        return;
+    }
     // A faixa da palavra é zona de leitura, não de desenho: sobre ela o rato
     // volta a ser um rato normal, sem fantasma do módulo por baixo.
     if (sobreFaixaPreview()) { cursor(ARROW); return; }
-    // Sobre a lista para impressão, o mesmo: sem fantasma nem realce por baixo,
-    // e o ponteiro à vista (com um módulo escolhido, o noCursor() escondia-o).
-    // A meio de um arrasto, de uma caixa ou do punho, o gesto começou na
-    // prancheta e o fantasma continua.
-    if (sobreListaImpressao() && !isDraggingSelection && !selectionBox.active && !isRotatingSelection) { cursor(ARROW); return; }
+    // Sobre a lista para impressão, a caixa das camadas e a legenda das guias,
+    // o mesmo: sem fantasma nem realce por baixo, e o ponteiro à vista (com um
+    // módulo escolhido, o noCursor() escondia-o). A meio de um arrasto, de uma
+    // caixa, do punho ou de uma guia, o gesto começou na prancheta e o fantasma
+    // (ou o cursor da guia) continua.
+    if ((sobreListaImpressao() || sobreCamadas() || sobreLegendaDasGuias()) && !isDraggingSelection && !selectionBox.active && !isRotatingSelection && !draggedGuide) { cursor(ARROW); return; }
 
     if (mouseX > sidebarWidth && mouseY > topBarHeight) {
 
@@ -4253,18 +5768,53 @@ function drawCustomCursor() {
         // nem apaga (handleInteraction): nada de fantasma a prometer o contrário.
         if (toque.ativo && toque.zona !== 'tela') { cursor(ARROW); return; }
 
-        // Cursor de Câmara atualizado para o Módulo -3
-        if (keyIsDown(32) || mouseButton === CENTER || selectedModule === -3) {
+        // Com a Mão, o Espaço e a lupa, sobre um controlo das folhas (o nome de
+        // uma versão, o interruptor, o «+», a barra por baixo da folha), a seta:
+        // é interface, como a barra de cima (pedido do Ângelo, 14/Dez). Com a
+        // lupa, também sobre a folha de outra versão, que o clique só abre; com a
+        // Mão e o Espaço, essa continua a ser prancheta (ver alvoDeVersaoEm).
+        if (!mouseIsPressed && (keyIsDown(32) || selectedModule === -3 || selectedModule === -4) && versaoSobOPonteiro()) {
+            cursor(ARROW);
+            return;
+        }
+        // A mão: com a Pan Camera, com o Espaço e enquanto o botão do meio
+        // desloca a prancheta (até 8/Dez, ficava depois de o largar, até ao
+        // clique seguinte).
+        if (keyIsDown(32) || (mouseIsPressed && mouseButton === CENTER) || selectedModule === -3) {
             if (mouseIsPressed) cursor('grabbing');
             else cursor('grab');
             return;
         }
+        // A lupa: com o +, ou com o − enquanto se carrega no Option. A seta onde o
+        // clique não faz zoom: com um menu aberto (só o fecha), na barra de toque e
+        // nas notas do canto.
+        if (selectedModule === -4) {
+            var semLupa = menuAberto || sobreBarraDeToque() || sobreNotasDoCanto(mouseX, mouseY);
+            cursor(semLupa ? ARROW : (altNaLupa ? 'zoom-out' : 'zoom-in'));
+            return;
+        }
 
-        var hGuide = getHoveredGuide();
+        // Com um menu aberto, o próximo clique só o fecha; com o botão já em
+        // baixo, sem guia apanhada, largar não faz nada a uma guia. Em nenhum
+        // dos dois se apanha uma guia, e o cursor não o promete. A guia em
+        // arrasto continua (draggedGuide).
+        var hGuide = (mouseIsPressed || menuAberto) ? null : getHoveredGuide();
         if (showGuides && (hGuide || draggedGuide)) {
             var currentGuide = draggedGuide || hGuide;
             if (currentGuide === 'left' || currentGuide === 'right') cursor('col-resize');
             else cursor('row-resize');
+            return;
+        }
+
+        // Sobre um controlo do cabeçalho de uma versão, o nome dela, a folha
+        // de outra, ou um controlo da barra por baixo de uma folha (também a do
+        // cartaz): é um botão, não é prancheta — sem fantasma nem realce, e com
+        // a seta de sempre, como os outros botões da ferramenta (pedido do
+        // Ângelo, 27/Nov: a mão destoava).
+        // Com o botão em baixo não: um gesto que começou na folha ativa
+        // continua como sempre.
+        if (!mouseIsPressed && !hoveringRotateHandle && versaoSobOPonteiro()) {
+            cursor(ARROW);
             return;
         }
 
@@ -4274,91 +5824,54 @@ function drawCustomCursor() {
         var gY = floor(localY / tileSize) + GRID_CY;
 
         if (selectedModule == -2) {
-            if (hoveringRotateHandle || isRotatingSelection) {
-                cursor(isRotatingSelection ? 'grabbing' : 'grab');
-                return;
-            }
+            // Sempre a seta: a passar por uma peça, a arrastá-la e no punho de
+            // rodar (pedido do Ângelo, 8/Dez: a mão fica só para a Pan Camera).
+            // O que o Move / select vai apanhar, ou tem na mão, di-lo o contorno
+            // (ver contornarPecas); o punho acende-se.
+            cursor(ARROW);
+            if (hoveringRotateHandle || isRotatingSelection) return;
             if (isDraggingSelection) {
-                noCursor();
-                // ... (O código do fantasma a arrastar mantém-se igualzinho ao que já tinha aqui)
-                var dx = gX - dragStartGrid.x;
-                var dy = gY - dragStartGrid.y;
-                var groupToTest = [];
-                for (var i = 0; i < dragOriginals.length; i++) {
-                    var o = dragOriginals[i];
-                    var baseMoved = { type: o.type, x: o.x + dx, y: o.y + dy, rot: o.rot };
-                    var mirroredBase = getMirroredGroup(baseMoved);
-                    for (var m = 0; m < mirroredBase.length; m++) {
-                        var isDup = false;
-                        for (var j = 0; j < groupToTest.length; j++) {
-                            if (groupToTest[j].type == mirroredBase[m].type && groupToTest[j].x == mirroredBase[m].x && groupToTest[j].y == mirroredBase[m].y && groupToTest[j].rot == mirroredBase[m].rot) {
-                                isDup = true; break;
-                            }
-                        }
-                        if (!isDup) groupToTest.push(mirroredBase[m]);
-                    }
-                }
-                var allValid = checkPlacementValidGroup(groupToTest);
-                for (var i = 0; i < groupToTest.length; i++) {
-                    var ghost = groupToTest[i];
-                    var gSnapX = centerX + (ghost.x - GRID_CX) * tileSize + (tileSize / 2);
-                    var gSnapY = centerY + (ghost.y - GRID_CY) * tileSize + (tileSize / 2);
-                    var dims = getModuleDims(ghost.type);
-                    var offX = (dims.len - 1) * (tileSize / 2);
-                    var offY = (dims.wid - 1) * (tileSize / 2);
-
-                    push();
-                    translate(gSnapX, gSnapY);
-                    rotate(ghost.rot * 90);
-                    if (allValid) {
-                        tint(255, 180);
-                        if (blueModules[ghost.type]) image(blueModules[ghost.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                    } else {
-                        tint(255, 180);
-                        if (redModules[ghost.type]) image(redModules[ghost.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                        else { fill(255, 50, 50, 180); noStroke(); rect(offX, offY, tileSize * dims.len, tileSize * dims.wid); }
-                    }
-                    pop();
-                }
+                // As peças na mão: na cor delas, com o contorno, enquanto cabem
+                // (opacas até saírem do sítio, para um clique não as esbater);
+                // a vermelho quando não cabem, como um módulo por pousar.
+                var dx = gX - dragStartGrid.x, dy = gY - dragStartGrid.y;
+                var naMao = pecasNaMao(dx, dy);
+                // Numa cópia (Option), com a origem no tabuleiro, como ao largar.
+                var cabem = copiaNoArrasto() ? cabeComOrigem(naMao) : checkPlacementValidGroup(naMao);
+                push();
+                if (dx || dy || !cabem) drawingContext.globalAlpha = ALPHA_NA_MAO;
+                if (cabem) desenharPecasForaDaFolha(naMao, currentChar, centerX, centerY, tileSize);
+                else naMao.forEach(function (o) { desenharImagemDaPeca(o, centerX, centerY, redModules[o.type], [255, 50, 50]); });
+                pop();
+                if (cabem) contornarPecas(naMao);
             } else if (!selectionBox.active) {
                 var hIdx = findObjectAt(gX, gY);
                 if (hIdx != -1) {
-                    cursor('grab');
-                    // Realça o que o clique escolhe: numa peça de um grupo, o
+                    // Contorna o que o clique escolhe: numa peça de um grupo, o
                     // grupo de topo inteiro (alvoDoClique), como no Illustrator.
                     // A dica continua a nomear só a peça sob o ponteiro. Com o
                     // Cmd (Ctrl no PC) em baixo, o clique escolhe só a peça, e o
-                    // realce também. Lido no keyIsDown do p5: 91 e 93 são o Cmd
+                    // contorno também. Lido no keyIsDown do p5: 91 e 93 são o Cmd
                     // no Safari e no Chrome, 224 no Firefox; no Mac não conta o
                     // Control, que faz do clique o botão direito.
                     var soEsta = EM_MAC ? (keyIsDown(91) || keyIsDown(93) || keyIsDown(224)) : keyIsDown(CONTROL);
-                    var realce = alvoDoClique(placedObjects[hIdx], soEsta);
-                    for (var r = 0; r < realce.length; r++) {
-                        var hObj = realce[r];
-                        var dims = getModuleDims(hObj.type);
-                        var offX = (dims.len - 1) * (tileSize / 2);
-                        var offY = (dims.wid - 1) * (tileSize / 2);
-                        var cx = centerX + (hObj.x - GRID_CX) * tileSize + (tileSize / 2);
-                        var cy = centerY + (hObj.y - GRID_CY) * tileSize + (tileSize / 2);
-
-                        push();
-                        translate(cx, cy);
-                        rotate(hObj.rot * 90);
-                        if (blueModules[hObj.type] && blueModules[hObj.type].width > 1) {
-                            image(blueModules[hObj.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                        }
-                        pop();
-                    }
-                } else {
-                    cursor(ARROW);
+                    contornarPecas(alvoDoClique(placedObjects[hIdx], soEsta));
                 }
             }
         } else if (selectedModule >= 0) {
-            // Com um menu aberto (Clear, Export, o do botão direito), o próximo
+            // Com um menu aberto (o Export, o do botão direito), o próximo
             // clique só o fecha e não pousa nada (mousePressed): o fantasma não
             // promete o contrário, nem aparece por baixo do menu.
             if (menuAberto) { cursor(ARROW); return; }
-            noCursor();
+            // O módulo só aparece com o ponteiro dentro da folha aberta; até lá,
+            // continua escolhido, mas vê-se a seta (pedido do Ângelo, 7/Dez: o
+            // módulo vinha atrás do rato desde a barra até à folha, «sempre a
+            // vermelho», porque fora dela nenhum cabe). Também a meio de um
+            // arrasto a pintar que saia da folha: volta quando ele voltar. Nem
+            // sobre os controlos das folhas (o cabeçalho das versões, a barra por
+            // baixo de cada folha): aí nada pousa.
+            var semModulo = !naFolhaAberta(mouseX, mouseY) || sobreControlosDasFolhas(mouseX, mouseY);
+            if (semModulo) cursor(ARROW); else noCursor();
             // No toque, o fantasma é o módulo a ser arrastado antes de pousar:
             // mais claro do que o do rato. Não aparece num zoom de dois dedos,
             // nem durante a espera do dedo (podia ser o início de um zoom).
@@ -4366,16 +5879,20 @@ function drawCustomCursor() {
             if (toque.gesto || toque.aguardarLevantar) return;
             if (deToque && !toque.caneta && Date.now() - toque.t0 < ESPERA_DO_DEDO) return;
             // Nem quando o levantar não vai pousar: o toque fechou um menu ou o
-            // manual, ou o dedo está sobre a barra de baixo.
-            if (deToque && (toque.ignorarFim || suppressDrawUntilRelease || sobreBarraDeToque())) {
-                toque.celulaFantasma = null;
-                return;
-            }
+            // manual, ou o dedo está sobre a barra de toque.
+            if (deToque && (toque.ignorarFim || suppressDrawUntilRelease || sobreBarraDeToque())) semModulo = true;
+            if (semModulo) { toque.celulaFantasma = null; return; }
             var pvF = pivoCentrado(selectedModule, currentRotation, mouseX, mouseY);
             if (deToque) toque.celulaFantasma = { x: pvF.x, y: pvF.y, frame: frameCount };
             var baseObj = { type: selectedModule, x: pvF.x, y: pvF.y, rot: currentRotation };
             var groupToTest = getMirroredGroup(baseObj);
-            var overallValid = checkPlacementValidGroup(groupToTest);
+            // Com a camada ativa bloqueada, nada pousa: o fantasma fica vermelho
+            // em toda a folha (ver desenharDicaDaCamadaBloqueada).
+            var overallValid = !camadaBloqueada(camadaAtivaDe(currentChar)) && checkPlacementValidGroup(groupToTest);
+            // Com a cor ligada, o fantasma que cabe vem já na tinta da camada
+            // ativa, onde a peça vai entrar; o que não cabe continua vermelho.
+            var coresDoFantasma = coresDaFolha(currentChar);
+            var corDoFantasma = coresDoFantasma ? coresDoFantasma[camadaAtivaDe(currentChar) - 1] : null;
 
             for (var i = 0; i < groupToTest.length; i++) {
                 var ghost = groupToTest[i];
@@ -4392,7 +5909,8 @@ function drawCustomCursor() {
                     var emDot = currentVisualTheme === 'dotted';
                     tint(255, deToque ? (emDot ? ALPHA_FANTASMA_TOQUE_DOT : ALPHA_FANTASMA_TOQUE)
                                       : (emDot ? ALPHA_FANTASMA_DOT : 127));
-                    if (modules[ghost.type]) image(modules[ghost.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
+                    var fantasma = (corDoFantasma ? imagemNaCor(ghost.type, corDoFantasma) : null) || modules[ghost.type];
+                    if (fantasma) image(fantasma, offX, offY, tileSize * dims.len, tileSize * dims.wid);
                 } else {
                     if (deToque) tint(255, ALPHA_RECUSA_TOQUE);   // ainda não pousou: vermelho esbatido
                     if (redModules[ghost.type]) image(redModules[ghost.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
@@ -4401,29 +5919,18 @@ function drawCustomCursor() {
                 pop();
             }
         } else if (selectedModule == -1) {
-            var hIdx = findObjectAt(gX, gY);
-            if (hIdx != -1) {
-                cursor(CROSS);
-                var hObj = placedObjects[hIdx];
-                var dims = getModuleDims(hObj.type);
-                var offX = (dims.len - 1) * (tileSize / 2);
-                var offY = (dims.wid - 1) * (tileSize / 2);
-                var cx = centerX + (hObj.x - GRID_CX) * tileSize + (tileSize / 2);
-                var cy = centerY + (hObj.y - GRID_CY) * tileSize + (tileSize / 2);
-
-                push();
-                translate(cx, cy);
-                rotate(hObj.rot * 90);
-                tint(255, 200);
-                if (redModules[hObj.type] && redModules[hObj.type].width > 1) {
-                    image(redModules[hObj.type], offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                } else {
-                    fill(255, 50, 50, 200); noStroke();
-                    rect(offX, offY, tileSize * dims.len, tileSize * dims.wid);
-                }
-                pop();
-            } else {
-                cursor(CROSS);
+            // Com a borracha também é a seta (até 8/Dez, uma cruz). As peças que
+            // o clique apaga ficam com o contorno a vermelho: com a simetria
+            // ligada, também os espelhos (ver pecasQueSaem). Numa peça escolhida,
+            // o clique apaga a selecção, que já o tem, com os espelhos
+            // (desenharContornosDaFolha).
+            cursor(ARROW);
+            // A meio da caixa da borracha, nenhuma: largar não apaga (ver o
+            // handleInteraction), e o Move / select também não a contorna aí.
+            var eIdx = selectionBox.active ? -1 : findObjectAt(gX, gY);
+            if (eIdx != -1) {
+                var debaixo = placedObjects[eIdx];
+                contornarPecas(selectedObjects.includes(debaixo) ? [debaixo] : pecasQueSaem([debaixo]), true);
             }
         } else {
             cursor(ARROW);
@@ -4437,7 +5944,8 @@ function drawCustomCursor() {
 // Parado sobre uma peça já pousada, aparece o número dela — o mesmo da paleta —
 // ao lado da peça, centrado na vertical. Com um módulo da paleta na mão não
 // aparece: a meio do desenho, com o 9 escolhido, surgia «Module 7» por cima do
-// fantasma. Com as outras ferramentas (Mover, borracha, Mão, guias) aparece.
+// fantasma. Nem com a lupa, que fica parada em cima das peças entre dois cliques.
+// Com as outras ferramentas (Move / Select, borracha, Mão) aparece.
 // As outras dicas são instantâneas; esta espera um instante sobre a MESMA
 // peça, para não piscar enquanto se passa o rato pelo desenho. Só lê o estado:
 // não mexe no desenho, no histórico, nem no que se recolhe.
@@ -4453,16 +5961,17 @@ document.addEventListener('mousemove', function () { ponteiroForaDaJanela = fals
 // realce (findObjectAt): a dica nunca nomeia uma peça e o clique apanha outra.
 // null quando não há dica a dar — um módulo da paleta na mão, o ponteiro fora
 // da prancheta ou sobre interface que está por cima dela, um dedo (não paira),
-// um botão premido, ou um gesto a meio (arrastar, caixa, punho, guia, zoom, o
-// Espaço da Mão).
+// um botão premido, ou um gesto a meio (arrastar, caixa, punho, guia, o Espaço
+// da Mão).
 function pecaSobOPonteiro() {
-    if (selectedModule >= 0) return null;
+    if (selectedModule >= 0 || selectedModule === -4) return null;
     if (telaPorEscolher || interfaceBloqueada() || showShortcutsModal || menuAberto) return null;
     if (ponteiroForaDaJanela || mouseX <= sidebarWidth || mouseY <= topBarHeight) return null;
     if (!pairaLivre() || toque.ativo || mouseIsPressed) return null;
     if (isDraggingSelection || selectionBox.active || isRotatingSelection || hoveringRotateHandle) return null;
-    if (draggedGuide || getHoveredGuide() || isDraggingSlider || keyIsDown(32)) return null;
+    if (draggedGuide || getHoveredGuide() || keyIsDown(32)) return null;
     if (sobreFaixaPreview() || sobreBarraDeToque() || sobreNotasDoCanto(mouseX, mouseY)) return null;
+    if (sobreControlosDasFolhas(mouseX, mouseY)) return null;
     var gX = floor((mouseX - centerX) / tileSize) + GRID_CX;
     var gY = floor((mouseY - centerY) / tileSize) + GRID_CY;
     var idx = findObjectAt(gX, gY);
@@ -4504,11 +6013,1676 @@ function desenharDicaDaPeca() {
     desenharCaixaDeDica(texto, x, y, sidebarWidth);
 }
 
+// --- VERSÕES NA PRANCHETA ----------------------------------------------------
+// As pranchetas da letra aberta (ou do cartaz aberto) lado a lado, da esquerda
+// para a direita pela ordem das chaves (a posição; desde 2/Dez, os números
+// fixos podem não ir por ordem: B.1, B.2, B.4, B.3). A ativa é desenhada onde
+// sempre foi (centerX, com o panX); as outras a passos iguais dela (ver
+// passoDasFolhas). Por isso as contas do rato, do zoom e da simetria ficam como estavam:
+// só o desenho e os cliques nas outras é que são novos. As guias desenham-se e
+// apanham-se em todas as folhas de uma letra (ver guiaEm; nos cartazes não há
+// guias). Por cima de cada folha fica o cabeçalho dela (aqui); por baixo, a
+// barra das guias, dos centros, da cor, da Print list, da contagem e do Flip, sem
+// as guias nos cartazes (ver geometriaDosRodapes). Nas folhas que não são a
+// aberta, só se vêem com o ponteiro por cima delas (ver OS COMANDOS DAS OUTRAS
+// FOLHAS).
+//
+// Uma só fonte para o desenho e para os cliques (como a geometriaDosCartazes),
+// para nunca divergirem. null sem tela aberta: aí nada do que é das versões
+// existe. Até 30/Nov era null também nos cartazes, que não tinham versões; o
+// que é só das letras (as guias, a legenda delas, a Preview word) pergunta
+// pelo modo, ou pela letra (`cartaz` diz qual é).
+function geometriaDasVersoes() {
+    if (telaPorEscolher) return null;
+    var letra = letraDaTela(currentChar);
+    if (!eBaseDeVersoes(letra)) return null;
+    var lista = versoesDaLetra(letra);
+    var ia = Math.max(0, lista.indexOf(currentChar));
+    var passo = passoDasFolhas();
+    var x0 = centerX + (artOffsetX - GRID_CX) * tileSize;     // a folha ativa, como no drawGrid
+    var y0 = centerY + (artOffsetY - GRID_CY) * tileSize;
+    var w = artW * tileSize, h = artH * tileSize;
+    var fundo = showWordPreview ? getPreviewBounds().y : height;
+    var ligada = telaLigada(letra);
+    var varias = lista.length > 1;
+    var cheia = lista.length >= MAX_VERSOES;
+
+    // O cabeçalho fica por cima da folha e anda com ela (pedido do Ângelo,
+    // 27/Nov): com zoom alto sai da vista com a folha, por baixo das barras,
+    // que se desenham depois e são opacas. Já não se cola às bordas da vista.
+    // A unidade é a dos controlos das folhas (ver unidadeDasFolhas): o
+    // globalScale, ou menos, numa folha estreita, para caberem nela.
+    var medidas = medidasDosControlosDasFolhas(letra);
+    var g = unidadeDasFolhas(w, medidas);
+    var hc = 20 * g, margem = 6 * g;
+    var yCab = y0 - hc - margem;
+
+    var larguraTexto = medidas.nome * g;
+    // O nome de um cartaz cresce até ao inteiro enquanto a folha tiver lugar
+    // para ele ao lado dos três botões (ponto 5a, 1/Dez); numa folha estreita,
+    // fica o lugar de sempre, e o nome sai cortado com «…» (o número nunca).
+    if (medidas.nomeCheio > medidas.nome) {
+        larguraTexto = Math.min(medidas.nomeCheio, Math.max(medidas.nome, w / g - medidas.semNome)) * g;
+    }
+    // À esquerda, a etiqueta do nome com o interruptor lá dentro (pedido do
+    // Ângelo, 27/Nov); à direita, três botões: «+» (uma versão vazia logo a
+    // seguir), duplicar (uma cópia logo a seguir) e apagar.
+    var pw = 24 * g, padE = 7 * g, entre = 5 * g, padD = 3 * g;
+    var larguraNome = padE + larguraTexto + entre + pw + padD;
+    var lb = 19 * g, eb = 2 * g, ei = 4 * g;
+    var larguraGrupo = 3 * lb + 2 * eb;
+
+    var folhas = [];
+    for (var i = 0; i < lista.length; i++) {
+        var dx = (i - ia) * passo, x = x0 + dx;
+        var f = {
+            k: lista[i], i: i, ativa: i === ia, ligada: lista[i] === ligada, dx: dx,
+            x: x, y: y0, w: w, h: h,
+            aVista: x + w > sidebarWidth && x < width && y0 + h > topBarHeight && y0 < fundo,
+            nome: null, interruptor: null, mais: null, duplicar: null, apagar: null, faixa: null
+        };
+        // Em todas as folhas, também com uma versão só (pedido do Ângelo,
+        // 27/Nov): o «+» e o duplicar mostram logo que pode haver mais.
+        // A etiqueta encostada à ponta esquerda da folha.
+        f.nome = { x: x, y: yCab, w: larguraNome, h: hc, xTexto: x + padE };
+        // O interruptor dentro da etiqueta, à direita do nome; a zona do
+        // clique vai até à ponta da etiqueta, a toda a altura.
+        var xi = x + padE + larguraTexto + entre;
+        f.interruptor = { x: xi - 2 * g, y: yCab, w: x + larguraNome - (xi - 2 * g), h: hc, xPilula: xi, wPilula: pw };
+        // Os botões encostados à ponta direita; numa folha estreita, logo a seguir à etiqueta.
+        var xb = Math.max(x + w - larguraGrupo, x + larguraNome + ei);
+        f.mais     = { x: xb,                 y: yCab, w: lb, h: hc, u: g, desligado: cheia };
+        f.duplicar = { x: xb + lb + eb,       y: yCab, w: lb, h: hc, u: g, desligado: cheia };
+        // O lixo apaga a versão; com uma só, esvazia-a (nova forma de apagar,
+        // 1/Dez: o Clear this artboard saiu com o menu Clear), e só fica
+        // esbatido com ela já vazia.
+        f.apagar   = { x: xb + 2 * (lb + eb), y: yCab, w: lb, h: hc, u: g,
+                       desligado: !varias && objectosDaTela(lista[i], true).length === 0, esvazia: !varias };
+        // A faixa dos três botões com os intervalos entre eles (e, quando
+        // estão encostados à etiqueta, o intervalo até ela): é toda
+        // interface, e um clique num intervalo não chega à prancheta.
+        var xf = (xb - (x + larguraNome + ei) < 0.5) ? x + larguraNome : xb;
+        f.faixa = { x: xf, y: yCab, w: xb + larguraGrupo - xf, h: hc };
+        folhas.push(f);
+    }
+    return { letra: letra, cartaz: eCartaz(letra), lista: lista, ia: ia, passo: passo, ligada: ligada,
+             varias: varias, cheia: cheia, folhas: folhas, fundo: fundo,
+             u: g, medidas: medidas, larguraTexto: larguraTexto };
+}
+
+// --- A UNIDADE DOS CONTROLOS DAS FOLHAS ----------------------------------------
+// O cabeçalho de cada versão e a barra por baixo de cada folha são de tamanho
+// de ecrã (não crescem com o zoom), à escala da interface (globalScale). Mas no
+// zoom mínimo, numa folha estreita (o F1 ao alto tem 115 px), ficavam mais
+// compridos do que ela. Aí encolhem, os de cima e os de baixo na mesma
+// proporção, até caberem à justa na largura da folha (pedido do Ângelo, 30/Nov:
+// «os botões podiam diminuir ligeiramente a escala para estar tudo alinhado»,
+// e «a mesma relação de alturas» em cima e em baixo). Uma só unidade para os
+// dois, e as medidas num sítio só, para o desenho e os cliques nunca divergirem.
+var ROTULO_DAS_GUIAS = 'Type guides';   // no lugar do ícone das três linhas (pedido do Ângelo, 30/Nov)
+
+// As larguras naturais (à unidade 1) do que vai por cima e por baixo de uma
+// folha. `letra`: a letra ou o cartaz da folha aberta (o cabeçalho mede o nome
+// dele), ou null sem cabeçalho (só a barra de baixo; já não devia acontecer,
+// desde que os cartazes têm versões).
+//
+// O nome de um cartaz é escrito pela pessoa (até 40 caracteres): mede-se o
+// verdadeiro, com o número mais largo (com tantos algarismos como o maior
+// número fixo das versões dele), mas nunca mais largo do que a barra de
+// baixo antiga de uma letra (o nome das guias, quatro partes de 19 e a palavra
+// «Flip») menos o resto do cabeçalho. O nome que não couber sai cortado com
+// reticências, sem cortar o número (ver nomeDaVersaoQueCabe). «Poster 12» cabe
+// inteiro. O espaço para o nome ficou o dessa barra, que era um pouco mais
+// comprida do que a de hoje: os nomes que cabiam inteiros («Poster 1 copy»)
+// continuam a caber.
+//
+// Por baixo da folha, os dois lados (ver geometriaDosRodapes). O esquerdo tem
+// a largura da pílula das guias: o nome e duas partes de 19, o olho e o
+// cadeado. É também a do «Colour» por baixo dela, mesmo com espaço vazio a
+// seguir à palavra (pedido do Ângelo, 7/Dez), e a dele num cartaz, que não tem
+// guias. À direita da pílula, os dois botões dos centros (pedido do Ângelo,
+// 8/Dez), da largura dos do cabeçalho e a 2 um do outro, como eles; num cartaz
+// ficam no lugar dela, encostados à ponta da folha, e a barra não fica mais
+// comprida. O lado direito tem a largura da contagem, com lugar para três
+// algarismos (não muda enquanto se desenha; quatro ainda cabem na folga), mais 4
+// e o Flip, um botão da largura dos do cabeçalho (19), com o F espelhado (desde
+// 30/Nov; antes era a palavra «Flip»): é também a da Print list por cima deles.
+// Entre os dois lados, pelo menos 4.
+var ROTULO_DA_COR = 'Colour';  // pedido do Ângelo, 1/Dez («Color» até à noite de 1/Dez: tudo em inglês britânico)
+var ROTULO_DA_LISTA = 'Print list', ROTULO_DA_CONTAGEM = 'modules: ';
+var MEIA_SETA_DA_LISTA = 3.2;   // a seta da Print list, a traço como a dos menus: metade da largura
+function medidasDosControlosDasFolhas(letra) {
+    var comGuias = eLetraDoAlfabeto(letra);
+    var semNome = (7 + 5 + 24 + 3) + 4 + (3 * 19 + 2 * 2);   // o cabeçalho, sem o nome
+    push(); textSize(9.5); textStyle(BOLD);
+    var rotulo = textWidth(ROTULO_DAS_GUIAS) + 14;   // 7 de cada lado, como a etiqueta
+    var flip = 19, entreBotoes = 4;
+    // A Print list (7, o nome, 5 e a seta, ao centro por cima do Flip) cabe
+    // sempre na largura da contagem e do Flip; se um tipo de letra a fizesse
+    // maior, mandava ela.
+    var direita = Math.max(7 + textWidth(ROTULO_DA_CONTAGEM + '888') + 7 + entreBotoes + flip,
+                           7 + textWidth(ROTULO_DA_LISTA) + 5 + MEIA_SETA_DA_LISTA + flip / 2);
+    var flipDeTexto = textWidth('Flip') + 14;
+    // `nome`: o lugar que o nome tem sempre, e que entra na largura mínima dos
+    // controlos (a de uma folha estreita). Num cartaz, no máximo o da barra de
+    // antes; `nomeCheio`, o nome inteiro, que o cabeçalho mostra quando a folha
+    // tem lugar para ele (pedido do Ângelo, 1/Dez, ponto 5a: um nome comprido
+    // saía cortado mesmo numa folha larga). Ver geometriaDasVersoes.
+    // O número mais largo: tantos «9» quantos os algarismos do maior número
+    // das versões que existem (pelo menos um). Desde 2/Dez, com o número fixo,
+    // pode haver uma A.10, que media como a A.9 e passava por cima do
+    // interruptor. É a mesma medida para o desenho e para os cliques (todas as
+    // folhas da letra têm o mesmo lugar para o nome).
+    var noves = '.' + new Array(String(letra ? maiorNumeroVivo(letra) : 1).length + 1).join('9');
+    var nome = 0, nomeCheio = 0;
+    if (comGuias) nome = nomeCheio = textWidth(letra + noves);
+    else if (letra) {
+        nomeCheio = textWidth(nomeDoCartaz(letra) + noves);
+        nome = Math.min(nomeCheio, (rotulo + 4 * 19 + 4 + flipDeTexto) - semNome);
+    }
+    pop();
+    var cabecalho = letra ? semNome + nome : 0;
+    var pilula = rotulo + 2 * 19, centros = 2 * 19 + 2;
+    var esquerda = comGuias ? pilula + entreBotoes + centros : pilula;   // a linha mais comprida do lado esquerdo
+    return { nome: nome, nomeCheio: nomeCheio, semNome: semNome, rotulo: rotulo, flip: flip,
+             entreBotoes: entreBotoes, pilula: pilula, centros: centros, esquerda: esquerda, direita: direita,
+             total: Math.max(cabecalho, esquerda + entreBotoes + direita) };
+}
+
+// A unidade numa folha de w píxeis de largura: o globalScale, ou menos, se os
+// controlos passassem da folha.
+function unidadeDasFolhas(w, medidas) {
+    var natural = medidas.total * globalScale;
+    return (natural > w && natural > 0) ? globalScale * (w / natural) : globalScale;
+}
+
+// --- A BARRA POR BAIXO DE CADA FOLHA -----------------------------------------
+// (pedido do Ângelo, 30/Nov; em duas linhas de cada lado desde 7/Dez, também a
+// pedido dele) A mesma lógica do cabeçalho, por baixo da folha. À esquerda, a
+// pílula das guias tipográficas («Type guides», ver | esconder e desbloquear |
+// bloquear), que até 30/Nov era o controlo Guides da linha das ferramentas, e
+// por baixo dela o «Colour», exactamente do mesmo comprimento, com o
+// interruptor alinhado com o olho e com o cadeado. Ao lado da pílula, os dois
+// centros (Vertical Centre e Horizontal Centre), que até 8/Dez estavam na linha
+// das ferramentas (pedido do Ângelo). À direita, a Print list e,
+// por baixo dela, a contagem dos módulos da folha e o Flip, que saiu da barra
+// de cima a 30/Nov (as duas primeiras trocadas a pedido dele, ainda a 7/Dez: a
+// lista abre-se ao lado do botão, e o botão fica junto à folha). A contagem e
+// a Print list estavam na coluna das notas da direita, uma vez só para a
+// janela toda: numa janela estreita ou baixa ocupavam o lugar das outras
+// («estava só agora aqui a olhar para a responsividade», Ângelo, 7/Dez). Agora
+// há uma de cada por folha, e cada uma conta a sua (a Print list contava a
+// versão ligada).
+//
+// Em todas as folhas da letra aberta: a pílula das guias e os centros de
+// qualquer uma mudam os de todas (são os mesmos), o «Colour» muda só a dela, sem
+// a abrir, e o Flip e a Print list de outra versão abrem-na primeiro. Num
+// cartaz, o mesmo sem as guias (que não existem lá): o «Colour» fica à esquerda,
+// no sítio que tem nas letras, e os centros por cima dele, no lugar da pílula.
+// No código chama-se «rodapé» da folha: a «barra de baixo» dos comentários mais
+// antigos é a barra de toque.
+
+// As três partes da pílula, da esquerda para a direita — o nome, o olho e o
+// cadeado —, e os controlos da barra, pela ordem em que se testam. O olho e o
+// cadeado alternam, como no Illustrator (pedido do Ângelo, 30/Nov): cada um
+// mostra o estado em que as guias estão e um clique troca-o. Até aí eram
+// quatro opções, ver | esconder e desbloquear | bloquear. A contagem não é um
+// controlo: só diz quantos são.
+var CONTROLOS_DAS_GUIAS = ['nomeDasGuias', 'verGuias', 'bloqueioDasGuias'];
+var CONTROLOS_DO_RODAPE = CONTROLOS_DAS_GUIAS.concat(['centroV', 'centroH', 'cor', 'lista', 'flip']);
+
+// Uma só fonte para o desenho e para os cliques, nos dois modos. É à parte da
+// geometriaDasVersoes, que é dos cabeçalhos (até 30/Nov, só das letras, e
+// null nos cartazes). Com a unidade e as medidas do cabeçalho (ver
+// unidadeDasFolhas): cada linha da mesma altura (20) e a primeira à mesma
+// distância da folha (6), mas por baixo dela; entre as linhas, 4, como entre
+// os botões. Anda com a folha e, com zoom alto, sai da vista com ela, por
+// baixo das barras da interface, que se desenham depois e são opacas (nunca se
+// cola às bordas da vista: o Ângelo recusou-o no cabeçalho, a 27/Nov). O lado
+// esquerdo encosta à ponta esquerda da folha e o direito à direita; numa folha
+// estreita os controlos encolhem até caberem nela, e os dois lados ficam a 4
+// um do outro. null sem tela.
+// `geo` (opcional): a geometriaDasVersoes, para quem já a tem.
+function geometriaDosRodapes(geo) {
+    if (telaPorEscolher) return null;
+    if (geo === undefined) geo = geometriaDasVersoes();
+    if (!geo && !modoCartaz) return null;
+    var folhas = folhasDaPrancheta(geo);
+    var medidas = geo ? geo.medidas : medidasDosControlosDasFolhas(null);
+    var g = geo ? geo.u : unidadeDasFolhas(folhas[0].w, medidas);
+    var h = 20 * g, margem = 6 * g;   // as do cabeçalho
+    var comGuias = !!geo && !geo.cartaz;   // só nas letras
+    var parte = 19 * g, entre = medidas.entreBotoes * g;
+    var wEsq = medidas.pilula * g, wDir = medidas.direita * g;
+    var wCentros = medidas.centros * g, wLado = medidas.esquerda * g;   // wLado: o lado esquerdo, com os centros
+    var wNome = medidas.rotulo * g, wFlip = medidas.flip * g;
+
+    var out = [];
+    for (var i = 0; i < folhas.length; i++) {
+        var f = folhas[i], ya = f.y + f.h + margem, yb = ya + h + entre;   // as duas linhas
+        var xe = f.x, xd = Math.max(f.x + f.w - wDir, xe + wLado + entre);
+        var n = objectosDaTela(f.k, true).length;   // a meio de um arrasto, o desenho de antes dele
+        var r = { k: f.k, ativa: f.ativa, u: g, folha: f, guias: null,
+                  x0: xe, x1: xd + wDir, y0: ya, y1: yb + h };   // a barra inteira
+        if (comGuias) {
+            r.guias = { x: xe, y: ya, w: wEsq, h: h };
+            // O nome só diz o que é: não é botão (fica com o clique, sem efeito).
+            var xs = xe;
+            for (var j = 0; j < CONTROLOS_DAS_GUIAS.length; j++) {
+                var wj = (j === 0) ? wNome : parte;
+                r[CONTROLOS_DAS_GUIAS[j]] = { x: xs, y: ya, w: wj, h: h, desligado: j === 0 };
+                xs += wj;
+            }
+        }
+        // Os centros, a seguir à pílula; num cartaz, no lugar dela.
+        var xc = comGuias ? xe + wEsq + entre : xe;
+        r.centroV = { x: xc, y: ya, w: parte, h: h, u: g, desligado: false };
+        r.centroH = { x: xc + wCentros - parte, y: ya, w: parte, h: h, u: g, desligado: false };
+        // O interruptor (24 de largura) ao centro do par do olho e do cadeado.
+        r.cor = { x: xe, y: yb, w: wEsq, h: h, u: g, xInterruptor: xe + wEsq - parte - 12 * g, desligado: false };
+        // No Free as peças sobrepõem-se e não há tipos a juntar; sem peças, não
+        // há lista. Esbatida, como o Flip no Free (que não vira, como o H), mas
+        // continuam os dois a ser alvos: o clique fica neles. A seta, ao centro
+        // por cima do Flip, como o interruptor ao centro do olho e do cadeado.
+        var semLista = isOverlapMode || n === 0;
+        r.lista = { x: xd, y: ya, w: wDir, h: h, u: g, xSeta: xd + wDir - wFlip / 2,
+                    desligado: semLista, aberta: f.ativa && listaImpressaoAberta && !semLista };
+        r.contagem = { x: xd, y: yb, w: wDir - entre - wFlip, h: h, n: n };
+        r.flip = { x: xd + wDir - wFlip, y: yb, w: wFlip, h: h, u: g, desligado: isOverlapMode };
+        // O que a barra ocupa, com os intervalos lá de dentro (e, numa folha
+        // estreita, o que separa os dois lados): é tudo interface, como a faixa
+        // dos botões do cabeçalho, e um clique num intervalo não chega à
+        // prancheta. São três caixas: a pílula e o «Colour», os centros (com o
+        // intervalo até à pílula ou, num cartaz, até ao «Colour», por baixo
+        // deles) e o lado direito.
+        var xbd = (xd - (xe + wLado + entre) < 0.5) ? xe + wLado : xd;
+        r.lados = [{ x: xe, y: comGuias ? ya : yb, w: wEsq, h: r.y1 - (comGuias ? ya : yb) },
+                   comGuias ? { x: xe + wEsq, y: ya, w: entre + wCentros, h: h } : { x: xe, y: ya, w: wCentros, h: h + entre },
+                   { x: xbd, y: ya, w: r.x1 - xbd, h: r.y1 - ya }];
+        out.push(r);
+    }
+    return { folhas: out, fundo: showWordPreview ? getPreviewBounds().y : height };
+}
+
+// Os controlos do cabeçalho de uma folha, pela ordem em que se testam.
+var CONTROLOS_DA_VERSAO = ['interruptor', 'mais', 'duplicar', 'apagar'];
+
+// Os botões das folhas em que cada clique conta, também o 2.º de um duplo
+// clique ou de um duplo toque (pedido do Ângelo, 1/Dez). Ficam de fora o
+// apagar (um duplo clique não apaga duas versões), a folha e o nome de outra
+// versão (o 2.º clique cairia na versão acabada de abrir), o nome das guias e
+// a Print list (um duplo clique vale por um: abre-a e não a fecha logo a
+// seguir, como sempre).
+function cliqueRapidoConta(tipo) {
+    return ['interruptor', 'mais', 'duplicar', 'verGuias', 'bloqueioDasGuias', 'centroV', 'centroH', 'cor', 'flip'].indexOf(tipo) >= 0;
+}
+
+var ultimoCliqueFoiDeVersao = false, cliqueAnteriorFoiDeVersao = false;
+
+function dentroDaCaixa(c, x, y) {
+    return !!c && x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
+}
+
+// O que há das versões e das barras das folhas num ponto do ecrã: um controlo
+// do cabeçalho de uma versão (interruptor, «+», duplicar, apagar), o nome de
+// uma, a folha de uma que não é a ativa, ou um controlo da barra por baixo de
+// uma folha (uma das três partes da pílula das guias, um dos centros, o
+// «Colour», a Print list ou o Flip). A folha da ativa nunca é alvo: é onde se
+// desenha. Num cartaz, o mesmo, mas sem as guias.
+// Por cima de interface que está por cima da prancheta (as notas do canto — a
+// régua, a legenda das guias, a caixa das camadas e a Print list aberta: ver
+// caixasDasNotasDoCanto —, a barra de toque, a faixa da palavra) não há
+// alvo. Também não sobre o punho de rotação, nem sobre uma guia que se apanhe
+// (com o Move / Select, fora das peças: ver guiaEm; menos para o botão
+// direito, que não arrasta guias: `ignorarGuias`), nem com a Mão, o Espaço ou a
+// lupa: esses gestos ganham.
+//
+// Um controlo que agora não faz nada (o apagar com uma versão só, o «+» e o
+// duplicar com nove, o interruptor da ligada, o nome da ativa, os intervalos
+// entre os botões, o nome das guias, a contagem, o Flip no Free, a Print list
+// no Free ou sem peças) continua a ser alvo, com `desligado`: o clique fica
+// nele e não pinta por baixo. Nos botões do cabeçalho e no interruptor, a dica
+// diz porquê; os outros não têm dica. Também os comandos escondidos de outra
+// folha, num toque, que só os faz aparecer (ver comandosRespondem).
+function alvoDeVersaoEm(x, y, ignorarGuias) {
+    var geo = geometriaDasVersoes(), rod = geometriaDosRodapes(geo);
+    if (!geo && !rod) return null;
+    if (x <= sidebarWidth || y <= topBarHeight || y >= (geo || rod).fundo) return null;
+    if (sobreNotasDoCanto(x, y) || sobreBarraDeToqueEm(x, y)) return null;   // com a Print list aberta
+    // Com a Mão, o Espaço e a lupa, os controlos das folhas são interface, como
+    // a barra de cima (pedido do Ângelo, 14/Dez): a seta, o realce e o clique.
+    // As guias não se apanham. A folha de outra versão só é prancheta com a Mão
+    // e o Espaço, que a deslocam. Com a lupa é como com o Move / select: ao
+    // passar, ganha o contorno cinzento (ver desenharFolhasDasVersoes), e o
+    // primeiro clique só a abre, sem zoom (pedido do Ângelo, 14/Dez).
+    var soComandos = keyIsDown(32) || selectedModule === -3 || selectedModule === -4;
+    var daMao = keyIsDown(32) || selectedModule === -3;
+    if (selectedModule == -2 && selectedObjects.length > 0 && !isDraggingSelection) {
+        var bb = getSelectionBounds();
+        var raioPunho = (toque.ativo && !toque.caneta ? 24 : 12) * globalScale;   // o do mousePressed
+        if (bb && dist(x, y, bb.hx, bb.hy) < raioPunho) return null;
+    }
+    if (!ignorarGuias && !soComandos && geo && guiaPerto(x, y, geo)) return null;
+
+    // A barra por baixo de cada folha (sem cabeçalhos, a única coisa que há).
+    var naBarra = alvoNoRodapeEm(rod, x, y);
+    if (naBarra || !geo) return naBarra;
+
+    var i, j, f, c;
+    for (i = 0; i < geo.folhas.length; i++) {
+        f = geo.folhas[i];
+        if (!comandosRespondem(f.k)) continue;   // fica a etiqueta, que abre a versão, e a faixa dos botões
+        for (j = 0; j < CONTROLOS_DA_VERSAO.length; j++) {
+            c = f[CONTROLOS_DA_VERSAO[j]];
+            if (!dentroDaCaixa(c, x, y)) continue;
+            // O interruptor da ligada não se desliga: há sempre uma.
+            var semEfeito = !!c.desligado || (CONTROLOS_DA_VERSAO[j] === 'interruptor' && f.ligada);
+            return { tipo: CONTROLOS_DA_VERSAO[j], k: f.k, desligado: semEfeito, esvazia: !!c.esvazia };
+        }
+    }
+    for (i = 0; i < geo.folhas.length; i++) {
+        f = geo.folhas[i];
+        if (dentroDaCaixa(f.faixa, x, y)) return { tipo: 'nome', k: f.k, desligado: true };
+    }
+    for (i = 0; i < geo.folhas.length; i++) {
+        f = geo.folhas[i];
+        // O nome da ativa também é interface: não se pinta por baixo dele. O de
+        // outra versão faz o que faz a folha dela, e o clique vê-se nele (`noNome`).
+        if (dentroDaCaixa(f.nome, x, y)) return { tipo: f.ativa ? 'nome' : 'folha', k: f.k, desligado: f.ativa, noNome: true };
+    }
+    for (i = 0; i < geo.folhas.length; i++) {
+        f = geo.folhas[i];
+        if (!daMao && !f.ativa && dentroDaCaixa(f, x, y)) return { tipo: 'folha', k: f.k, desligado: false };
+    }
+    return null;
+}
+
+// Um controlo da barra por baixo de uma folha num ponto, só pela geometria (as
+// guardas são as do alvoDeVersaoEm, que o chama): uma das partes da pílula das
+// guias, um dos centros, o «Colour», a Print list, o Flip, ou o resto da barra (a
+// contagem, os intervalos entre eles e, numa folha estreita, o que separa os
+// dois lados), que também é interface (do tipo 'nome', como os intervalos do
+// cabeçalho: sem efeito nem dica).
+function alvoNoRodapeEm(rod, x, y) {
+    if (!rod) return null;
+    for (var i = 0; i < rod.folhas.length; i++) {
+        var r = rod.folhas[i], respondem = comandosRespondem(r.k);
+        for (var j = 0; respondem && j < CONTROLOS_DO_RODAPE.length; j++) {
+            var c = r[CONTROLOS_DO_RODAPE[j]];
+            if (dentroDaCaixa(c, x, y)) return { tipo: CONTROLOS_DO_RODAPE[j], k: r.k, desligado: !!c.desligado };
+        }
+        if (r.lados.some(function (c) { return dentroDaCaixa(c, x, y); })) return { tipo: 'nome', k: r.k, desligado: true };
+    }
+    return null;
+}
+
+// Os controlos das folhas num ponto, só pela geometria: os do cabeçalho de
+// cada versão (nome, interruptor, «+», duplicar, apagar) e os da barra por
+// baixo de cada folha (as guias, os centros, o «Colour», a contagem, a Print
+// list e o Flip; no cartaz, sem as guias). São interface, e um arrasto que lhes
+// passe por cima não pinta nem conta recusas por baixo deles.
+function sobreControlosDasFolhas(x, y) {
+    return caixasDosControlosDasFolhas(geometriaDasVersoes()).some(function (c) { return dentroDaCaixa(c, x, y); });
+}
+
+// As caixas dos controlos das folhas no ecrã, tal como se desenham: no
+// cabeçalho de cada versão, a etiqueta (com o interruptor) e a faixa dos
+// botões; na barra por baixo de cada folha, o que ela ocupa (com os intervalos).
+// Cobrem todos os controlos. São opacos e desenham-se por cima da prancheta:
+// os rótulos que o drawGrid põe por baixo deles (os da simetria) afastam-se
+// quando lhes cairiam em cima. Vazia sem tela. `geo`: a geometriaDasVersoes.
+function caixasDosControlosDasFolhas(geo) {
+    var out = [], i;
+    if (geo) {
+        for (i = 0; i < geo.folhas.length; i++) {
+            var f = geo.folhas[i];
+            if (f.nome) out.push(f.nome);
+            if (f.faixa) out.push(f.faixa);
+        }
+    }
+    var rod = geometriaDosRodapes(geo);
+    if (rod) {
+        for (i = 0; i < rod.folhas.length; i++) {
+            out = out.concat(rod.folhas[i].lados);
+        }
+    }
+    return out;
+}
+
+// Um rótulo em (x, y), de w × h (canto de cima à esquerda), que cai em cima de
+// um controlo das folhas (um cabeçalho, uma barra por baixo de uma folha) passa
+// para baixo dele, e testa outra vez, porque pode cair no seguinte. Devolve
+// {x, y}. Só os rótulos da simetria o usam (até 28/Nov, os nomes das guias
+// também, e passavam para a direita).
+function fugirDosControlosDasFolhas(caixas, x, y, w, h) {
+    for (var volta = 0; volta < 4; volta++) {
+        var c = null;
+        for (var i = 0; i < caixas.length && !c; i++) {
+            var b = caixas[i];
+            if (x < b.x + b.w && x + w > b.x && y < b.y + b.h && y + h > b.y) c = b;
+        }
+        if (!c) break;
+        y = c.y + c.h + 4 * globalScale;
+    }
+    return { x: x, y: y };
+}
+
+// --- GUIAS EM TODAS AS FOLHAS ---
+// Um só conjunto de guias para o alfabeto (guidesY/guidesX, em linhas da
+// grelha), desenhado em cada folha da letra aberta e só dentro dela (pedido do
+// Ângelo, 28/Nov): mexer numa guia em qualquer folha muda-a em todas, porque é
+// a mesma. As folhas estão todas centradas na quadrícula 100 e à mesma altura,
+// por isso a mesma guia cai no mesmo sítio de cada uma. O desenho, o teste do
+// ponteiro e o arrasto fazem as contas com o rectângulo de cada folha, o da
+// geometriaDasVersoes (yDaGuia/xDaGuia), e nunca com o centerX da ativa: uma
+// conta solta noutro sítio dava guias à vista que não se apanham, ou que saltam.
+// Arrastam-se com o Move / Select (guiaEm, apanharGuia, moverGuiaArrastada).
+
+// As folhas na prancheta, para as guias e para as barras por baixo delas: as
+// da geometriaDasVersoes (todas as versões da letra ou do cartaz aberto; a
+// ativa vem sempre, também quando é a única). Sem geometria (até 30/Nov, num
+// cartaz; hoje já não devia acontecer), só a aberta.
+function folhasDaPrancheta(geo) {
+    if (geo && geo.folhas) return geo.folhas;
+    return [{ k: currentChar, ativa: true, dx: 0,
+              x: centerX + (artOffsetX - GRID_CX) * tileSize, y: centerY + (artOffsetY - GRID_CY) * tileSize,
+              w: artW * tileSize, h: artH * tileSize, aVista: true }];
+}
+
+// Onde fica no ecrã, na folha f, a linha da guia k.
+function yDaGuia(f, k) { return f.y + (guidesY[k] - artOffsetY) * tileSize; }
+function xDaGuia(f, k) { return f.x + (guidesX[k] - artOffsetX) * tileSize; }
+
+// Onde as guias podem estar: as linhas da folha do alfabeto, com os bordos.
+// Pelo formato do alfabeto e não pelo artW/artH, que num cartaz são os dele.
+function limitesDasGuias() {
+    var fa = formatoDoAlfabeto(), d = dimensoesDaFolha(fa.idx, fa.landscape);
+    var x0 = GRID_CX - Math.floor(d.w / 2), y0 = GRID_CY - Math.floor(d.h / 2);
+    return { x0: x0, x1: x0 + d.w, y0: y0, y1: y0 + d.h };
+}
+
+// Traz para dentro da folha do alfabeto as guias que estejam fora dela, em
+// linhas inteiras e pela ordem de sempre, cada uma pelo menos uma linha depois
+// da anterior. Ficavam fora o ascender de origem na F1 deitada (uma linha
+// acima do topo), as guardadas antes disto (podiam ir de 0 a 199) e as postas
+// numa folha maior quando se passa para uma mais pequena. Corre no arranque,
+// ao aceitar uma folha nova no alfabeto e ao importar, e grava o que mexeu
+// (quem volta à folha maior não as recupera). O arrasto conta com isto (ver
+// moverGuiaArrastada). Devolve true se mexeu nalguma.
+function encaixarGuiasNaFolha() {
+    var L = limitesDasGuias();
+    var mudouY = encaixarSerieDeGuias(guidesY, ORDEM_GUIAS_Y, L.y0, L.y1);
+    var mudouX = encaixarSerieDeGuias(guidesX, ORDEM_GUIAS_X, L.x0, L.x1);
+    return mudouY || mudouX;
+}
+
+// Uma série (as horizontais ou as verticais), entre as linhas lo e hi: cada
+// uma fica onde cabem as anteriores e as seguintes, e depois da anterior.
+function encaixarSerieDeGuias(g, ordem, lo, hi) {
+    var n = ordem.length, anterior = -Infinity, mudou = false;
+    for (var i = 0; i < n; i++) {
+        var v = Math.round(g[ordem[i]]);
+        if (!isFinite(v)) v = lo;
+        v = Math.min(Math.max(v, lo + i), hi - (n - 1 - i));   // as seguintes ainda cabem
+        v = Math.max(v, anterior + 1);                           // nunca antes da anterior
+        if (v !== g[ordem[i]]) { g[ordem[i]] = v; mudou = true; }
+        anterior = v;
+    }
+    return mudou;
+}
+
+// A guia que se apanha num ponto do ecrã: { chave, tela } (a guia e a folha
+// onde o ponto está), ou null. Apanham-se com o Move / Select, à vista e
+// desbloqueadas (pedido do Ângelo, 28/Nov; até aí, só com uma ferramenta
+// delas): nunca com um módulo da paleta, a borracha, a Mão ou o Espaço. Uma só
+// conta para o clique, o cursor, a dica da peça, o realce e a dica das versões
+// e o toque, para nunca divergirem; o botão direito ignora-as ao escolher a
+// versão (ver ignorarGuias no alvoDeVersaoEm). Só dentro de uma folha (de
+// qualquer versão), a menos de 10 px da linha nessa folha, e só fora das
+// peças: a peça ganha, em qualquer folha, e o clique nela faz o que o Move /
+// Select sempre fez (na ativa, escolhe-a; noutra, abre essa versão). Também
+// não no punho de rotação (o mousePressed testa-o primeiro), nem por baixo da
+// interface que está por cima da prancheta: a faixa da Preview word, as notas
+// do canto (a régua, a legenda das guias, a caixa das camadas e a Print list
+// aberta) e a barra de toque. Num empate ganha a horizontal, como sempre. Por
+// ser só dentro da folha, nunca apanha o cabeçalho, que fica todo por cima
+// dela, nem a barra das guias e do Flip, que fica toda por baixo. Nem a meio de
+// outro gesto (arrastar peças, a caixa de selecção, o punho ou o zoom de dois
+// dedos): o cursor passava a row-resize ao cruzar uma guia, e o
+// fantasma das peças arrastadas deixava de se ver. `geo` é opcional: quem já
+// tem a geometria das versões passa-a. Não pode chamar o alvoDeVersaoEm nem o
+// versaoSobOPonteiro: esses chamam-na.
+function guiaEm(x, y, geo) {
+    if (!showGuides || guiasBloqueadas || modoCartaz || telaPorEscolher || selectedModule !== -2) return null;
+    if (keyIsDown(32)) return null;   // o Espaço é a Mão
+    if (isDraggingSelection || selectionBox.active || isRotatingSelection || toque.gesto) return null;
+    if (x <= sidebarWidth || y <= topBarHeight) return null;
+    if (showWordPreview && y >= getPreviewBounds().y) return null;
+    var folhas = folhasDaPrancheta(geo !== undefined ? geo : geometriaDasVersoes());
+    var achada = null, naFolha = null;
+    for (var i = 0; i < folhas.length; i++) {
+        var f = folhas[i];
+        if (!dentroDaCaixa(f, x, y)) continue;
+        var chave = null, dMin = 10, j, d;
+        for (j = 0; j < ORDEM_GUIAS_Y.length; j++) {
+            d = abs(y - yDaGuia(f, ORDEM_GUIAS_Y[j]));
+            if (d < dMin) { dMin = d; chave = ORDEM_GUIAS_Y[j]; }
+        }
+        for (j = 0; j < ORDEM_GUIAS_X.length; j++) {
+            d = abs(x - xDaGuia(f, ORDEM_GUIAS_X[j]));
+            if (d < dMin) { dMin = d; chave = ORDEM_GUIAS_X[j]; }
+        }
+        if (chave) { achada = { chave: chave, tela: f.k }; naFolha = f; }
+        break;   // as folhas não se sobrepõem: o ponto está, no máximo, numa
+    }
+    if (!achada) return null;
+    // Só agora, porque estas contas pesam mais.
+    if (selectedObjects.length > 0) {
+        var bb = getSelectionBounds();
+        var raioPunho = (toque.ativo && !toque.caneta ? 24 : 12) * globalScale;   // o do mousePressed
+        if (bb && dist(x, y, bb.hx, bb.hy) < raioPunho) return null;
+    }
+    if (pecaNaFolhaEm(naFolha, x, y)) return null;
+    if (sobreNotasDoCanto(x, y) || sobreBarraDeToqueEm(x, y)) return null;   // com a Print list aberta
+    return achada;
+}
+
+// Há uma peça da folha f no ponto (x, y)? Na ativa, as do tabuleiro, com o
+// teste do clique e do realce (findObjectAt); nas outras, as guardadas, onde o
+// desenharPecasDasVersoes as põe (ao lado, f.dx à direita da ativa).
+function pecaNaFolhaEm(f, x, y) {
+    var gX = floor((x - (centerX + f.dx)) / tileSize) + GRID_CX;
+    var gY = floor((y - centerY) / tileSize) + GRID_CY;
+    if (f.ativa) return findObjectAt(gX, gY) !== -1;
+    var e = storedCharacters[f.k], objs = (e && e.objects) || [];
+    for (var i = 0; i < objs.length; i++) if (doesObjectCover(objs[i], gX, gY)) return true;
+    return false;
+}
+
+// Para o alvoDeVersaoEm (e, por ele, o realce, a dica e o toque): há uma guia
+// que se apanhe neste ponto?
+function guiaPerto(x, y, geo) { return !!guiaEm(x, y, geo); }
+
+// Começa o arrasto da guia g (o que o guiaEm deu), apanhada no ponto (x, y):
+// guarda a guia, a folha e a distância do ponteiro à linha nessa folha, em
+// quadrículas. A guia ainda não se mexe (ver moverGuiaArrastada).
+function apanharGuia(g, x, y) {
+    draggedGuide = g.chave;
+    guiaArrastadaTela = g.tela;
+    var f = folhaDaGuiaArrastada(), vertical = (g.chave === 'left' || g.chave === 'right');
+    guiaArrastoDesde = { x: x, y: y, mexeu: false,
+                         desvio: vertical ? (x - xDaGuia(f, g.chave)) / tileSize
+                                          : (y - yDaGuia(f, g.chave)) / tileSize };
+}
+
+// A folha onde a guia em arrasto foi apanhada, com a geometria deste frame (a
+// ativa, se já lá não estiver; não devia acontecer, porque a meio do arrasto
+// não se troca, cria nem apaga versões: ver podeTrocarDeTela).
+function folhaDaGuiaArrastada() {
+    var folhas = folhasDaPrancheta(geometriaDasVersoes()), i;
+    for (i = 0; i < folhas.length; i++) if (folhas[i].k === guiaArrastadaTela) return folhas[i];
+    for (i = 0; i < folhas.length; i++) if (folhas[i].ativa) return folhas[i];
+    return folhas[0];
+}
+
+// A guia em arrasto segue o ponteiro, contada na folha onde foi apanhada (nas
+// outras aparece no mesmo sítio, porque é a mesma). Só depois de o ponteiro
+// andar mais do que o limiar desde onde carregou (LIMIAR_DA_GUIA com o rato e
+// a caneta; com o dedo, o LIMIAR_DO_ARRASTO dos toques): um clique ou um toque
+// sem arrastar nunca a muda de sítio. E guarda a distância a que o ponteiro a
+// apanhou: não salta para a linha mais perto dele, anda tantas linhas quantas
+// o ponteiro andar, sempre em linhas inteiras da grelha. Não sai da folha, mas
+// pode ficar no bordo, e não passa a vizinha. O encaixe garante que ao
+// apanhá-la as guias estão dentro da folha e por ordem, cada uma pelo menos
+// uma linha depois da anterior: o intervalo nunca fica vazio. Se ficasse, o
+// constrain do p5 dava o limite de baixo e a guia saltava; aqui fica onde
+// está. Corre no início de cada frame, antes do desenho.
+function moverGuiaArrastada() {
+    var vertical = (draggedGuide === 'left' || draggedGuide === 'right');
+    var serie = vertical ? guidesX : guidesY, ordem = vertical ? ORDEM_GUIAS_X : ORDEM_GUIAS_Y;
+    var i = ordem.indexOf(draggedGuide);
+    if (i < 0) return;
+    var a = guiaArrastoDesde;
+    if (!a) return;   // só o apanharGuia começa um arrasto
+    if (!a.mexeu) {
+        var limiar = (toque.ativo && !toque.caneta) ? LIMIAR_DO_ARRASTO : LIMIAR_DA_GUIA;
+        if (dist(mouseX, mouseY, a.x, a.y) <= limiar) return;
+        a.mexeu = true;
+    }
+    var f = folhaDaGuiaArrastada(), L = limitesDasGuias();
+    var alvo = vertical ? round((mouseX - f.x) / tileSize - a.desvio) + artOffsetX
+                        : round((mouseY - f.y) / tileSize - a.desvio) + artOffsetY;
+    var lo = i > 0 ? serie[ordem[i - 1]] + 1 : (vertical ? L.x0 : L.y0);
+    var hi = i < ordem.length - 1 ? serie[ordem[i + 1]] - 1 : (vertical ? L.x1 : L.y1);
+    if (lo <= hi) serie[draggedGuide] = constrain(alvo, lo, hi);
+}
+
+// O alvo sob o rato, para o realce, o cursor e a dica: só com um ponteiro a
+// pairar e sem nada a meio (as mesmas condições da dica da peça).
+function versaoSobOPonteiro() {
+    if (telaPorEscolher || interfaceBloqueada() || showShortcutsModal || menuAberto) return null;
+    if (ponteiroForaDaJanela || !pairaLivre() || toque.ativo || mouseIsPressed) return null;
+    if (isDraggingSelection || selectionBox.active || isRotatingSelection || hoveringRotateHandle) return null;
+    if (draggedGuide || sobreFaixaPreview()) return null;
+    return alvoDeVersaoEm(mouseX, mouseY);
+}
+
+// Trocar de prancheta exige que nada esteja a meio: num arrasto as peças
+// andam fora do tabuleiro, e o punho, a caixa, a guia e a pinça estão nas
+// coordenadas da prancheta de onde se sai.
+function podeTrocarDeTela() {
+    return !isDraggingSelection && !outroGestoEmCurso() && !toque.gesto;
+}
+
+// As folhas das outras versões (o fundo, o contorno e o papel A, sem grelha
+// fina): ao lado da ativa, que o drawGrid desenha a seguir. A grelha fina em
+// nove folhas pesava todos os frames, e sem ela lê-se melhor qual é a ativa.
+// Com o ponteiro por cima de uma, onde o clique a abre, o contorno fica cinzento
+// e o fundo um pouco mais escuro: com o Move, a borracha, os módulos e, desde
+// 14/Dez, a lupa (pedido do Ângelo). Com a Mão e o Espaço não, porque deslocam.
+function desenharFolhasDasVersoes(geo) {
+    if (!geo || !geo.varias) return;
+    var sobre = versaoSobOPonteiro();
+    push();
+    rectMode(CORNER);
+    for (var i = 0; i < geo.folhas.length; i++) {
+        var f = geo.folhas[i];
+        if (f.ativa || !f.aVista) continue;
+        var paira = sobre && sobre.tipo === 'folha' && sobre.k === f.k;
+        noStroke(); fill(paira ? 244 : 249);
+        rect(f.x, f.y, f.w, f.h);
+        noFill(); stroke(paira ? 200 : 238); strokeWeight(0.75);
+        rect(f.x, f.y, f.w, f.h);
+        if (showPapelA) desenharPapelA(f.x, f.y, true);
+    }
+    pop();
+}
+
+// As peças das outras versões, por inteiro, sem realces de selecção, e cada
+// folha com a cor dela, ligada ou desligada (ver coresDaFolha). A cópia
+// guardada de cada uma está sempre em dia: uma versão só muda enquanto é a
+// ativa, e ao deixar de o ser passa pelo saveCharacter.
+function desenharPecasDasVersoes() {
+    var geo = geometriaDasVersoes();
+    if (!geo || !geo.varias) return;
+    push();
+    rectMode(CENTER); imageMode(CENTER);
+    for (var i = 0; i < geo.folhas.length; i++) {
+        var f = geo.folhas[i];
+        if (f.ativa || !f.aVista) continue;
+        var e = storedCharacters[f.k];
+        if (!e || !e.objects || !e.objects.length) continue;
+        // Cortadas à folha delas: uma peça que saia da folha (de um ficheiro
+        // feito numa folha maior, por exemplo) não invade a versão do lado.
+        drawingContext.save();
+        drawingContext.beginPath();
+        drawingContext.rect(f.x, f.y, f.w, f.h);
+        drawingContext.clip();
+        desenharPecas(e.objects, centerX + f.dx, centerY, coresDaFolha(f.k), sobreimprimirNaFolha(f.k));
+        drawingContext.restore();
+    }
+    pop();
+}
+
+// --- OS COMANDOS DAS OUTRAS FOLHAS -------------------------------------------------
+// Os comandos por cima e por baixo de uma folha (o interruptor, o «+», o duplicar e
+// o apagar; as guias, os centros, o «Colour», a Print list, a contagem e o Flip)
+// vêem-se sempre na folha aberta. Nas outras, só com o ponteiro na zona delas
+// (pedido do Ângelo, 8/Dez, com três versões abertas: «deixar aqui a interface o
+// mais limpa possível e mais interativa»). A zona é a folha, o cabeçalho e a barra
+// dela, com os intervalos e uma folga à volta: entre a folha e os botões nunca se
+// sai dela, e eles só desaparecem quando o ponteiro sai. Sem ele, fica o nome da
+// versão, que diz qual é a folha, e, na que está em uso, um ponto verde no lugar do
+// interruptor: senão, com outra aberta, não se via qual delas é.
+//
+// A meio de um gesto que venha da folha aberta, e por cima do que tapa as folhas
+// (as notas do canto, a barra de toque), não aparecem, mas ficam os que já se viam:
+// a caminho de um botão pode passar-se pela miniatura do canto. Com a Mão, o Espaço
+// ou a lupa, com que não respondem (ver alvoDeVersaoEm), nunca. No toque não há
+// ponteiro a pairar: um toque na folha abre-a, e um toque no sítio dos comandos dela
+// fá-los aparecer, até se tocar noutro sítio (`toque.folha`).
+//
+// Entram e saem depressa, sem saltar: quanto se vê de cada um, de 0 a 1, pelo id da
+// versão, como o véu da Print list (ver desenharVeuDasFolhas). Os de uma folha que
+// acabou de aparecer (outra letra, uma versão nova) já vêm como devem ficar.
+var FOLGA_DA_ZONA = 8;
+var comandosDasFolhas = {};
+var folhaApontada = null;   // o id da versão, que não a aberta, com os comandos à vista
+
+function folhaNaMira(geo) {
+    if (!geo || !geo.varias || interfaceBloqueada() || showShortcutsModal || menuAberto) return null;
+    // Também com a Mão, o Espaço e a lupa: os comandos são botões (14/Dez).
+    if (toque.ativo || toqueLevantado) return toque.folha;
+    if (ponteiroForaDaJanela || mouseX <= sidebarWidth || mouseY <= topBarHeight || mouseY >= geo.fundo) return null;
+    var soFicam = mouseIsPressed || sobreNotasDoCanto(mouseX, mouseY) || sobreBarraDeToque();
+    var rod = geometriaDosRodapes(geo), folga = FOLGA_DA_ZONA * globalScale;
+    for (var i = 0; i < geo.folhas.length; i++) {
+        var f = geo.folhas[i], r = rod.folhas[i], x1 = Math.max(f.x + f.w, f.faixa.x + f.faixa.w, r.x1);
+        if (f.ativa || mouseX < f.x - folga || mouseX > x1 + folga || mouseY < f.nome.y - folga || mouseY > r.y1 + folga) continue;
+        var id = idDaVersao(f.k);
+        return (soFicam && !(comandosDasFolhas[id] > 0)) ? null : id;
+    }
+    return null;
+}
+
+// Uma vez por frame, antes de os desenhar.
+function acompanharComandosDasFolhas() {
+    var antes = comandosDasFolhas, geo = geometriaDasVersoes();
+    folhaApontada = folhaNaMira(geo);
+    comandosDasFolhas = {};
+    if (geo) geo.folhas.forEach(function (f) {
+        var id = idDaVersao(f.k), v = antes[id], alvo = (f.ativa || id === folhaApontada) ? 1 : 0;
+        v = v === undefined ? alvo : v + (alvo - v) * Math.min(1, deltaTime / (alvo ? 40 : 70));
+        comandosDasFolhas[id] = Math.abs(alvo - v) < 0.02 ? alvo : v;
+    });
+}
+
+// Quanto se vêem os da folha k, de 0 a 1.
+function comandosAVista(k) {
+    var v = comandosDasFolhas[idDaVersao(k)];
+    return v === undefined ? (k === currentChar ? 1 : 0) : v;
+}
+
+// Com o rato, quem chega a um comando está na zona da folha dele, e ele responde
+// logo, mesmo antes de o frame o desenhar. Num toque, só os que já se vêem.
+function comandosRespondem(k) { return !toque.ativo || k === currentChar || comandosAVista(k) > 0; }
+
+// --- COMO RESPONDEM OS BOTÕES DAS FOLHAS -----------------------------------------
+// Os botões à volta das folhas, os do cabeçalho e os da barra por baixo,
+// respondem todos da mesma maneira (pedido do Ângelo, 7/Dez): ao passar, só o
+// contorno, no verde fino da folha ativa (e o ícone ou a palavra um pouco mais
+// escuros, como já era); ao clicar, também o fundo, a cinzento, para se ver que
+// o clique entrou. Até aí, o «+» e o duplicar só mudavam o fundo, o «Colour» e a
+// Print list deixavam um aro claro entre o contorno e o fundo, e com o rato em
+// baixo não se via nada, porque o realce sai (ver versaoSobOPonteiro).
+// De fora: o apagar, que fica como estava, a vermelho; e o nome de outra versão,
+// que ao passar fica com o contorno cinzento da folha dela, para se lerem como
+// uma coisa só (pedido dele, 30/Nov): o verde é o da folha aberta.
+//
+// O clique vê-se enquanto o rato está em baixo e, num clique rápido, pelo menos
+// TEMPO_DO_CLIQUE: um clique dura menos de um décimo de segundo. Mais do que
+// isto, dois cliques seguidos («+», «+») pareciam um só. No toque, vê-se desde
+// que o dedo pousa: o que o botão faz é ao levantar.
+var CINZA_DO_CLIQUE = 225, TEMPO_DO_CLIQUE = 150;
+var botaoCarregado = null;   // o último em que se clicou: { tipo, id, em }
+
+// Um alvo (ver alvoDeVersaoEm) em que o clique se vê: os botões com efeito e o
+// nome de outra versão. A folha dela não: ao abrir-se, já se vê. O nome das
+// guias não faz nada, mas é parte da pílula: ao clicar nele, o contorno dela
+// fica (senão apagava-se enquanto o rato está em baixo), sem o cinzento.
+function mostraOClique(alvo) {
+    if (!alvo || alvo.tipo === 'apagar' || (alvo.tipo === 'folha' && !alvo.noNome)) return false;
+    return !alvo.desligado || alvo.tipo === 'nomeDasGuias';
+}
+
+// O botão carregado neste momento, ou null. Pelo id da versão, que não muda
+// quando as outras mudam de lugar (o «+» e o duplicar empurram as seguintes).
+function botaoCarregadoAgora() {
+    if (toque.ativo && toque.adiar && !toque.moveu && mostraOClique(toque.alvoVersao)) {
+        return { tipo: toque.alvoVersao.tipo, id: idDaVersao(toque.alvoVersao.k) };
+    }
+    if (botaoCarregado && !mouseIsPressed && millis() - botaoCarregado.em >= TEMPO_DO_CLIQUE) botaoCarregado = null;
+    return botaoCarregado;
+}
+
+// O estado do botão `tipo` da folha k: 0, nada; 1, com o ponteiro por cima; 2,
+// carregado. `sobre` e `carregado`: o versaoSobOPonteiro e o
+// botaoCarregadoAgora, para quem desenha vários. Sem efeito, sempre 0.
+function estadoDoBotao(k, tipo, sobre, carregado) {
+    if (carregado && carregado.tipo === tipo && carregado.id === idDaVersao(k)) return 2;
+    return (sobre && sobre.tipo === tipo && sobre.k === k && !sobre.desligado) ? 1 : 0;
+}
+
+// A caixa de um botão, no estado dele: o fundo e o contorno juntos, na mesma
+// forma. O push é de quem chama.
+function desenharCaixaDoBotao(b, estado) {
+    var pode = !b.desligado;
+    rectMode(CORNER); strokeWeight(0.75);
+    fill(!pode ? 252 : (estado === 2 ? CINZA_DO_CLIQUE : 249));
+    if (pode && estado) stroke(0, 200, 0); else stroke(pode ? 238 : 246);
+    rect(b.x, b.y, b.w, b.h, 4 * (b.u || globalScale));
+}
+
+// O cabeçalho de cada folha: o nome, o interruptor da ligada e os três botões.
+// Tamanho de ecrã (não crescem com o zoom), na família visual dos botões da
+// barra lateral: cinzento 249 com contorno 238, verde na ativa e na ligada.
+var PONTO_DA_LIGADA = 6;   // o ponto da que está em uso, com o interruptor escondido
+function desenharCabecalhosDasVersoes() {
+    var geo = geometriaDasVersoes();
+    if (!geo) return;
+    var g = geo.u;   // a unidade das folhas (ver unidadeDasFolhas)
+    var sobre = versaoSobOPonteiro(), carregado = botaoCarregadoAgora();
+    push();
+    rectMode(CORNER); textSize(9.5 * g); textStyle(BOLD); strokeWeight(0.75);
+    for (var i = 0; i < geo.folhas.length; i++) {
+        var f = geo.folhas[i];
+        // Fora da vista, ou todo por baixo da barra de cima: nada a desenhar.
+        if (f.apagar.x + f.apagar.w < sidebarWidth || f.nome.x > width ||
+            f.nome.y + f.nome.h < topBarHeight || f.nome.y > height) continue;
+        // Etiqueta: «A.1», «A.2»… (num cartaz, «Poster 1.1», «Poster 1.2»…),
+        // com o número fixo de cada versão (desde 2/Dez; podem não ir por
+        // ordem: A.1, A.4, A.3), e o interruptor dentro; a ativa a verde, como
+        // a letra aberta na lista.
+        // Ao passar pela folha de outra versão (ou pelo nome dela), o nome
+        // ganha o mesmo contorno que a folha ganha (200), para se lerem como
+        // uma coisa só (pedido do Ângelo, 30/Nov). Ao passar pelo interruptor,
+        // a etiqueta responde como o «Colour»: é a caixa dele.
+        // Com os comandos escondidos (ver OS COMANDOS DAS OUTRAS FOLHAS), fica só o
+        // nome, no mesmo sítio, e o ponto da que está em uso, que é por onde o
+        // interruptor aparece.
+        var n = f.nome, aVista = comandosAVista(f.k), estadoNome = estadoDoBotao(f.k, 'folha', sobre, carregado);
+        var estadoInt = estadoDoBotao(f.k, 'interruptor', sobre, carregado);
+        var s = f.interruptor;
+        var pw = s.wPilula, ph = 13 * g, px = s.xPilula, py = s.y + (s.h - ph) / 2;
+        if (f.ligada && aVista < 1) {
+            noStroke(); fill(0, 200, 0);
+            ellipse(px + PONTO_DA_LIGADA * g / 2, py + ph / 2, PONTO_DA_LIGADA * g, PONTO_DA_LIGADA * g);
+        }
+        if (aVista > 0) {
+            push();
+            drawingContext.globalAlpha = aVista;
+            fill(estadoNome === 2 || estadoInt === 2 ? CINZA_DO_CLIQUE : 249);
+            if (f.ativa || estadoInt) stroke(0, 200, 0); else stroke(estadoNome ? 200 : 238);
+            rect(n.x, n.y, n.w, n.h, 4 * g);
+
+            // Interruptor: ligado = verde com a bola à direita; desligado =
+            // cinzento com a bola à esquerda. Só um ligado por letra.
+            noStroke();
+            if (f.ligada) fill(0, 200, 0); else fill(estadoInt ? 185 : 210);
+            rect(px, py, pw, ph, ph / 2);
+            fill(255);
+            var r = ph - 4 * g;
+            ellipse(f.ligada ? px + pw - ph / 2 : px + ph / 2, py + ph / 2, r, r);
+
+            desenharBotaoDeVersao('mais', f.mais, estadoDoBotao(f.k, 'mais', sobre, carregado));
+            desenharBotaoDeVersao('duplicar', f.duplicar, estadoDoBotao(f.k, 'duplicar', sobre, carregado));
+            desenharBotaoDeVersao('apagar', f.apagar, estadoDoBotao(f.k, 'apagar', sobre, carregado));
+            pop();
+        }
+        noStroke();
+        if (f.ativa) fill(0, 150, 0); else fill(estadoNome ? 80 : 120);
+        textAlign(LEFT, CENTER);
+        // O nome de um cartaz pode não caber no lugar que a folha lhe dá (ver
+        // geometriaDasVersoes): sai cortado, com o número inteiro.
+        text(geo.cartaz ? nomeDaVersaoQueCabe(f.k, geo.larguraTexto) : nomeDaVersao(f.k),
+             n.xTexto, n.y + n.h / 2);
+    }
+    pop();
+}
+
+// Um botão do cabeçalho, como os do cartaz (Duplicate, Rename e Delete por
+// baixo da lista), em ponto pequeno: fundo 249 com contorno 238; por cima e
+// carregado, como todos os das folhas (ver COMO RESPONDEM OS BOTÕES DAS
+// FOLHAS), menos o apagar, a vermelho claro por cima; sem efeito, quase branco,
+// com o ícone esbatido. Os mesmos ícones (copy e o lixo), e o plus da Phosphor
+// no «+». O Flip da barra por baixo de cada folha é um deles (id 'flip'), com o
+// F espelhado; os desenhos à mão de antes (a cruz e o F em traços) ficam só de
+// reserva, se o ficheiro não chegar.
+function desenharBotaoDeVersao(id, b, estado) {
+    var g = b.u || globalScale, pode = !b.desligado, perigo = (id === 'apagar'), sobre = pode && estado > 0;
+    var fundo = color(!pode ? 252 : (estado === 2 ? CINZA_DO_CLIQUE : 249));
+    push();
+    if (perigo && sobre) {
+        rectMode(CORNER); strokeWeight(0.75);
+        fundo = color(255, 235, 235);
+        fill(fundo); stroke(255, 205, 205);
+        rect(b.x, b.y, b.w, b.h, 4 * g);
+    } else desenharCaixaDoBotao(b, estado);
+    var cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    var cor = !pode ? color(215) : (sobre ? (perigo ? color(200, 40, 40) : color(40)) : color(100));
+    // O «+» e o Flip têm ícone desde 30/Nov (o plus da Phosphor e o F
+    // espelhado). O «+» tem o tom dos outros botões do cabeçalho (ver
+    // desenharIconeAccao); o Flip, o do olho, do cadeado e da paleta ao lado
+    // dele (ver mais abaixo). Se o ficheiro não chegar, ficam os desenhos de
+    // antes: a cruz e, no Flip, o F espelhado em traços (a palavra já não cabe
+    // no botão).
+    if (id === 'mais' && !iconeCarregado(toolIcons.mais)) {
+        stroke(cor); strokeWeight(1.4 * g); strokeCap(SQUARE);
+        var r = 4.5 * g;
+        line(cx - r, cy, cx + r, cy);
+        line(cx, cy - r, cx, cy + r);
+    } else if (id === 'flip' && !iconeCarregado(toolIcons.flip)) {
+        stroke(!pode ? color(215) : (sobre ? color(40) : color(80))); strokeWeight(1.2 * g);
+        strokeCap(ROUND); strokeJoin(ROUND); noFill();
+        var a = 3.5 * g;
+        line(cx - 0.4 * a, cy - a, cx + 0.9 * a, cy - a);
+        line(cx + 0.9 * a, cy - a, cx + 0.9 * a, cy + a);
+        line(cx + 0.9 * a, cy, cx, cy);
+    } else if (id === 'flip') {
+        // O flip.svg é preto, e o tint do desenharIconeAccao multiplica: o F
+        // ficava sempre preto ao lado do olho, do cadeado e da paleta a 80, e
+        // não escurecia ao passar. Uma cópia pintada, como eles (ver
+        // desenharIconeDaPasta): 80, e 40 ao passar; sem efeito (no Free), o
+        // tom de até aqui, preto a 55, como os outros botões esbatidos.
+        desenharIconeDaPasta(toolIcons.flip, cx, cy, 14 * g, !pode ? color(0, 55) : (sobre ? color(40) : color(80)));
+    } else {
+        desenharIconeAccao(id, cx, cy, cor, fundo, pode, sobre, 14 * g);
+    }
+    pop();
+}
+
+// A barra por baixo de cada folha (ver geometriaDosRodapes): à esquerda, a
+// pílula das guias (só nas letras), os centros e o «Colour»; à direita, a Print
+// list, a contagem e o Flip. Na família visual do cabeçalho, logo depois dele e
+// antes da caixa da selecção e do punho (ver desenharFrame).
+function desenharRodapesDasFolhas() {
+    var rod = geometriaDosRodapes();
+    if (!rod) return;
+    var sobre = versaoSobOPonteiro(), carregado = botaoCarregadoAgora();
+    for (var i = 0; i < rod.folhas.length; i++) {
+        var r = rod.folhas[i];
+        // Fora da vista, ou toda por baixo da barra de cima: nada a desenhar.
+        if (r.x1 < sidebarWidth || r.x0 > width || r.y1 < topBarHeight || r.y0 > height) continue;
+        var aVista = comandosAVista(r.k);   // nas outras folhas, só com o ponteiro na zona delas
+        if (!aVista) continue;
+        push();
+        drawingContext.globalAlpha = aVista;
+        if (r.guias) desenharPilulaDasGuias(r, sobre, carregado);
+        desenharBotaoDoCentro(r.centroV, toolIcons.centroV, estadoDoBotao(r.k, 'centroV', sobre, carregado), showCenterV);
+        desenharBotaoDoCentro(r.centroH, toolIcons.centroH, estadoDoBotao(r.k, 'centroH', sobre, carregado), showCenterH);
+        desenharBotaoDaCor(r.cor, estadoDoBotao(r.k, 'cor', sobre, carregado), corLigadaNaFolha(r.k));
+        desenharBotaoDaLista(r.lista, estadoDoBotao(r.k, 'lista', sobre, carregado));
+        desenharContagemDaFolha(r);
+        desenharBotaoDeVersao('flip', r.flip, estadoDoBotao(r.k, 'flip', sobre, carregado));
+        pop();
+    }
+}
+
+// Com a Print list aberta, a folha dela fica como está e as das outras versões
+// ficam esbatidas, com o cabeçalho e a barra de cada uma (pedido do Ângelo,
+// 7/Dez: «dar um highlight na letra que nós estamos a fazer e fazer um
+// desvanecer em todos os outros artboards»). É só no ecrã: um véu da cor do
+// fundo por cima delas, por baixo da caixa da selecção, das notas e das dicas.
+// Continuam a responder: um clique abre a outra versão, e a lista passa a ser a
+// dela; com o ponteiro na zona de uma (ou ao carregar num botão dela), o véu
+// dela levanta-se a meio, para o realce e os botões se verem. Sem lista à vista
+// (fechada, no Free, com a folha vazia ou com o botão fora da vista), não há
+// véu. Entra e sai depressa, sem saltar: a força de cada folha (0 a 1)
+// aproxima-se da que deve ter, pelo id dela, que não muda quando as outras
+// mudam de lugar. Uma folha que acabou de aparecer (outra letra) já vem com a
+// que deve ter.
+var VEU_DAS_FOLHAS = 0.8;        // quanto do fundo tapa a folha esbatida
+var veuDasFolhas = {};
+function desenharVeuDasFolhas() {
+    var antes = veuDasFolhas, geo = geometriaDasVersoes();
+    veuDasFolhas = {};
+    if (!geo || !geo.varias) return;
+    var rod = geometriaDosRodapes(geo), comLista = !!getListaImpressaoBounds();
+    var carregado = comLista ? botaoCarregadoAgora() : null;
+    push();
+    rectMode(CORNERS); noStroke();
+    for (var i = 0; i < geo.folhas.length; i++) {
+        var f = geo.folhas[i], id = idDaVersao(f.k), v = antes[id];
+        var emFoco = id === folhaApontada || (carregado && carregado.id === id);
+        var alvo = (!comLista || f.ativa) ? 0 : (emFoco ? 0.5 : 1);
+        v = v === undefined ? alvo : v + (alvo - v) * Math.min(1, deltaTime / 70);
+        if (Math.abs(alvo - v) < 0.01) v = alvo;
+        veuDasFolhas[id] = v;
+        if (v === 0) continue;
+        // Um píxel a mais de cada lado, para levar os contornos.
+        fill(238, 255 * VEU_DAS_FOLHAS * v);
+        rect(f.x - 1, f.nome.y - 1, Math.max(f.x + f.w, f.faixa.x + f.faixa.w, rod.folhas[i].x1) + 1, rod.folhas[i].y1 + 1);
+    }
+    pop();
+}
+
+// Quantos módulos tem a folha: a caixa e a letra do nome das guias, e como ele
+// não é um botão (não se realça nem faz nada). Começa onde começa a «Print
+// list», que está por cima.
+function desenharContagemDaFolha(r) {
+    var g = r.u, b = r.contagem;
+    push();
+    rectMode(CORNER);
+    fill(249); stroke(238); strokeWeight(0.75);
+    rect(b.x, b.y, b.w, b.h, 4 * g);
+    noStroke(); fill(80); textAlign(LEFT, CENTER); textSize(9.5 * g); textStyle(BOLD);
+    text(ROTULO_DA_CONTAGEM + b.n, b.x + 7 * g, b.y + b.h / 2);
+    pop();
+}
+
+// O botão da Print list de uma folha: o nome e uma seta a traço, virada para a
+// direita fechada (a lista abre-se ao lado do botão) e para a esquerda aberta.
+// Sem efeito (no Free, ou com a folha vazia), no tom do Flip no Free. Sem dica:
+// já diz o que é.
+function desenharBotaoDaLista(b, estado) {
+    var g = b.u, cy = b.y + b.h / 2, pode = !b.desligado;
+    var tom = !pode ? 200 : (estado ? 40 : 80);
+    push();
+    desenharCaixaDoBotao(b, estado);
+    noStroke(); fill(tom); textAlign(LEFT, CENTER); textSize(9.5 * g); textStyle(BOLD);
+    text(ROTULO_DA_LISTA, b.x + 7 * g, cy);
+    var d = MEIA_SETA_DA_LISTA * g, sx = b.xSeta, s = b.aberta ? -1 : 1;
+    stroke(tom); strokeWeight(1.2 * g); noFill();
+    line(sx - s * d / 2, cy - d, sx + s * d / 2, cy);
+    line(sx + s * d / 2, cy, sx - s * d / 2, cy + d);
+    pop();
+}
+
+// O controlo da cor de uma folha, por baixo da pílula das guias e do mesmo
+// comprimento (pedido do Ângelo, 7/Dez; de 1/Dez até aí, mais curto e à
+// esquerda do Flip): a palavra «Colour», na letra e no cinzento de «Type
+// guides», e um interruptor como o da etiqueta de cada versão — ligado, verde
+// com a bola à direita; desligado, cinzento com a bola à esquerda —, alinhado
+// com o olho e com o cadeado («prefiro ter um toggle e ter um descritivo
+// chamado color», 1/Dez). A caixa inteira é o botão. Sem dica: já diz o que é
+// (como «Type guides»). Até 1/Dez era um botão de 19 com um ícone (o palette da
+// Phosphor, ou três pontos).
+function desenharBotaoDaCor(b, estado, ligada) {
+    var g = b.u || globalScale, cy = b.y + b.h / 2;
+    push();
+    desenharCaixaDoBotao(b, estado);
+    noStroke(); fill(estado ? 40 : 80); textAlign(LEFT, CENTER); textSize(9.5 * g); textStyle(BOLD);
+    text(ROTULO_DA_COR, b.x + 7 * g, cy);
+    var pw = 24 * g, ph = 13 * g, px = b.xInterruptor, py = cy - ph / 2;
+    if (ligada) fill(0, 200, 0); else fill(estado ? 185 : 210);
+    rect(px, py, pw, ph, ph / 2);
+    fill(255);
+    var r = ph - 4 * g;
+    ellipse(ligada ? px + pw - ph / 2 : px + ph / 2, cy, r, r);
+    pop();
+}
+
+// A pílula das guias de uma barra: a do controlo Guides da linha das
+// ferramentas (de que o Ângelo gosta), à altura do cabeçalho e com a caixa
+// dele (raio 4, contorno 238). Primeiro o nome, «Type guides», que só diz o
+// que é (não se realça nem faz nada; até 30/Nov era o ícone das três linhas);
+// depois o olho e o cadeado, que alternam como no Illustrator (pedido do
+// Ângelo, 30/Nov): o olho aberto com as guias à vista e riscado escondidas; o
+// cadeado aberto desbloqueadas e fechado bloqueadas. Um clique troca. Entre as
+// três partes, o separador mais comprido e mais escuro. Ao passar, o contorno
+// da pílula inteira fica com o verde fino da folha ativa, onde quer que o
+// ponteiro esteja nela, e o ícone debaixo dele escurece; ao clicar, o fundo
+// cinzento é só o da parte carregada, de borda a borda. O nome não tem dica:
+// já diz o que é. A mesma em todas as folhas: as guias são as mesmas. `sobre` e
+// `carregado`: ver estadoDoBotao.
+function desenharPilulaDasGuias(r, sobre, carregado) {
+    var g = r.u, b = r.guias, cy = b.y + b.h / 2;
+    // Que desenho mostra cada parte (os de desenharIconeDasGuias): 1 o olho, 2 o
+    // riscado, 3 o cadeado aberto, 4 o fechado.
+    var desenhos = { verGuias: showGuides ? 1 : 2, bloqueioDasGuias: guiasBloqueadas ? 4 : 3 };
+    // O nome também conta para o contorno, e não é um botão: nunca fica cinzento.
+    var naPilula = !!sobre && sobre.k === r.k && CONTROLOS_DAS_GUIAS.indexOf(sobre.tipo) >= 0;
+    push();
+    rectMode(CORNER);
+    fill(249); stroke(238); strokeWeight(0.75);
+    rect(b.x, b.y, b.w, b.h, 4 * g);
+    for (var j = 0; j < CONTROLOS_DAS_GUIAS.length; j++) {
+        var tipo = CONTROLOS_DAS_GUIAS[j], s = r[tipo], cx = s.x + s.w / 2;
+        var estado = estadoDoBotao(r.k, tipo, sobre, carregado);
+        if (estado === 2) naPilula = true;
+        if (estado === 2 && j > 0) {
+            // A última parte leva os cantos redondos da pílula.
+            var raio = (j === CONTROLOS_DAS_GUIAS.length - 1) ? 4 * g : 0;
+            fill(CINZA_DO_CLIQUE); noStroke();
+            rect(s.x, s.y, s.w, s.h, 0, raio, raio, 0);
+        }
+        if (j > 0) {
+            stroke(225); strokeWeight(0.75);
+            var meia = s.h / 2 - 2.5 * g;
+            line(s.x, cy - meia, s.x, cy + meia);
+        }
+        if (j === 0) {
+            // O nome, com a letra da etiqueta do cabeçalho, no cinzento dos ícones.
+            noStroke(); fill(80); textAlign(LEFT, CENTER); textSize(9.5 * g); textStyle(BOLD);
+            text(ROTULO_DAS_GUIAS, s.x + 7 * g, cy);
+            continue;
+        }
+        desenharIconeDasGuias(desenhos[tipo], cx, cy, estado ? color(40) : color(80), g);
+    }
+    // O contorno verde por cima de tudo, com o ponteiro (ou o clique) em
+    // qualquer parte da pílula: o verde fino da folha ativa (pedido do Ângelo,
+    // 30/Nov).
+    if (naPilula) {
+        noFill(); stroke(0, 200, 0); strokeWeight(0.75);
+        rect(b.x, b.y, b.w, b.h, 4 * g);
+    }
+    pop();
+}
+
+// Um dos centros de uma folha: um botão do tamanho do Flip, com o ícone que tinha
+// na linha das ferramentas. Ligado, fica a roxo, como lá: é a cor da linha que
+// mostra. Ao passar e ao clicar, responde como os outros botões das folhas. Os
+// mesmos em todas as folhas, como a pílula das guias: a linha vê-se em todas.
+function desenharBotaoDoCentro(b, img, estado, ligado) {
+    push();
+    rectMode(CORNER); strokeWeight(0.75);
+    if (estado === 2) fill(CINZA_DO_CLIQUE);
+    else if (ligado) fill(237, 226, 250);   // o roxo da linha das ferramentas, já misturado com o 249
+    else fill(249);
+    if (estado) stroke(0, 200, 0);
+    else if (ligado) stroke(150, 50, 255);
+    else stroke(238);
+    rect(b.x, b.y, b.w, b.h, 4 * b.u);
+    desenharIconeDaPasta(img, b.x + b.w / 2, b.y + b.h / 2, 14 * b.u,
+                         ligado ? color(150, 50, 255) : color(estado ? 40 : 80));
+    pop();
+}
+
+// Os ícones das quatro opções da pílula das guias, centrados em (x, y): 1 o
+// olho (eye), 2 o olho riscado (eye-slash), 3 o cadeado aberto (lock-open), 4
+// o fechado (lock) — os da Phosphor que o Ângelo escolheu a 30/Nov, a 14, como
+// os ícones dos botões do cabeçalho. `g`: a unidade das folhas (ver
+// unidadeDasFolhas). Se o ficheiro não chegar, ficam os desenhos de antes,
+// feitos à mão no mesmo tamanho: o olho aberto, o fechado (a pálpebra e as
+// pestanas) e os dois cadeados (o aberto com a asa solta à esquerda).
+function desenharIconeDasGuias(i, x, y, cor, g) {
+    var img = [null, toolIcons.olho, toolIcons.olhoFechado, toolIcons.cadeadoAberto, toolIcons.cadeado][i];
+    if (desenharIconeDaPasta(img, x, y, 14 * g, cor)) return;
+    var u = g * 0.8;
+    push();
+    noFill(); stroke(cor); strokeWeight(0.85 * g + 0.4); strokeJoin(ROUND); strokeCap(ROUND);
+    if (i === 1) {
+        beginShape();
+        vertex(x - 7.5 * u, y);
+        bezierVertex(x - 3.5 * u, y - 5.5 * u, x + 3.5 * u, y - 5.5 * u, x + 7.5 * u, y);
+        bezierVertex(x + 3.5 * u, y + 5.5 * u, x - 3.5 * u, y + 5.5 * u, x - 7.5 * u, y);
+        endShape(CLOSE);
+        circle(x, y, 5 * u);
+    } else if (i === 2) {
+        var yp = y - 3.1 * u;   // a pálpebra e as pestanas, centradas na altura
+        bezier(x - 7.5 * u, yp, x - 3.5 * u, yp + 4.5 * u, x + 3.5 * u, yp + 4.5 * u, x + 7.5 * u, yp);
+        line(x, yp + 3.4 * u, x, yp + 6.2 * u);
+        line(x - 4.8 * u, yp + 2.2 * u, x - 6.3 * u, yp + 4.6 * u);
+        line(x + 4.8 * u, yp + 2.2 * u, x + 6.3 * u, yp + 4.6 * u);
+    } else {
+        var aberto = (i === 3);
+        var yCaixa = y + 2.5 * u, topoCaixa = yCaixa - 3.75 * u;
+        var r = 3.25 * u, yArco = topoCaixa - 1.75 * u - (aberto ? 2 * u : 0);
+        rectMode(CENTER);
+        rect(x, yCaixa, 10 * u, 7.5 * u, 1.5 * u);
+        arc(x, yArco, 2 * r, 2 * r, 180, 360, OPEN);
+        line(x + r, yArco, x + r, topoCaixa);
+        line(x - r, yArco, x - r, aberto ? yArco + 1.25 * u : topoCaixa);
+    }
+    pop();
+}
+
+// A dica dos controlos das versões e das barras das folhas, por cima do
+// ponteiro, com a mesma espera da dica da peça: passar por cima de uma folha a
+// caminho de outro sítio não a acende. Os textos da pílula das guias, dos centros
+// e do Flip são os que tinham na barra de cima; o Flip no Free continua sem dica, e o
+// nome da pílula («Type guides»), o «Colour», a contagem e a Print list
+// também: a dica repetia o que lá está escrito (pedido do Ângelo, 30/Nov).
+var dicaDasVersoes = { chave: null, desde: 0 };
+// O olho e o cadeado alternam: a dica diz o que o clique vai fazer.
+function dicaDasGuias(tipo) {
+    if (tipo === 'verGuias') return showGuides ? 'Hide guides' : 'Show guides';
+    if (tipo === 'bloqueioDasGuias') return guiasBloqueadas ? 'Unlock guides' : 'Lock guides';
+    return null;
+}
+function desenharDicaDasVersoes() {
+    var a = versaoSobOPonteiro();
+    // «Colour» também não: diz o que é, e o interruptor mostra o estado (1/Dez).
+    // Nem a Print list: o mesmo, com a seta.
+    var semDica = !a || ['nome', 'nomeDasGuias', 'cor', 'lista'].indexOf(a.tipo) >= 0 || (a.tipo === 'flip' && a.desligado);
+    var chave = semDica ? null : a.tipo + '|' + a.k;
+    if (chave !== dicaDasVersoes.chave) { dicaDasVersoes.chave = chave; dicaDasVersoes.desde = millis(); }
+    if (!chave || millis() - dicaDasVersoes.desde < ATRASO_DICA_PECA) return;
+    // As mesmas nos cartazes, a dizer «poster» onde dizem «letter»; a ligada
+    // de um cartaz não entra na Preview word, que é só das letras.
+    var cartaz = eCartaz(letraDaTela(a.k));
+    var texto, nome = nomeDaVersao(a.k);
+    // «at a time» (2/Dez): os números fixos podem passar do 9 (A.10, A.12);
+    // o limite é de versões ao mesmo tempo.
+    var limite = (cartaz ? 'A poster' : 'A letter') + ' can have up to ' + MAX_VERSOES + ' versions at a time';
+    if (dicaDasGuias(a.tipo)) texto = dicaDasGuias(a.tipo);
+    else if (a.tipo === 'centroV') texto = 'Vertical Centre';
+    else if (a.tipo === 'centroH') texto = 'Horizontal Centre';
+    else if (a.tipo === 'flip') texto = 'Flip Horizontal Composition';
+    else if (a.tipo === 'mais') texto = a.desligado ? limite : 'Add an empty version after ' + nome;
+    else if (a.tipo === 'duplicar') texto = a.desligado ? limite : 'Duplicate ' + nome;
+    else if (a.tipo === 'apagar') texto = a.esvazia ? (a.desligado ? nome + ' is empty' : 'Clear ' + nome) : 'Delete ' + nome;
+    else if (a.tipo === 'folha') texto = 'Work on ' + nome;
+    else texto = telaLigada(letraDaTela(a.k)) === a.k
+        ? (cartaz ? 'In use: side list' : 'In use: side list and Preview word')   // a Print list é de cada folha, desde 7/Dez
+        : 'Use ' + nome + (cartaz ? ' for this poster' : ' for this letter');
+    // Por cima do ponteiro; junto à barra de cima não há lá espaço, e passa
+    // para baixo, para não tapar o controlo.
+    var g = globalScale, yDica = mouseY - 24 * g;
+    if (yDica < topBarHeight + 16 * g) yDica = mouseY + 28 * g;
+    desenharCaixaDeDica(texto, mouseX, yDica, sidebarWidth);
+}
+
+// Fazer o que o alvo pede. Devolve true se fez alguma coisa.
+function aplicarAlvoDeVersao(alvo) {
+    // Antes de o fazer: o id é o da versão em que se carregou.
+    if (mostraOClique(alvo)) botaoCarregado = { tipo: alvo.tipo, id: idDaVersao(alvo.k), em: millis() };
+    if (!alvo || alvo.desligado) return false;
+    if (alvo.tipo === 'interruptor') return ligarVersao(alvo.k);
+    if (alvo.tipo === 'mais') return novaVersao(alvo.k);
+    if (alvo.tipo === 'duplicar') return duplicarVersao(alvo.k);
+    if (alvo.tipo === 'apagar') return alvo.esvazia ? esvaziarFolha(alvo.k) : apagarVersao(alvo.k);
+    if (alvo.tipo === 'folha') return ativarVersao(alvo.k);
+    if (alvo.tipo === 'cor') return alternarCorDaFolha(alvo.k);   // só nessa folha, sem a abrir
+    if (alvo.tipo === 'lista') return alternarListaDaFolha(alvo.k);
+    if (alvo.tipo === 'flip') return virarFolha(alvo.k);
+    if (CONTROLOS_DAS_GUIAS.indexOf(alvo.tipo) >= 0) return escolherNasGuias(alvo.tipo);
+    if (alvo.tipo === 'centroV') { showCenterV = !showCenterV; return true; }   // em todas as folhas, como as guias
+    if (alvo.tipo === 'centroH') { showCenterH = !showCenterH; return true; }
+    return false;
+}
+
+// A Print list da barra por baixo de uma folha: na aberta, abre e fecha a
+// lista. Na de outra versão, abre essa versão (como o Flip dela: fica no mesmo
+// sítio do ecrã) e a lista dela, no mesmo clique ou toque. Ver
+// listaImpressaoAberta.
+function alternarListaDaFolha(k) {
+    if (k === currentChar) { listaImpressaoAberta = !listaImpressaoAberta; return true; }
+    if (!ativarVersao(k)) return false;
+    listaImpressaoAberta = true;
+    return true;
+}
+
+// O Flip da barra por baixo de uma folha. Na aberta (e no cartaz), vira-a,
+// como fazia o da barra de cima. Na folha de outra versão, abre-a primeiro
+// (como um clique na folha dela: fica no mesmo sítio do ecrã) e vira-a, no
+// mesmo clique ou toque; se não se puder trocar de versão (ver
+// podeTrocarDeTela), não faz nada. O flipCompositionHorizontal recusa no Free
+// (o alvo já vem sem efeito) e diz porquê quando o desenho virado não cabe.
+function virarFolha(k) {
+    if (k !== currentChar && !ativarVersao(k)) return false;
+    flipCompositionHorizontal();
+    // Recusado, o aviso abre-se dentro do mousedown e engole o mouseup: o p5
+    // continuava a dar o botão por premido (o reporEstadoDoRato só muda o
+    // global) e, com o clique na zona da prancheta, o Espaço e o rato
+    // deslocavam-na sem carregar em nada. Acaba aqui, como no apagarVersao.
+    // Aceite, também: o clique na barra não pinta nem arrasta.
+    porPressao(false);
+    arrastoComecouNaTela = false;
+    return true;
+}
+
+// O olho e o cadeado da pílula das guias, em qualquer folha: o olho mostra ou
+// esconde, o cadeado desbloqueia ou bloqueia (cada clique troca). Mudam as
+// guias de todas as folhas (são as mesmas), sem abrir essa versão nem mexer na
+// ferramenta ou na selecção; esconder não mexe no bloqueio, nem bloquear na
+// vista. Fica para a visita seguinte (guardarGuias).
+function escolherNasGuias(tipo) {
+    if (tipo === 'verGuias') showGuides = !showGuides;
+    else if (tipo === 'bloqueioDasGuias') guiasBloqueadas = !guiasBloqueadas;
+    else return false;
+    guardarGuias();
+    return true;
+}
+
+// Passar a trabalhar noutra versão da letra (ou do cartaz) aberta. Não passa
+// pelo switchCharacter: não é andar pelo alfabeto (trocasDeCaractere,
+// revisitas), como abrir um cartaz também não é; conta à parte, em
+// trocasDeVersao (fase 4, decisão do Ângelo, 2/Dez). A folha clicada fica onde
+// estava no ecrã: a ativa é sempre desenhada no centerX, e o panX compensa o salto.
+function ativarVersao(k) { return abrirVersao(k, true); }
+
+// O ativarVersao, e o Cmd+Z e o Redo, que abrem a versão do passo com
+// `contar` falso: não é uma troca de versão nos dados (decisão do Ângelo,
+// 3/Dez; ver abrirVersaoDoPasso). Também não é um acontecimento das versões:
+// sem o depoisDeMexerNasVersoes, o trabalho por contar espera pelo tique, como
+// num Cmd+Z dentro da mesma versão. Com ele, dois Cmd+Z e dois Redo no mesmo
+// segundo, de uma versão para a outra e de volta, registavam o desenho do
+// meio, e as peças desfeitas e refeitas contavam outra vez nos usos (um Cmd+Z
+// e um Redo sem tique pelo meio não contam: os usos são as subidas de tique
+// para tique, ver registarActividade).
+function abrirVersao(k, contar) {
+    if (telaPorEscolher || k === currentChar) return false;
+    if (!temTela(k) || letraDaTela(k) !== letraDaTela(currentChar)) return false;
+    if (!podeTrocarDeTela()) return false;
+    var lista = versoesDaLetra(letraDaTela(k));
+    var d = lista.indexOf(k) - lista.indexOf(currentChar);
+    if (menuAberto) fecharMenu();
+    saveCharacter(currentChar);
+    loadCharacter(k);
+    lembrarCartazAberto();
+    resetRotationBase();
+    panX += d * passoDasFolhas();
+    calculateLayout();
+    // Para reabrir nesta versão depois de recarregar. Trocar de versão não
+    // muda o trabalho, por isso não passa pela assinatura do autosave.
+    guardarTrabalho();
+    if (contar) {
+        contarNasVersoes('trocasDeVersao', letraDaTela(k));
+        depoisDeMexerNasVersoes();
+    }
+    return true;
+}
+
+// Num cartaz, o que abre ao voltar ao modo (e depois de recarregar) é a
+// versão em que se estava: o cartazAtual segue a aberta.
+function lembrarCartazAberto() {
+    if (eCartaz(currentChar)) cartazAtual = currentChar;
+}
+
+// O que é da letra ou do cartaz inteiro, e não de uma versão: vive na entrada
+// da versão 1, como a ligada (nos cartazes, o nome e o formato; nas letras e
+// nos cartazes, as tintas das camadas, a ativa e o Overprint, desde 30/Nov). A
+// cor ligada é de cada folha (`corLigada`), e fica na entrada dela.
+// Desde a fase 4 (2/Dez), «a versão 1» destes comentários é a da primeira
+// posição (a chave da letra, 'A'), que pode não ter o número 1. Também é da
+// base o `ultimoNumero` (o maior número fixo já dado: ver numerarVersoes):
+// apagada a primeira, passa para a nova primeira, com as outras. O `numero`
+// e o `copiaDe` são de cada versão, e não estão aqui: vão com a entrada dela.
+var PROPRIEDADES_DA_BASE = ['nome', 'formato', 'landscape', 'camadas', 'camadaAtiva', 'sobreimpressao', 'camadasBloqueadas',
+                            'ultimoNumero'];
+
+// As entradas de uma letra (ou de um cartaz), pela ordem dada, nas chaves
+// dela: a primeira na da letra («A»), as seguintes em «A.2», «A.3»… As chaves
+// que sobram saem (um ficheiro mexido à mão com buracos, A e A.3, fica
+// seguido). A «ligada» vive na entrada da versão 1, que pode mudar: tira-se de
+// todas e volta a pôr-se na do índice `nl` (0 = a primeira, que é a ligada
+// quando não há marca). O nome e o formato de um cartaz vão para a entrada que
+// fica em primeiro: apagada a versão 1, o cartaz continua com o nome e a folha
+// que tinha (as letras não os têm).
+// As chaves são só a posição (a ordem lado a lado). O número que a pessoa vê
+// é o fixo de cada versão (`numero`, fase 4, 2/Dez), que vai com a entrada:
+// mudar uma versão de chave não lhe muda o número.
+function reescreverVersoes(c, entradas, nl) {
+    var daBase = {}, antiga = storedCharacters[c];
+    PROPRIEDADES_DA_BASE.forEach(function (p) { if (antiga && antiga[p] !== undefined) daBase[p] = antiga[p]; });
+    entradas.forEach(function (e) {
+        delete e.ligada;
+        PROPRIEDADES_DA_BASE.forEach(function (p) { delete e[p]; });
+    });
+    for (var j = 0; j < MAX_VERSOES; j++) {
+        var chave = j === 0 ? c : c + '.' + (j + 1);
+        if (j < entradas.length) storedCharacters[chave] = entradas[j];
+        else if (j > 0) delete storedCharacters[chave];
+    }
+    for (var p in daBase) storedCharacters[c][p] = daBase[p];
+    if (nl > 0 && nl < entradas.length) storedCharacters[c].ligada = c + '.' + (nl + 1);
+}
+
+// Uma versão nova logo a seguir à `k`, e aberta: vazia («+») ou com as peças
+// da `k` (duplicar). As que estavam a seguir à `k` afastam-se uma folha para
+// a direita, mas cada uma fica com o número dela: a nova recebe o número
+// seguinte ao maior já dado nessa letra (decisão do Ângelo, 2/Dez: com B.1,
+// B.2 e B.3, duplicar a B.2 dá B.1, B.2, B.4, B.3; até aí a nova ficava com o
+// número do lugar e as seguintes passavam um número para a frente). A cópia
+// guarda de que versão veio (`copiaDe`, o número dela). A cópia leva as
+// peças, com grupos novos (os ids nunca se repetem entre telas, como no
+// duplicar dos cartazes). A primeira nunca muda de sítio. Num cartaz, igual:
+// a nova tem a folha do cartaz (que está na entrada da primeira).
+// Desde 3/Dez, o «+» e o duplicar são passos do histórico da letra (decisão
+// do Ângelo: «Quantos mais cmdz tivermos melhor»): o Cmd+Z tira a nova (e
+// abre a que estava aberta antes), e o Redo volta a pô-la, com o mesmo
+// número; o número dela nunca volta a ser dado a outra (o `ultimoNumero` não
+// desce).
+function inserirVersaoDepois(k, copiar) {
+    if (telaPorEscolher || !podeTrocarDeTela()) return false;
+    var c = letraDaTela(k), lista = versoesDaLetra(c);
+    var i = lista.indexOf(k), ia = lista.indexOf(currentChar);
+    if (!eBaseDeVersoes(c) || i === -1 || ia === -1 || lista.length >= MAX_VERSOES) return false;
+    if (menuAberto) fecharMenu();
+    // As que ainda não tinham número (dados de antes da fase 4) ficam com o
+    // delas antes de a nova receber o seguinte.
+    numerarVersoes(c);
+    // O número fixo da nova: o seguinte ao maior que esta letra já teve (vivas
+    // e apagadas; ver ultimoNumeroDe). Nunca se repete. Se esse já passa do
+    // tecto (só com um ficheiro ou um autosave mexidos à mão, que deram o
+    // 999999), não há número para dar e a nova não nasce, como com nove
+    // versões: com um número que o numeroValido recusa, ela mostrava a posição,
+    // que pode ser o número de outra (duas «A.2») e muda quando outra versão
+    // sai, e o «+» seguinte dava outra vez o mesmo número (revisão de 2/Dez).
+    var numero = ultimoNumeroDe(c) + 1;
+    if (!numeroValido(numero)) return false;
+    saveCharacter(currentChar);   // a aberta em dia, antes de a copiar ou de lhe mudar a chave
+    // Para o passo: a lista das versões de antes, com a ligada, e a que
+    // estava aberta (o Cmd+Z volta a abri-la).
+    var antesV = retratoDasVersoes(c), abertaAntes = storedCharacters[currentChar];
+    // A cópia leva as peças com as camadas delas (as camadas são da letra, e
+    // a cópia é da mesma letra). A nova, cópia ou vazia, nasce com a cor
+    // ligada ou desligada como a `k`: quem trabalha a cores numa versão
+    // continua a cores na seguinte. Daí em diante, cada uma tem a sua.
+    var nova = { objects: copiar ? remapearGrupos(storedCharacters[k].objects) : [],
+                 history: [], redoHistory: [] };
+    if (corLigadaNaFolha(k)) nova.corLigada = true;
+    nova.numero = numero;   // o número fixo, visto acima
+    if (copiar) nova.copiaDe = numeroDaVersao(k);
+    // Os ids para os dados (ver idDaVersao): o da nova (o número dela nunca é
+    // o 1) e o da copiada, antes de as chaves mudarem.
+    var idNova = c + '#' + numero, idCopiada = idDaVersao(k);
+    var il = lista.indexOf(telaLigada(c));
+    var entradas = lista.map(function (kk) { return storedCharacters[kk]; });
+    entradas.splice(i + 1, 0, nova);
+    reescreverVersoes(c, entradas, il > i ? il + 1 : il);
+    // A primeira não mudou de entrada: o maior número dado fica nela, e no
+    // registo do browser (rede de segurança: ver marcarUltimoNumero).
+    storedCharacters[c].ultimoNumero = numero;
+    marcarUltimoNumero(c, numero);
+    // Sem saveCharacter pelo caminho: a chave da que estava aberta pode já ser
+    // de outra entrada.
+    loadCharacter(c + '.' + (i + 2));
+    lembrarCartazAberto();
+    resetRotationBase();
+    // A `k` fica onde estava no ecrã; a nova nasce ao lado dela e as seguintes
+    // afastam-se uma folha para a direita.
+    panX += (i + 1 - ia) * passoDasFolhas();
+    calculateLayout();
+    trazerAtivaParaAVista();
+    // O passo (ver O HISTÓRICO SEQUENCIAL): aberta a nova; o Cmd+Z repõe a
+    // lista de antes e volta à que estava aberta. A `deixada` é a ligada de
+    // agora: o Cmd+Z só repõe a de antes se ninguém a mudar entretanto.
+    antesV.deixada = storedCharacters[telaLigada(c)];
+    novoPasso({ base: c, tipo: 'versoes', versoes: antesV, aqui: storedCharacters[currentChar], ali: abertaAntes });
+    guardarTrabalho();
+    // Nos dados (fase 4, decisões do Ângelo, 2/Dez): conta nas versões novas
+    // (o «+») ou nas duplicadas, e a nova (e a copiada) passam a ter linha na
+    // Letras nesta sessão, mesmo vazias. A vazia não muda o que vai para a
+    // folha; a cópia com peças muda, e as peças contam como colocações (como
+    // ao duplicar um cartaz ou ao colar): é trabalho, e abre a sessão.
+    contarNasVersoes(copiar ? 'versoesDuplicadas' : 'versoesNovas', c);
+    marcarAcontecimento(idNova);
+    if (copiar) marcarAcontecimento(idCopiada);
+    depoisDeMexerNasVersoes();
+    return true;
+}
+
+function novaVersao(k) { return inserirVersaoDepois(k || currentChar, false); }
+function duplicarVersao(k) { return inserirVersaoDepois(k || currentChar, true); }
+
+// Ligar uma versão: passa a ser a que representa a letra (ou o cartaz: a
+// miniatura da lista; a Print list, desde 7/Dez, é de cada folha). Funciona
+// como um botão de rádio: liga-se outra e a que estava desliga-se; a ligada
+// não se desliga. Não muda a versão ativa, não é desenho nem passo de Cmd+Z
+// (decisão do Ângelo, 3/Dez: é um acontecimento dos dados, e o Cmd+Z a seguir
+// desfazia-o em vez do desenho). Por isso o Cmd+Z de um «+» ou de um apagar só
+// repõe a ligada de antes se ninguém a mudou entretanto (ver reporVersoes).
+function ligarVersao(k) {
+    var c = letraDaTela(k);
+    if (!eBaseDeVersoes(c) || !temTela(k) || telaLigada(c) === k) return false;
+    if (!podeTrocarDeTela()) return false;
+    if (menuAberto) fecharMenu();
+    if (k === c) delete storedCharacters[c].ligada;
+    else storedCharacters[c].ligada = k;
+    // A miniatura e as exportações lêem a cópia guardada: a da aberta põe-se em dia.
+    if (k === currentChar) saveCharacter(currentChar);
+    guardarTrabalho();   // ligar não muda o trabalho nem a assinatura
+    // Nos dados (fase 4, 2/Dez): conta nas trocas de ligada e nas vezes que
+    // esta versão foi ligada (a coluna vezesLigada da Letras), e as linhas da
+    // sessão ficam com a ligada nova, sem ser trabalho.
+    contarNasVersoes('trocasDeLigada', c);
+    if (sessao) {
+        var idLigada = idDaVersao(k);
+        vezesLigadaNaSessao[idLigada] = (vezesLigadaNaSessao[idLigada] || 0) + 1;
+        marcarAcontecimento(idLigada);
+    }
+    depoisDeMexerNasVersoes();
+    return true;
+}
+
+// Apagar uma versão da letra aberta: a `k` (o lixo do cabeçalho dela) ou, sem
+// `k`, a aberta (era o menu Clear, que saiu a 1/Dez). A primeira também se
+// apaga, desde que fique outra. As seguintes encostam-se para fechar o
+// buraco, cada uma com o número dela (decisão do Ângelo, 2/Dez: apagada a A.2
+// ficam A.1 e A.3, e a seguinte é a A.4; até aí a A.3 passava a A.2): o
+// número de uma versão nunca muda nem volta a ser dado. Apagada a aberta, a
+// que fica no lugar dela passa a ser a aberta; apagada outra, a aberta
+// continua a ser a mesma (com outra chave, se estava a seguir). A ligada vai
+// com a versão dela; se era a apagada, passa a ser a primeira. Num cartaz, o
+// mesmo (o nome e a folha dele ficam: ver reescreverVersoes).
+// Desde 3/Dez é um passo do histórico da letra (decisão do Ângelo: «Quantos
+// mais cmdz tivermos melhor»): o Cmd+Z repõe a versão no lugar dela, a mesma
+// entrada, com o número, as peças e a ligada (se ninguém a mudou entretanto),
+// e abre a que estava aberta; o Redo volta a apagá-la. Até aí não se desfazia,
+// e o histórico dela ia com ela.
+// O lixo do cabeçalho numa letra (ou num cartaz) com uma versão só: esvazia-a,
+// em vez de ficar esbatido (nova forma de apagar, pedido do Ângelo, 1/Dez: o
+// Clear this artboard e o Clear poster saíram com o menu Clear). Pergunta
+// antes; é um passo do histórico, e o Cmd+Z repõe as peças. Apaga tudo o que
+// lá está, também nas camadas bloqueadas (como apagar uma camada no
+// Illustrator). Nunca a meio de um gesto.
+function esvaziarFolha(k) {
+    if (telaPorEscolher || k !== currentChar || !podeTrocarDeTela()) return false;
+    if (isDraggingSelection || isRotatingSelection) return false;
+    if (placedObjects.length === 0) return false;
+    if (menuAberto) fecharMenu();
+    var n = placedObjects.length;
+    var sim = perguntar('Clear ' + (eCartaz(letraDaTela(k)) ? '"' + nomeDaVersao(k) + '"' : nomeDaVersao(k)) + '?\n\n' +
+                        (n === 1 ? 'Its module is deleted. Undo brings it back.' : 'Its ' + n + ' modules are deleted. Undo brings them back.'));
+    // O diálogo abre-se dentro do mousedown e engole o mouseup (ver o
+    // apagarVersao): acaba aqui.
+    porPressao(false);
+    arrastoComecouNaTela = false;
+    if (!sim) return false;
+    saveHistory();
+    placedObjects = [];
+    selectedObjects = [];
+    rebuildCollisionMap();
+    resetRotationBase();
+    guardarTrabalho();
+    return true;
+}
+
+function apagarVersao(k) {
+    if (telaPorEscolher || !podeTrocarDeTela()) return false;
+    if (k === undefined) k = currentChar;
+    var c = letraDaTela(k), lista = versoesDaLetra(c);
+    var i = lista.indexOf(k), ia = lista.indexOf(currentChar);
+    if (!eBaseDeVersoes(c) || lista.length < 2 || i === -1 || ia === -1) return false;
+    var eraAberta = (i === ia);
+    if (menuAberto) fecharMenu();
+    // Os números fixos em dia antes de perguntar: o aviso diz o da `k`, e o
+    // `ultimoNumero` tem de contar com ele antes de ela sair.
+    numerarVersoes(c);
+    var n = eraAberta ? placedObjects.length : storedCharacters[k].objects.length;
+    // O nome de um cartaz entre aspas, como no apagarCartaz: pode ter espaços.
+    // As outras versões ficam com os números delas: já não há nada a dizer
+    // sobre isso (saiu «The versions after it move back one number», 2/Dez).
+    // Desde 3/Dez o Cmd+Z repõe-na, e o aviso di-lo (até aí dizia «This cannot
+    // be undone», e que o histórico dela ia com ela).
+    var msg = 'Delete ' + (eCartaz(c) ? '"' + nomeDaVersao(k) + '"' : nomeDaVersao(k)) + '?\n\n' +
+              (n > 0 ? (n === 1 ? 'Its module is deleted with it. ' : 'Its ' + n + ' modules are deleted with it. ') : '') +
+              'Undo brings it back.';
+    var sim = perguntar(msg);
+    // Pelo botão do cabeçalho, o diálogo abre-se dentro do mousedown e engole o
+    // mouseup: o p5 continuava a dar o botão por premido (o reporEstadoDoRato
+    // só muda o global) e, com o clique na zona da prancheta, o Espaço e o rato
+    // deslocavam-na sem carregar em nada. Acaba aqui, como no recusarPasso.
+    porPressao(false);
+    arrastoComecouNaTela = false;
+    if (!sim) return false;
+
+    // O que se desenhou desde o último tique conta antes de a versão sair (o
+    // mesmo que o verificarAutosave faria a seguir): grava-se sempre, e vai
+    // para a sessão se mudou o que vai para a folha. Sem isto, as peças
+    // pousadas na apagada no último segundo nunca contavam como colocações.
+    var aPendente = assinaturaDoTrabalho();
+    if (aPendente !== ultimaAssinatura) {
+        guardarTrabalho();
+        ultimaAssinatura = aPendente;   // depois de gravar (ver guardarTrabalho)
+        var aFolhaPendente = assinaturaDaFolha();
+        if (aFolhaPendente !== ultimaAssinaturaFolha) {
+            ultimaAssinaturaFolha = aFolhaPendente;
+            registarActividade();
+        }
+    }
+
+    // Nos dados (fase 4, 2/Dez), a apagada deixa um registo com o que tinha,
+    // enquanto a entrada ainda existe e tem a chave dela: a linha apagada da
+    // Letras e, uma vez, a da Desenhos, com o desenho (ver guardarVersaoApagada).
+    guardarVersaoApagada(k);
+
+    // A aberta em dia antes de lhe mexer na chave, também quando é a apagada:
+    // a entrada dela vai no passo, com as peças (até 3/Dez saía sem gravar).
+    // Para o passo: a lista das versões de antes, com a ligada, e a que
+    // estava aberta (o Cmd+Z volta a abri-la).
+    saveCharacter(currentChar);
+    var antesV = retratoDasVersoes(c), abertaAntes = storedCharacters[currentChar];
+    var il = lista.indexOf(telaLigada(c));
+    // As entradas pela ordem, sem a apagada.
+    var entradas = lista.map(function (kk) { return storedCharacters[kk]; });
+    entradas.splice(i, 1);
+    reescreverVersoes(c, entradas, (il === i) ? 0 : (il > i ? il - 1 : il));
+
+    // Apagada a aberta: abre-se a que ficou no lugar dela (ou a anterior, se
+    // era a última), sem saveCharacter pelo caminho — gravava a apagada de
+    // volta. Apagada outra: a aberta fica como está, com as peças e a
+    // selecção; só a chave muda, se ela estava a seguir à apagada.
+    var na = eraAberta ? Math.min(i, entradas.length - 1) : (ia > i ? ia - 1 : ia);
+    var kAberta = na === 0 ? c : c + '.' + (na + 1);
+    if (eraAberta) {
+        loadCharacter(kAberta);
+        resetRotationBase();
+    } else {
+        currentChar = kAberta;
+    }
+    lembrarCartazAberto();
+    // Até à fase 4, apagar a primeira punha a segunda no lugar dela, e a folha
+    // só conhecia a primeira: as referências das contagens realinhavam-se
+    // aqui, senão as peças da antiga segunda contavam como colocações novas.
+    // Saiu a 2/Dez: com o número fixo, os dados seguem cada versão pelo id
+    // dela (idDaVersao), que não muda quando a versão muda de chave.
+    // As que estavam à esquerda ficam no sítio; as da direita encostam-se.
+    // A aberta é sempre desenhada no centerX: o panX leva-a para o sítio dela.
+    panX += (na - ia) * passoDasFolhas();
+    calculateLayout();
+    // Se a aberta mudou de sítio (apagada uma à esquerda dela, ou ela própria
+    // quando era a última), vai para onde estava a apagada, que podia estar
+    // quase toda fora da vista (com zoom alto, logo a seguir a um «+»): volta
+    // a ver-se. Se não mudou, a vista fica como a pessoa a deixou.
+    if (na !== ia) trazerAtivaParaAVista();
+    // O passo (ver O HISTÓRICO SEQUENCIAL): o Cmd+Z repõe a lista de antes,
+    // com a apagada, e volta à que estava aberta. A `deixada` é a ligada de
+    // agora: o Cmd+Z só repõe a de antes se ninguém a mudar entretanto.
+    antesV.deixada = storedCharacters[telaLigada(c)];
+    novoPasso({ base: c, tipo: 'versoes', versoes: antesV, aqui: storedCharacters[currentChar], ali: abertaAntes });
+    guardarTrabalho();
+    // Só este lixo conta nas versões apagadas (decisão do Ângelo, 2/Dez):
+    // apagar um cartaz inteiro não. A ligada que passa sozinha para a primeira,
+    // quando se apaga a ligada, também não conta
+    // como troca de ligada. Apagar uma versão com peças é trabalho (abre a
+    // sessão); uma vazia não. O Cmd+Z que a repõe não é versão nova nem
+    // desconta (conta nos undos), e o Redo não conta outra vez (decisão do
+    // Ângelo, 3/Dez: ver aplicarPasso).
+    contarNasVersoes('versoesApagadas', c);
+    depoisDeMexerNasVersoes();
+    return true;
+}
+
+// Depois de criar uma versão: se a folha dela não se vê por inteiro na
+// horizontal, a prancheta desloca-se só o que falta (um salto de propósito).
+// À direita, até à coluna das notas (a caixa das camadas, a legenda das guias
+// e a miniatura da letra), se a folha couber antes dela. A caixa das camadas
+// tapava o duplicar e o lixo do cabeçalho da versão acabada de criar (1/Dez), e
+// a miniatura tapava a Print list, a contagem e o Flip, desde que estão à
+// direita por baixo da folha (7/Dez): o clique não lhes chegava. A coluna conta
+// mesmo sem miniatura: numa versão vazia, ela aparece com a primeira peça. Uma
+// folha que não caiba antes da coluna só se desvia da caixa das camadas.
+function trazerAtivaParaAVista() {
+    var x0 = centerX + (artOffsetX - GRID_CX) * tileSize, w = artW * tileSize;
+    var esq = sidebarWidth + 20 * globalScale, dir = width - 20 * globalScale;
+    var p = planoDaColuna(), coluna = p.dir - p.W - 8 * globalScale;
+    if (p.camadas || w <= coluna - esq) dir = Math.min(dir, coluna);
+    var mover = 0;
+    if (x0 + w > dir) mover = dir - (x0 + w);
+    if (x0 + mover < esq) mover = esq - x0;
+    if (mover !== 0) { panX += mover; calculateLayout(); }
+}
+
 function initAllCharacters() {
     for (var i = 0; i < characters.length; i++) {
         var char = characters[i];
         if (!storedCharacters[char]) {
-            // Agora guardamos também o histórico do "Avançar"
+            // As listas do histórico ficam sempre vazias: desde 3/Dez o
+            // histórico vive à parte (ver O HISTÓRICO SEQUENCIAL), e elas ficam
+            // para os ficheiros e os scripts antigos, que as lêem.
             storedCharacters[char] = { objects: [], history: [], redoHistory: [] };
         }
     }
@@ -4519,14 +7693,41 @@ function initAllCharacters() {
     }
 }
 
+// A margem até às bordas da janela, à escala 1 (pedido do Ângelo, 1/Dez: as
+// margens todas iguais). É a que a barra de cima e a barra lateral já tinham à
+// esquerda (a primeira coluna, centrada nos 30, com caixas de 34): agora é
+// também a de cima e a de baixo da barra de cima, a da direita do Export e do
+// Projects, e a da coluna das notas da direita (a caixa das camadas por baixo da
+// barra de cima; a legenda das guias e a miniatura da letra em baixo).
+var MARGEM_DA_JANELA = 13;
+
 // As três linhas da barra de cima, de cima para baixo: modos de trabalho,
 // ferramentas e módulos (o centro de cada uma, à escala 1). Num sítio só, para
-// o desenho e os cliques nunca divergirem.
-var LINHA_MODOS = 35, LINHA_FERRAMENTAS = 80, LINHA_MODULOS = 125;
+// o desenho e os cliques nunca divergirem. A primeira começa a 13 da borda de
+// cima, como a primeira coluna da esquerda, e a barra acaba 13 abaixo da
+// última (ver calculateLayout; até 1/Dez eram 35, 80 e 125, com 18 em cima e
+// em baixo).
+var LINHA_MODOS = 30, LINHA_FERRAMENTAS = 75, LINHA_MODULOS = 120;
+
+// A linha das ferramentas, em colunas de 45 a partir dos 30 (as da paleta, por
+// baixo), seguida e sem buracos (pedido do Ângelo, 30/Nov: «tudo encostado»):
+// os botões 0–6 (Move / Select … Horizontal Symmetry e o Fit) nas colunas 0–6, a
+// rotação (três colunas) centrada na 8, e o Undo e o Redo, a seguir à rotação,
+// na 10 e na 11. O controlo Guides e o Flip, que de 28 a 30/Nov estavam nesta
+// linha (e a faziam passar a paleta), foram para a barra por baixo de cada
+// folha (ver geometriaDosRodapes), e os dois centros também, a 8/Dez. A barra do
+// zoom, entre o Fit e a rotação, tinha cinco colunas; deu lugar à lupa, a seguir
+// ao Pan Camera (pedido do Ângelo, 8/Dez). O Toggle Grid é, desde esse dia, o
+// olho do controlo da grelha, na linha de cima (ver drawControloDaGrelha). Num
+// sítio só, para o desenho, os cliques e a escala nunca divergirem.
+var COLUNAS_DOS_BOTOES = [0, 1, 2, 3, 4, 5, 6, 10, 11];   // os nove botões, pela ordem do toolsList do drawUI
+var COLUNA_DA_ROTACAO = 8, COLUNAS_DA_ROTACAO = 3;        // o centro da caixa, e quantas colunas ocupa
+// Onde acaba o último botão da linha (o Redo), à escala 1.
+function fimDaLinhaDasFerramentas() { return 30 + COLUNAS_DOS_BOTOES[COLUNAS_DOS_BOTOES.length - 1] * 45 + 34 / 2; }
 
 // Rodapé da barra lateral: dois botões de texto, um sobre o outro — Guide (o
-// manual) e pragmatipo.pt (o regresso ao site). Os modos e o Flip passaram
-// para a barra de cima.
+// manual) e pragmatipo.pt (o regresso ao site). Os modos passaram para a barra
+// de cima; o Flip também, e depois (30/Nov) para a barra por baixo das folhas.
 var ALTURA_RODAPE_LATERAL = 96;
 
 // Cabeçalho da barra lateral, onde vive o controlo Alphabet/Poster. Fica fora
@@ -4543,9 +7744,335 @@ function getSeletorModo() {
 }
 function getCharTop() { return topBarHeight + ALTURA_CABECALHO_MODO * globalScale; }
 
-// Alfabeto + todos os cartazes. Usada onde interessa GRAVAR ou CONTAR tudo —
-// as contagens separam depois o que é cartaz com o eCartaz().
-function listaDeTelas() { return characters.concat(listaDeCartazes()); }
+// --- VERSÕES DE CADA LETRA E DE CADA CARTAZ ---
+// No alfabeto, cada letra pode ter até nove pranchetas lado a lado, como os
+// artboards do Illustrator. A primeira é a chave de sempre ('A'), para os
+// autosaves e os ficheiros antigos continuarem a apontar para ela; as
+// seguintes são 'A.2' … 'A.9'. (Nos dados não conta a chave, conta o número
+// fixo, abaixo: as linhas antigas da folha, 'A', são a versão número 1, que
+// deixa de ser a primeira quando a A.1 é apagada; ver idDaVersao.) Só uma
+// está ATIVA (é o currentChar, a que recebe as ferramentas e a simetria; as
+// guias são as mesmas em todas, e o Cmd+Z, desde 3/Dez, é da letra inteira:
+// desfaz pela ordem, em todas as versões, e abre a do passo — ver O HISTÓRICO
+// SEQUENCIAL) e só uma está LIGADA: a que
+// representa a letra na barra lateral, na Preview word, na Preview alphabet e
+// no alfabeto exportado (a Print list, até 7/Dez, também era dela; agora há uma
+// em cada folha). São coisas diferentes: pode trabalhar-se numa versão sem a
+// ligar.
+//
+// As chaves ('A', 'A.2' … 'A.9') são só a posição lado a lado. O número que a
+// pessoa vê (A.1, A.4, A.10…) é outro: o NÚMERO FIXO de cada versão (decisão
+// do Ângelo, 2/Dez), dado quando ela nasce e que fica com ela para sempre,
+// mesmo que mude de chave; um número nunca se repete na mesma letra (apagada
+// a A.2 ficam A.1 e A.3, e a seguinte é a A.4). O limite de 9 é de versões ao
+// mesmo tempo: quem já teve 9 e apaga uma faz a A.10. Ver numerarVersoes.
+// Por isso, no código, 'A.3' nunca quer dizer «a versão número 3».
+//
+// Nos dados, todas as versões contam (fase 4, decisão do Ângelo, 2/Dez: «com
+// um A com 3 versões, recolhemos os dados das 3 versões e não só da que está
+// ligada»), cada uma pelo id do número fixo (idDaVersao): ver contarTrabalho,
+// linhasPorCaractere, linhasDeDesenho e AS VERSÕES NA SESSÃO.
+//
+// A ligada guarda-se na entrada da versão 1 (storedCharacters['A'].ligada =
+// 'A.3'), como o nome e o formato dos cartazes: vai sozinha no ficheiro do
+// projecto, morre com ele ao importar, e «uma por letra» fica garantido pela
+// forma. Sem a propriedade, a ligada é a versão 1.
+//
+// As peças de todas as versões ficam nas coordenadas de sempre, na folha
+// centrada na quadrícula 100: o deslocamento lado a lado é só de desenho (ver
+// geometriaDasVersoes). Assim a simetria, as colisões, as exportações e as
+// coordenadas da folha Desenhos não precisam de saber que há versões.
+//
+// Os cartazes têm versões da mesma maneira (pedido do Ângelo, 30/Nov: «em cada
+// cartaz novo … a possibilidade de ter 9 cartazes dentro»), com as mesmas
+// regras e as mesmas funções: a versão 1 é a chave do cartaz ('@CARTAZ',
+// '@CARTAZ7') e as seguintes '@CARTAZ.2' … '@CARTAZ7.9'. As chaves dos
+// cartazes nunca têm ponto (chaveDeCartazValida), por isso uma versão nunca é
+// tomada por um cartaz: não entra na listaDeCartazes nem na numeração dos
+// cartazes; na folha e na ordemDesenho é o cartaz dela, como as versões de uma
+// letra são a letra (fase 4). O que é do cartaz inteiro (o nome, o formato e a
+// orientação) vive na entrada da versão 1, como a ligada; as versões
+// partilham-no, e passa para a que fica em primeiro quando a 1 é apagada (ver
+// reescreverVersoes). Nas funções deste bloco, «letra» quer dizer a letra ou o
+// cartaz de que as versões são (a «base»): os nomes ficaram das letras.
+var MAX_VERSOES = 9;
+var INTERVALO_VERSOES = 4;   // quadrículas entre duas folhas, pelo menos (ver passoDasFolhas)
+
+// De uma folha à seguinte, em píxeis: a largura dela e o intervalo. Este é de 4
+// quadrículas, mas nunca menos do que a Print list aberta precisa para caber
+// entre as duas, a 6 de cada uma (pedido do Ângelo, 7/Dez: mais espaço entre
+// as pranchetas e uma lista mais estreita, para ela não tapar a do lado). A
+// lista é do tamanho da interface e não cresce com o zoom: no de arranque (15)
+// são 105 px, quando eram 60, e a partir do 27 voltam a mandar as quadrículas.
+function passoDasFolhas() {
+    return artW * tileSize + Math.max(INTERVALO_VERSOES * tileSize, Math.round((LARGURA_DA_LISTA + 2 * 6) * globalScale));
+}
+
+// As chaves que podem ter versões: as 36 letras e os cartazes (a versão 1 de cada um).
+function eBaseDeVersoes(c) { return eLetraDoAlfabeto(c) || chaveDeCartazValida(c); }
+
+// 'A.2' … 'A.9', '7.2' … '7.9', '@CARTAZ.2' … '@CARTAZ12.9'. A versão 1 é a
+// chave da letra ou do cartaz: 'A.1' não existe. Um só algarismo depois do
+// ponto: tirar os dois últimos caracteres dá sempre a base.
+function chaveDeVersaoValida(k) {
+    return typeof k === 'string' && /\.[2-9]$/.test(k) && eBaseDeVersoes(k.slice(0, -2));
+}
+
+// A letra (ou o cartaz) de uma tela: 'A.3' -> 'A', '@CARTAZ7.3' -> '@CARTAZ7'.
+// As letras e os cartazes ficam como são, por isso pode aplicar-se ao
+// currentChar sem perguntar o modo.
+function letraDaTela(k) { return chaveDeVersaoValida(k) ? k.slice(0, -2) : k; }
+
+function eLetraDoAlfabeto(c) { return typeof c === 'string' && characters.indexOf(c) > -1; }
+
+// Existência de uma tela vinda de fora (autosave, ficheiro): storedCharacters
+// é um objecto simples, e storedCharacters['constructor'] seria verdadeiro.
+function temTela(k) {
+    return typeof k === 'string' && Object.prototype.hasOwnProperty.call(storedCharacters, k) &&
+           !!storedCharacters[k];
+}
+
+// As pranchetas de uma letra ou de um cartaz, por ordem: ['A', 'A.2', 'A.3'],
+// ['@CARTAZ2', '@CARTAZ2.2']. Derivada das chaves que existem, como a
+// listaDeCartazes, mas a sondar as oito chaves possíveis em vez de varrer o
+// mapa: é chamada várias vezes por frame.
+function versoesDaLetra(c) {
+    var lista = [c];
+    if (!eBaseDeVersoes(c)) return lista;
+    for (var n = 2; n <= MAX_VERSOES; n++) {
+        if (temTela(c + '.' + n)) lista.push(c + '.' + n);
+    }
+    return lista;
+}
+
+// A versão ligada de uma letra (ou de um cartaz). Valida sempre: nunca devolve
+// uma chave que não exista nem de outra letra — um ficheiro antigo, ou uma
+// versão apagada, fazem voltar à versão 1.
+function telaLigada(c) {
+    var e = storedCharacters[c];
+    var k = e && e.ligada;
+    return (chaveDeVersaoValida(k) && letraDaTela(k) === c && temTela(k)) ? k : c;
+}
+
+// --- O NÚMERO FIXO DE CADA VERSÃO (fase 4 das versões, decisão do Ângelo, 2/Dez)
+// Cada versão recebe um número quando nasce (o `numero` da entrada dela) e
+// fica com ele para sempre, mesmo que mude de chave: é o que o ecrã mostra
+// (A.1, A.3, A.10) e o que os dados usam (idDaVersao). Um número nunca se
+// repete na mesma letra (ou cartaz): na entrada da primeira fica o
+// `ultimoNumero`, o maior já dado, de uma versão viva ou apagada. A versão
+// feita a duplicar guarda de onde veio (`copiaDe`, o número da copiada). Os
+// três vão no autosave (numeros, ultimos, copias) e no ficheiro do projecto
+// (nas entradas, desde o 1.6). Dados de antes da fase 4 não têm números: o
+// numerarVersoes dá-lhos (1…n pela ordem) ao recuperar e ao importar.
+var MAIOR_NUMERO_DE_VERSAO = 999999;   // acima disto, só num ficheiro mexido à mão
+
+function numeroValido(n) {
+    return typeof n === 'number' && isFinite(n) && n >= 1 && n <= MAIOR_NUMERO_DE_VERSAO && n === Math.floor(n);
+}
+
+// A posição de uma versão lado a lado: 1 é a primeira (a chave da letra); 0,
+// uma chave que não existe.
+function posicaoDaVersao(k) { return versoesDaLetra(letraDaTela(k)).indexOf(k) + 1; }
+
+// O número fixo de uma versão. Uma entrada ainda sem número (de antes da fase
+// 4, que o numerarVersoes ainda não viu, ou a de uma letra que nunca teve
+// versões) mostra a posição: é o número que ele lhe vai dar.
+function numeroDaVersao(k) {
+    var e = storedCharacters[k];
+    return (e && numeroValido(e.numero)) ? e.numero : posicaoDaVersao(k);
+}
+
+// O maior número das versões que existem (pelo menos 1): o lugar do nome no
+// cabeçalho mede-se com ele (ver medidasDosControlosDasFolhas).
+function maiorNumeroVivo(c) {
+    var maior = 1;
+    versoesDaLetra(c).forEach(function (k) { maior = Math.max(maior, numeroDaVersao(k)); });
+    return maior;
+}
+
+// O número mais alto já dado numa letra (ou num cartaz), de uma versão viva ou
+// apagada: o `ultimoNumero` da primeira, os números das que existem e o que o
+// browser sabe por fora do projecto (maiorNumeroDoBrowser). O «+» e o
+// duplicar dão o seguinte.
+function ultimoNumeroDe(c) {
+    var e = storedCharacters[c];
+    var maior = (e && numeroValido(e.ultimoNumero)) ? e.ultimoNumero : 0;
+    versoesDaLetra(c).forEach(function (k) { maior = Math.max(maior, numeroDaVersao(k)); });
+    return Math.max(maior, maiorNumeroDoBrowser(c));
+}
+
+// Dá número às versões que ainda não o têm. Sem número nenhum (autosaves e
+// ficheiros 1.1–1.5, de antes da fase 4): 1…n pela ordem lado a lado. Com
+// números, as que não o têm, ou que repetem o de outra (um ficheiro mexido à
+// mão), recebem os seguintes ao maior já dado (se passassem do tecto, a letra
+// numera-se de novo, 1…n: ver abaixo). O `ultimoNumero` fica pelo
+// menos no maior número vivo, e o registo do browser também. Um `copiaDe` que
+// não seja o de uma versão anterior (menor do que o da própria) sai. Corre ao
+// recuperar e ao importar (normalizarTelas), em todas as letras e cartazes, e
+// antes de criar ou de apagar versões.
+function numerarVersoes(c) {
+    if (!eBaseDeVersoes(c) || !temTela(c)) return;
+    var lista = versoesDaLetra(c), b = storedCharacters[c];
+    var vistos = {}, faltam = [], algum = false;
+    var ultimo = numeroValido(b.ultimoNumero) ? b.ultimoNumero : 0;
+    lista.forEach(function (k) {
+        var n = storedCharacters[k].numero;
+        if (numeroValido(n) && !vistos[n]) { vistos[n] = true; algum = true; ultimo = Math.max(ultimo, n); }
+        else faltam.push(k);
+    });
+    if (!algum) {
+        lista.forEach(function (k, i) { storedCharacters[k].numero = i + 1; });
+        ultimo = Math.max(ultimo, lista.length);
+    } else if (faltam.length) {
+        ultimo = Math.max(ultimo, maiorNumeroDoBrowser(c));
+        if (ultimo + faltam.length <= MAIOR_NUMERO_DE_VERSAO) {
+            faltam.forEach(function (k) { storedCharacters[k].numero = ++ultimo; });
+        } else {
+            // Não há números a seguir ao maior para todas (um ficheiro ou um
+            // autosave mexidos à mão que chegam ao tecto): a letra fica como
+            // estragada e numera-se de novo, 1…n pela ordem, como um ficheiro
+            // sem números; os `copiaDe` eram dos números de antes, e saem.
+            // Senão as que faltavam ficavam com números que o numeroValido
+            // recusa e mostravam a posição, que pode ser o número de outra
+            // (revisão de 2/Dez).
+            lista.forEach(function (k, i) { storedCharacters[k].numero = i + 1; delete storedCharacters[k].copiaDe; });
+            ultimo = lista.length;
+        }
+    }
+    b.ultimoNumero = ultimo;
+    lista.forEach(function (k) {
+        var e = storedCharacters[k];
+        if (e.copiaDe !== undefined && !(numeroValido(e.copiaDe) && e.copiaDe < e.numero)) delete e.copiaDe;
+    });
+    marcarUltimoNumero(c, ultimo);
+}
+
+// A rede de segurança contra números repetidos, como a dos cartazes
+// (CHAVE_ULTIMO_CARTAZ): um registo no browser com o maior número dado em
+// cada letra e em cada cartaz ({"A": 7, "@CARTAZ3": 2}; só os que passaram
+// do 1), um por projecto (desde 7/Dez). Sobrevive ao que tira números ao
+// projecto em memória, como ter o mesmo projecto aberto em dois separadores.
+// Saltar números não faz mal; repetir faz (nos dados, a versão nova herdava
+// as linhas de outra).
+var CHAVE_ULTIMOS_NUMEROS = 'pragmatipo-ultimos-numeros';
+
+function lerUltimosNumeros() {
+    if (MODO_CONSULTA) return {};   // os números de quem está a ver não são os dos desenhos vistos
+    var r = jsonDoProjecto(CHAVE_ULTIMOS_NUMEROS);
+    return (r && typeof r === 'object' && !Array.isArray(r)) ? r : {};
+}
+
+// O maior número que o browser sabe ter sido dado na letra (ou no cartaz)
+// `c`, fora do projecto em memória: o registo acima e os números dos ids nas
+// contagens da pessoa (o usosPorLetra, que também vai no ficheiro do
+// projecto: 'A#7|05' → 7; 'A|05' é a versão 1).
+function maiorNumeroDoBrowser(c) {
+    var maior = 0, r = lerUltimosNumeros();
+    if (Object.prototype.hasOwnProperty.call(r, c) && numeroValido(r[c])) maior = r[c];
+    for (var chave in usosPorLetra) {
+        var id = String(chave).split('|')[0];
+        if (baseDoId(id) === c) maior = Math.max(maior, numeroDoId(id));
+    }
+    return maior;
+}
+
+// Faz o registo do browser chegar pelo menos a `n` na letra (ou no cartaz)
+// `c`. Chamado sempre que se dá um número. Nada na consulta nem sem um
+// projecto aberto; na demonstração fica só em memória (ver gravarChave).
+function marcarUltimoNumero(c, n) {
+    if (MODO_CONSULTA || !projectoAberto) return;
+    if (!eBaseDeVersoes(c) || !numeroValido(n) || n < 2) return;   // o 1 é de todas: não precisa de registo
+    var r = lerUltimosNumeros();
+    if (Object.prototype.hasOwnProperty.call(r, c) && numeroValido(r[c]) && r[c] >= n) return;
+    r[c] = n;
+    gravarNoProjecto(CHAVE_ULTIMOS_NUMEROS, JSON.stringify(r));
+}
+
+// --- O IDENTIFICADOR DE CADA VERSÃO NOS DADOS (secção 2.1 da fase 4) --------
+// Pelo número fixo, que nunca muda nem se repete: a base quando o número é 1
+// ('A', '@CARTAZ7'), que é o nome que a folha sempre teve (o 'A|05' gravado
+// pela v2 no usosPorLetra passa a querer dizer «a versão 1 do A», sem
+// migração); senão a base, '#' e o número ('A#3', '@CARTAZ7#12'). Nunca
+// 'A.3' como identidade: essa é a chave interna de outra posição.
+function idDaVersao(k) {
+    var c = letraDaTela(k), n = numeroDaVersao(k);
+    return n === 1 ? c : c + '#' + n;
+}
+
+// A letra (ou o cartaz) de um id: 'A#3' → 'A', '@CARTAZ7#12' → '@CARTAZ7',
+// 'A' → 'A'. As bases nunca têm '#'.
+function baseDoId(id) {
+    id = String(id);
+    var i = id.indexOf('#');
+    return i === -1 ? id : id.slice(0, i);
+}
+
+// O número de um id: 'A#3' → 3, 'A' → 1. Um id estragado ('A#x') dá 0, que
+// não é o de nenhuma versão.
+function numeroDoId(id) {
+    id = String(id);
+    var i = id.indexOf('#');
+    if (i === -1) return 1;
+    var resto = id.slice(i + 1);
+    var n = /^[1-9][0-9]*$/.test(resto) ? parseInt(resto, 10) : 0;
+    return numeroValido(n) ? n : 0;
+}
+
+// O nome que a pessoa vê: a letra com o número fixo da versão ('A.1', 'A.4',
+// 'A.10'; desde 2/Dez, até aí era a posição). A chave da primeira é só 'A'.
+// Nos cartazes, o nome do cartaz com o número: 'Poster 1.2'.
+function nomeDaVersao(k) {
+    var c = letraDaTela(k);
+    return (eCartaz(c) ? nomeDoCartaz(c) : c) + '.' + numeroDaVersao(k);
+}
+
+// O nome de uma versão cortado com reticências para caber em `largura` (no
+// tamanho de letra que estiver activo), sem nunca cortar o número: o de um
+// cartaz pode ser comprido («O cartaz para a expo….2»). Meio píxel de folga:
+// medido aos bocados, o texto pode dar uma fracção mais do que inteiro.
+function nomeDaVersaoQueCabe(k, largura) {
+    var c = letraDaTela(k), n = '.' + numeroDaVersao(k);
+    return encurtar(eCartaz(c) ? nomeDoCartaz(c) : c, largura - textWidth(n) + 0.5) + n;
+}
+
+// O nome de uma tela nos avisos e nos ficheiros: o da versão ('A.2', 'Poster
+// 1.2') quando a letra ou o cartaz tem mais de uma, ou quando a que resta não
+// é a número 1 (só a A.3: «A.3», como no cabeçalho; decisão do Ângelo,
+// 2/Dez); senão a letra ou o nome do cartaz, como antes das versões.
+function nomeParaMostrar(k) {
+    var c = letraDaTela(k);
+    if (versoesDaLetra(c).length > 1 || numeroDaVersao(k) !== 1) return nomeDaVersao(k);
+    return eCartaz(c) ? nomeDoCartaz(c) : c;
+}
+
+// As 36 letras com todas as versões, por ordem (A, A.2, A.3, B…).
+function telasDoAlfabeto() {
+    var lista = [];
+    for (var i = 0; i < characters.length; i++) lista = lista.concat(versoesDaLetra(characters[i]));
+    return lista;
+}
+
+// Os cartazes com todas as versões, por ordem (@CARTAZ, @CARTAZ.2, @CARTAZ2…).
+function telasDosCartazes() {
+    var lista = [], cartazes = listaDeCartazes();
+    for (var i = 0; i < cartazes.length; i++) lista = lista.concat(versoesDaLetra(cartazes[i]));
+    return lista;
+}
+
+// Tudo o que existe: é a lista para GRAVAR (autosave, assinatura, sair sem
+// gravar) e, desde a fase 4 (2/Dez), também para CONTAR para a folha
+// (contarTrabalho, linhasDeDesenho, assinaturaDaFolha). Até aí contava-se só
+// a versão 1 de cada letra e de cada cartaz (a listaDeTelas, que saiu).
+function todasAsTelas() { return telasDoAlfabeto().concat(telasDosCartazes()); }
+
+// As peças de uma tela pela chave EXACTA. A aberta vive no tabuleiro; a cópia
+// guardada dela só se põe em dia ao sair. Com `deAntesDoArrasto`, conta
+// também as peças que vão na mão a meio de um arrasto.
+function objectosDaTela(k, deAntesDoArrasto) {
+    if (k === currentChar) return deAntesDoArrasto ? pecasDoDesenho() : placedObjects;
+    var e = storedCharacters[k];
+    return (e && Array.isArray(e.objects)) ? e.objects : [];
+}
 
 // --- CARTAZES ---
 function eCartaz(c) {
@@ -4578,7 +8105,10 @@ function listaDeCartazes() {
     return lista;
 }
 
+// O nome do cartaz; o de uma versão é o do cartaz (vive na entrada da versão
+// 1), sem o número da versão (esse junta-o o nomeDaVersao).
 function nomeDoCartaz(k) {
+    k = letraDaTela(k);
     var e = storedCharacters[k];
     return (e && e.nome) ? e.nome : 'Poster ' + numeroDoCartaz(k);
 }
@@ -4588,7 +8118,8 @@ function nomeDoCartaz(k) {
 // se o número voltasse a ser dado, o cartaz novo herdava as colocações do
 // antigo. Por isso conta tudo o que já existiu — as chaves vivas, as do
 // usosPorLetra e um contador próprio no browser, que sobrevive mesmo quando o
-// autosave é apagado por estar tudo vazio.
+// autosave é apagado por estar tudo vazio. Um contador por projecto (desde
+// 7/Dez): cada projecto tem o seu Poster 1, 2, 3…
 var CHAVE_ULTIMO_CARTAZ = 'pragmatipo-ultimo-cartaz';
 
 // O número mais alto que se conhece: das chaves vivas, das contagens por
@@ -4597,10 +8128,12 @@ function maiorNumeroDeCartaz() {
     var maior = 1;
     function ver(k) { if (chaveDeCartazValida(k)) maior = Math.max(maior, numeroDoCartaz(k)); }
     for (var k in storedCharacters) ver(k);
+    // Nas contagens, o caractere é o id da versão (desde a fase 4: '@CARTAZ7#3'
+    // é a versão 3 do Poster 7): o cartaz é a base dele.
     [usosPorLetra, ultimaLetra, baseLetra].forEach(function (porLetra) {
-        for (var chave in porLetra) ver(chave.split('|')[0]);
+        for (var chave in porLetra) ver(baseDoId(chave.split('|')[0]));
     });
-    try { maior = Math.max(maior, parseInt(localStorage.getItem(CHAVE_ULTIMO_CARTAZ) || '1', 10) || 1); } catch (e) {}
+    maior = Math.max(maior, parseInt(lerDoProjecto(CHAVE_ULTIMO_CARTAZ) || '1', 10) || 1);
     return maior;
 }
 
@@ -4608,11 +8141,9 @@ function maiorNumeroDeCartaz() {
 // importar e ao recuperar: sem isto, um cartaz vindo de outro computador e
 // depois apagado deixava o número livre, e um cartaz novo herdava-o.
 function marcarNumeroDeCartaz(n) {
-    if (MODO_CONSULTA) return;   // os cartazes vistos na consulta não são de quem está a ver
-    try {
-        var atual = parseInt(localStorage.getItem(CHAVE_ULTIMO_CARTAZ) || '1', 10) || 1;
-        if (n > atual) localStorage.setItem(CHAVE_ULTIMO_CARTAZ, String(n));
-    } catch (e) {}
+    if (MODO_CONSULTA || !projectoAberto) return;   // os cartazes vistos na consulta não são de quem está a ver
+    var atual = parseInt(lerDoProjecto(CHAVE_ULTIMO_CARTAZ) || '1', 10) || 1;
+    if (n > atual) gravarNoProjecto(CHAVE_ULTIMO_CARTAZ, String(n));
 }
 
 function proximaChaveDeCartaz() {
@@ -4633,9 +8164,10 @@ function temFormatoProprio(e) {
 // O formato de um cartaz. Os de antes de cada cartaz ter o seu (autosave ou
 // ficheiro antigos) seguem o do alfabeto — era o que partilhavam — até serem
 // abertos; aí ficam com ele (ver loadCharacter). Só lê, nunca grava: gravar
-// aqui prendia-os ao formato que o alfabeto tivesse no primeiro autosave.
+// aqui prendia-os ao formato que o alfabeto tivesse no primeiro autosave. As
+// versões de um cartaz têm o formato dele: está na entrada da versão 1.
 function formatoDoCartaz(k) {
-    var e = storedCharacters[k];
+    var e = storedCharacters[letraDaTela(k)];
     return temFormatoProprio(e) ? { idx: e.formato, landscape: !!e.landscape } : formatoDoAlfabeto();
 }
 
@@ -4646,47 +8178,104 @@ function usarFormato(f) {
     currentArtboardIdx = f.idx;
     isLandscape = f.landscape;
     updateArtboardBounds();
-    if (mudou) { panX = 0; panY = 0; calculateLayout(); }
+    if (mudou) centrarAFolha();
 }
 
 // Abrir um cartaz. Não passa pelo switchCharacter: esse regista a troca como
 // navegação no alfabeto (trocasDeCaractere, revisitas), e o dicionário dos
 // dados diz que essas colunas são só sobre o alfabeto.
-function escolherCartaz(k) {
-    if (!eCartaz(k) || !storedCharacters[k]) return;
+// O cartaz abre na versão ligada, que é a que a miniatura da lista mostra
+// (como as letras na barra lateral); com `naVersao`, na versão `k` exacta (o
+// duplicar). Já aberto, em qualquer versão, não muda de versão: só faltava
+// escolhê-lo — depois de recarregar, reabre a versão em que se estava.
+function escolherCartaz(k, naVersao) {
+    var c = letraDaTela(k);
+    if (!eCartaz(c) || !storedCharacters[c] || !temTela(k)) return;
     telaPorEscolher = false;
-    if (k === currentChar) return;     // já aberto: só faltava escolhê-lo
+    if (letraDaTela(currentChar) === c) return;     // já aberto: só faltava escolhê-lo
+    var abrir = naVersao ? k : telaLigada(c);
     saveCharacter(currentChar);
-    usarFormato(formatoDoCartaz(k));
-    loadCharacter(k);
-    cartazAtual = k;
+    usarFormato(formatoDoCartaz(abrir));
+    loadCharacter(abrir);
+    cartazAtual = abrir;
     resetRotationBase();
 }
 
 // Um cartaz novo, no formato do que está aberto — como uma prancheta nova no
-// Illustrator — e aberto logo. Com `copiar`, leva as peças e o nome do aberto.
+// Illustrator — e aberto logo. Com `copiar`, leva o nome do aberto e todas as
+// versões dele, pela mesma ordem e com a mesma ligada (o duplicar da lista age
+// no cartaz inteiro), e abre na versão em que se estava: fica tudo no mesmo
+// sítio do ecrã. Sem `copiar`, um cartaz com uma versão só, vazia (a 1).
+// A cópia guarda os números fixos das versões, o `copiaDe` de cada uma e o
+// `ultimoNumero` do original (decisão do Ângelo, 2/Dez): o Poster 1 com 1.1 e
+// 1.3 dá um Poster 2 com 2.1 e 2.3, e o «+» seguinte nele continua a contagem.
 function novoCartaz(copiar) {
     if (!modoCartaz) return;
-    var origem = storedCharacters[currentChar];
+    var base = letraDaTela(currentChar);
+    var origem = storedCharacters[base];
     saveCharacter(currentChar);
     var k = proximaChaveDeCartaz();
     var entrada = { objects: [], history: [], redoHistory: [],
                     formato: currentArtboardIdx, landscape: isLandscape };
+    var abrir = k;
     if (copiar && origem) {
+        numerarVersoes(base);   // os números do original em dia antes de os copiar
         // Com ids de grupo novos: o cartaz copiado fica com a mesma estrutura
         // de grupos, mas são outros grupos — os ids nunca se repetem entre telas.
+        // O histórico do Cmd+Z não vai: é do cartaz de origem (ver O HISTÓRICO
+        // SEQUENCIAL), e a cópia, com uma chave nova, começa sem passos.
+        var versoes = versoesDaLetra(base);
         entrada.objects = remapearGrupos(origem.objects);
-        entrada.nome = (nomeDoCartaz(currentChar) + ' copy').slice(0, TAMANHO_NOME_CARTAZ);
+        entrada.nome = (nomeDoCartaz(base) + ' copy').slice(0, TAMANHO_NOME_CARTAZ);
+        // As camadas (as tintas e a ativa) e o Overprint vão com o cartaz, e as
+        // peças levam a camada delas; cada versão leva também a cor, ligada ou
+        // desligada.
+        if (Array.isArray(origem.camadas)) entrada.camadas = camadasDe(base);
+        if (origem.camadaAtiva !== undefined) entrada.camadaAtiva = origem.camadaAtiva;
+        if (sobreimpressaoDe(base)) entrada.sobreimpressao = true;
+        var blCopia = bloqueiosDe(base);   // e os cadeados
+        if (blCopia.indexOf(true) > -1) entrada.camadasBloqueadas = blCopia;
+        if (corLigadaNaFolha(base)) entrada.corLigada = true;
+        // Os números fixos, um a um como o resto (o `numero` e o `copiaDe` são
+        // de cada versão; o `ultimoNumero` é do cartaz, na primeira).
+        copiarNumeroDaVersao(base, entrada);
+        entrada.ultimoNumero = origem.ultimoNumero;
+        for (var n = 1; n < versoes.length; n++) {
+            storedCharacters[k + '.' + (n + 1)] = { objects: remapearGrupos(storedCharacters[versoes[n]].objects),
+                                                    history: [], redoHistory: [] };
+            if (corLigadaNaFolha(versoes[n])) storedCharacters[k + '.' + (n + 1)].corLigada = true;
+            copiarNumeroDaVersao(versoes[n], storedCharacters[k + '.' + (n + 1)]);
+        }
+        var il = versoes.indexOf(telaLigada(base)), ia = versoes.indexOf(currentChar);
+        if (il > 0) entrada.ligada = k + '.' + (il + 1);
+        if (ia > 0) abrir = k + '.' + (ia + 1);
     }
     storedCharacters[k] = entrada;
-    escolherCartaz(k);
+    // Sem copiar, a única fica com o 1; a cópia já tem os números todos (e o
+    // registo do browser fica a saber o maior).
+    numerarVersoes(k);
+    escolherCartaz(abrir, true);
     cartazScrollY = 1e6;     // a lista desce até ao novo; o desenho trava no fundo
     guardarTrabalho();       // um cartaz vazio não mexe na assinatura do autosave
+    // A cópia com peças é trabalho (as peças contam como colocações, como
+    // sempre); um cartaz vazio não. Não conta nas versões duplicadas: é um
+    // cartaz novo (fase 4, 2/Dez).
+    depoisDeMexerNasVersoes();
+}
+
+// O número fixo de uma versão (e de que versão foi copiada) para a entrada
+// `para`, que é a mesma versão noutro cartaz (o duplicar de um cartaz inteiro).
+function copiarNumeroDaVersao(k, para) {
+    var e = storedCharacters[k];
+    para.numero = numeroDaVersao(k);
+    if (e && numeroValido(e.copiaDe)) para.copiaDe = e.copiaDe;
 }
 
 var TAMANHO_NOME_CARTAZ = 40;
 
+// O nome é do cartaz inteiro: mudá-lo muda o de todas as versões.
 function renomearCartaz(k) {
+    k = letraDaTela(k);
     var e = storedCharacters[k];
     if (!e) return;
     var novo = pedirTexto('Name this poster:', nomeDoCartaz(k));
@@ -4698,33 +8287,72 @@ function renomearCartaz(k) {
     guardarTrabalho();
 }
 
-// Apagar o cartaz aberto. O último não se apaga: o Clear esvazia-o.
+// Apagar o cartaz aberto, com todas as versões, esteja-se na que se estiver.
+// O último não se apaga: esvazia-se no lixo do cabeçalho (ver esvaziarFolha).
 function apagarCartaz(k) {
+    k = letraDaTela(k);
     var lista = listaDeCartazes();
     var i = lista.indexOf(k);
     if (lista.length < 2 || i === -1) return;
-    var n = (k === currentChar) ? placedObjects.length : storedCharacters[k].objects.length;
+    var versoes = versoesDaLetra(k), n = 0;
+    versoes.forEach(function (kv) {
+        n += (kv === currentChar) ? placedObjects.length : storedCharacters[kv].objects.length;
+    });
+    var modulos = n + (n === 1 ? ' module' : ' modules');
     var msg = 'Delete "' + nomeDoCartaz(k) + '"?\n\n' +
-              (n > 0 ? 'Its ' + n + (n === 1 ? ' module' : ' modules') + ' and its undo history go with it. ' : '') +
+              (versoes.length > 1 ? 'Its ' + versoes.length + ' versions' + (n > 0 ? ' (' + modulos + ')' : '') +
+                                    ' and their undo history go with it. '
+                                  : (n > 0 ? 'Its ' + modulos + ' and its undo history go with it. ' : '')) +
               'This cannot be undone.';
     if (!perguntar(msg)) return;
 
+    // O que se desenhou desde o último tique conta antes de o cartaz sair, como
+    // no apagarVersao. Sem isto, uma peça pousada
+    // no último segundo nunca entrava nos usos, e desde a fase 4 ia na linha
+    // apagada da Desenhos (que leva as peças do tabuleiro: ver
+    // guardarVersaoApagada) sem estar nos usos da linha apagada da Letras
+    // (revisão de 2/Dez).
+    var aPendente = assinaturaDoTrabalho();
+    if (aPendente !== ultimaAssinatura) {
+        guardarTrabalho();
+        ultimaAssinatura = aPendente;   // depois de gravar (ver guardarTrabalho)
+        var aFolhaPendente = assinaturaDaFolha();
+        if (aFolhaPendente !== ultimaAssinaturaFolha) {
+            ultimaAssinaturaFolha = aFolhaPendente;
+            registarActividade();
+        }
+    }
+
     var vizinho = lista[i + 1] || lista[i - 1];
-    var eraAberto = (k === currentChar);
+    var eraAberto = (letraDaTela(currentChar) === k);
     if (!eraAberto) saveCharacter(currentChar);
     marcarNumeroDeCartaz(maiorNumeroDeCartaz());   // o número dele não volta a ser dado
-    delete storedCharacters[k];
+    // Nos dados (fase 4, 2/Dez), cada versão dele deixa um registo com o que
+    // tinha, para a linha apagada da Letras e da Desenhos (ver
+    // guardarVersaoApagada). Não conta nas versões apagadas: só o lixo de uma
+    // versão conta (decisão do Ângelo).
+    versoes.forEach(function (kv) { guardarVersaoApagada(kv); });
+    versoes.forEach(function (kv) { delete storedCharacters[kv]; });
+    // O histórico do Cmd+Z dele vai com ele, como o aviso diz: apagar um cartaz
+    // não é um passo (atravessa cartazes; ver O HISTÓRICO SEQUENCIAL), e o
+    // número dele nunca volta a ser dado, por isso os passos não serviam a
+    // mais nenhum.
+    limparHistoricos([k]);
     esquecerMiniatura(k);
     if (letraReferencia === k) letraReferencia = null;
     if (eraAberto) {
         // Sem saveCharacter pelo caminho: gravava o cartaz apagado de volta,
-        // com as peças que ainda estão no placedObjects.
-        usarFormato(formatoDoCartaz(vizinho));
-        loadCharacter(vizinho);
+        // com as peças que ainda estão no placedObjects. O vizinho abre na
+        // ligada, como um clique na lista.
+        var abrir = telaLigada(vizinho);
+        usarFormato(formatoDoCartaz(abrir));
+        loadCharacter(abrir);
         resetRotationBase();
     }
-    if (cartazAtual === k || eraAberto) cartazAtual = vizinho;
+    if (eraAberto) cartazAtual = currentChar;
+    else if (letraDaTela(cartazAtual) === k) cartazAtual = telaLigada(vizinho);
     guardarTrabalho();
+    depoisDeMexerNasVersoes();   // com peças, é trabalho (as contagens descem); vazio, não
 }
 
 function definirModoCartaz(ligado) {
@@ -4736,19 +8364,19 @@ function definirModoCartaz(ligado) {
     }
     saveCharacter(currentChar);
     if (showWordPreview) fecharPreview();   // não faz sentido a compor palavras
+    if (showAlphabetPreview) fecharPreviewAlfabeto();   // nem a ver o alfabeto
     // Ir para o cartaz é escolher uma tela, tanto como carregar num thumbnail.
     // Voltar ao alfabeto também: a letra que reabre foi escolhida antes.
     telaPorEscolher = false;
-    // No cartaz não há guias, por isso ficar na ferramenta delas era ficar numa
-    // ferramenta que não faz nada — sai-se dela em vez de a deixar acesa.
-    if (ligado && selectedModule === FERRAMENTA_GUIAS) selectedModule = -2;
     if (ligado) {
         charAntesDoCartaz = currentChar;
         formatoAlfabeto = { idx: currentArtboardIdx, landscape: isLandscape };
         modoCartaz = true;
-        if (!storedCharacters[cartazAtual] || !eCartaz(cartazAtual)) {
+        // O cartaz (e a versão) em que se estava; se já não existir, o
+        // primeiro, na versão ligada, como um clique na lista.
+        if (!temTela(cartazAtual) || !eCartaz(cartazAtual)) {
             initAllCharacters();
-            cartazAtual = listaDeCartazes()[0];
+            cartazAtual = telaLigada(listaDeCartazes()[0]);
         }
         usarFormato(formatoDoCartaz(cartazAtual));
         loadCharacter(cartazAtual);
@@ -4762,58 +8390,230 @@ function definirModoCartaz(ligado) {
     resetRotationBase();
 }
 
-function saveHistory() {
-    var hist = storedCharacters[currentChar].history;
-    if (hist.length >= 15) hist.shift(); // Histórico aumentado para 15 passos
-    var snapshot = JSON.parse(JSON.stringify(placedObjects));
-    hist.push(snapshot);
+// --- O HISTÓRICO SEQUENCIAL (decisão do Ângelo, 3/Dez: «os cmdz devem estar
+// todos sequenciais dentro de cada letra ou de cada cartaz»; «Quantos mais
+// cmdz tivermos melhor») ---
+// Um histórico por letra ou cartaz (a base: 'A', '7', '@CARTAZ3', chaves que
+// nunca mudam), comum às versões: os passos de todas, pela ordem em que se
+// fizeram. O Cmd+Z desfaz o último passo da letra (ou do cartaz) aberta; se
+// foi noutra versão, abre-a e trá-la para a vista antes de o desfazer (sem
+// contar nas trocasDeVersao). O Redo faz o caminho ao contrário. Cada letra
+// tem o seu: um Cmd+Z no B não mexe no A. Até 3/Dez cada versão tinha o seu
+// (15 passos), e os passos das camadas, que mexem em todas, viviam no de uma
+// só (e um passo das camadas noutra versão, ou mudar camadas de sítio,
+// tornava-os definitivos).
+// São passos os gestos no desenho, mudar a folha (um passo por letra que
+// perde peças), o «+» e o lixo das camadas, mudá-las de sítio e mudar a tinta
+// de uma, e o «+», o duplicar e o apagar de versões (a apagada volta com o
+// mesmo número; um número nunca se repete). Não são: ligar uma versão, os
+// cadeados, a camada ativa, o Overprint, a cor da folha, as guias, o modo, o
+// nome e a folha do cartaz.
+// Até 100 passos por letra ou cartaz, desfazer e refazer juntos (com mais, sai
+// o mais antigo). Medido no jsc (3/Dez): 100 passos numa letra que passa de
+// 60 a 160 peças, cerca de 1,1 MB; numa versão de 150–250 peças, 1,5 MB; as 36
+// letras com 100 passos cada, 30 MB. Um Cmd+Z leva menos de 1 ms (o de um lixo
+// das camadas com 9 versões de 150 peças, uns 8 ms). O pior caso (6/Dez, 9
+// versões de 250 peças na F3, com grupos e as nove camadas) é o lixo das
+// camadas, que guarda o desenho de todas as versões: 50 lixos, 11 MB. Mudar
+// camadas de sítio guarda só a ordem (ver moverCamada): 100 passos, 0,5 MB
+// (até 6/Dez guardava também o desenho de todas as versões: 21 MB).
+// Só nesta página: recarregar não o guarda (decisão de 1/Dez), nem vai no
+// ficheiro do projecto; abrir outro projecto (ou, na consulta, um ficheiro) e
+// apagar um cartaz limpam os históricos em causa (ver limparHistoricos). As
+// entradas continuam a ter `history` e `redoHistory`, sempre vazios, para os
+// ficheiros e os scripts antigos.
+// Cada passo:
+//   { base, tipo,              // 'desenho', 'folha', 'camadas' ou 'versoes'
+//     aqui, ali,               // entradas (por referência) ou null: a versão aberta no estado de
+//                              // onde se parte (abre-se antes) e a que fica aberta depois
+//     fotos: [{ entrada, objects }],                  // o desenho de cada versão mudada, no lado a repor
+//     versoes: null | { entradas, ligada, deixada },  // a lista das versões da base, no lado a repor
+//     camadas: null | { tintas, ativa, de, soltos, deixada }, // as camadas da base, no lado a repor
+//     renumerar }              // só ao mudar camadas de sítio: sem fotos, as peças seguem o `de`
+//                              // das camadas (ver renumerarPecasDaBase)
+// O mesmo objecto anda entre o desfazer e o refazer: ao ser aplicado guarda o
+// lado que deixa e troca o aqui pelo ali (ver aplicarPasso). As versões vão
+// pela entrada, nunca pela chave nem pelo número: o «+», o duplicar e o
+// apagar de versões mudam as chaves das seguintes. Uma versão apagada fica em
+// memória enquanto houver um passo que a possa repor.
+var MAX_PASSOS = 100;
+var historicos = {};
 
-    // Se o autor fizer algo novo, apaga o futuro (como num software real)
-    storedCharacters[currentChar].redoHistory = [];
+// O histórico de uma base, criado vazio na primeira vez.
+function historicoDe(base) {
+    if (!Object.prototype.hasOwnProperty.call(historicos, base)) historicos[base] = { passos: [], refazer: [] };
+    return historicos[base];
 }
 
-// O histórico é por letra e não sabe em que modo nem em que folha cada passo foi
-// tirado: um passo do Free traz peças sobrepostas, um de uma folha maior traz
-// peças que nesta ficam de fora. Antes de o repor, vê-se se pode voltar.
-// Devolve '' (pode), 'folha' ou 'sobreposicao'; a folha primeiro, porque o Free
-// não a resolve.
-//
+// O passo do topo do desfazer da letra (ou do cartaz) aberta, ou null.
+function ultimoPasso() {
+    var h = historicoDe(letraDaTela(currentChar));
+    return h.passos.length ? h.passos[h.passos.length - 1] : null;
+}
+
+// A entrada da versão aberta, se for da base `base`; senão null.
+function entradaAbertaDe(base) {
+    return (letraDaTela(currentChar) === base && temTela(currentChar)) ? storedCharacters[currentChar] : null;
+}
+
+// A chave de agora de uma entrada da base, ou null se já não é dela.
+function chaveDaEntrada(base, entrada) {
+    var lista = versoesDaLetra(base);
+    for (var i = 0; i < lista.length; i++) if (storedCharacters[lista[i]] === entrada) return lista[i];
+    return null;
+}
+
+// Junta um passo ao desfazer da base dele (por omissão, a da tela aberta):
+// esvazia o refazer e, com 100, leva o mais antigo. Devolve o passo.
+function novoPasso(p) {
+    p.base = p.base || letraDaTela(currentChar);
+    if (p.aqui === undefined) p.aqui = entradaAbertaDe(p.base);
+    if (p.ali === undefined) p.ali = p.aqui;
+    p.fotos = p.fotos || [];
+    p.versoes = p.versoes || null;
+    p.camadas = p.camadas || null;
+    var h = historicoDe(p.base);
+    if (h.passos.length >= MAX_PASSOS) h.passos.shift();
+    h.passos.push(p);
+    h.refazer = [];
+    return p;
+}
+
+// Os históricos das bases dadas saem (apagar um cartaz); sem lista, todos (um
+// ficheiro aberto na consulta). Nenhum destes é passo, e o
+// que se tinha para desfazer já não serve: o desenho, as versões e as camadas
+// mudaram por baixo dele. As versões apagadas que os passos guardavam saem da
+// memória com eles.
+function limparHistoricos(bases) {
+    if (!bases) { historicos = {}; return; }
+    bases.forEach(function (b) { delete historicos[b]; });
+}
+
+// O passo de um gesto no desenho da versão aberta, com a fotografia de agora.
+function saveHistory() {
+    empurrarHistorico(JSON.parse(JSON.stringify(placedObjects)));
+}
+
+// As camadas de uma base como um passo as guarda: as tintas (undefined se a
+// base não tem lista: uma camada só, a de omissão) e a ativa. O `de` e os
+// `soltos` dão os cadeados (ver reporCamadas); quem guarda o passo preenche-os,
+// e também a `deixada`: a ativa que o outro lado deixa (a de logo depois do
+// gesto; sem ela, a ativa volta sempre à do passo).
+function retratoDasCamadas(base) {
+    var e = storedCharacters[base];
+    return { tintas: (e && Array.isArray(e.camadas)) ? camadasDe(base) : undefined,
+             ativa: camadaAtivaDe(base), de: [], soltos: {}, deixada: null };
+}
+
+// Repõe as camadas de um lado de um passo e devolve o lado que deixa. Os
+// cadeados não são passos (decisão do Ângelo, 3/Dez): andam com as camadas,
+// como ao mudá-las de sítio, e um cadeado fechado depois do passo continua
+// fechado. `de[i]` diz em que lugar de agora está a camada i+1 do lado a
+// repor (0: não está; o cadeado dela vem dos `soltos`). As peças não mudam
+// aqui: vêm das fotografias do passo (ver reporFotos) ou, no de mudar camadas
+// de sítio, já foram renumeradas pelo `de` (ver renumerarPecasDaBase).
+// A camada ativa também não é passo (decisão do Ângelo, 3/Dez): volta à do
+// passo se ninguém a mudou desde que o outro lado a deixou (como a ligada:
+// ver reporVersoes), ou se a do passo é uma camada que ele repõe (o Cmd+Z do
+// lixo, que apaga sempre a ativa, e o Redo do «+»). Escolhida entretanto
+// outra, fica essa, no lugar novo dela, se o passo não a tira (como até 3/Dez
+// no Redo do lixo e no Cmd+Z do «+»).
+function reporCamadas(base, c) {
+    var e = storedCharacters[base];
+    var blAgora = bloqueiosDe(base), tintasAgora = camadasDe(base), ativaAgora = camadaAtivaDe(base);
+    var n = c.tintas ? c.tintas.length : 1, i, j;
+    var deixa = retratoDasCamadas(base);
+    for (j = 0; j < blAgora.length; j++) deixa.de.push(0);
+    for (i = 0; i < n; i++) if (c.de[i]) deixa.de[c.de[i] - 1] = i + 1;
+    for (j = 0; j < blAgora.length; j++) if (!deixa.de[j]) deixa.soltos[j + 1] = blAgora[j] === true;
+    if (c.tintas === undefined) delete e.camadas; else e.camadas = c.tintas.slice();
+    var bl = [];
+    for (i = 0; i < n; i++) bl.push(c.de[i] ? blAgora[c.de[i] - 1] === true : c.soltos[i + 1] === true);
+    gravarBloqueios(base, bl);
+    var ativa = c.ativa;
+    var mudada = c.deixada !== null && c.deixada !== undefined && ativaAgora !== c.deixada;
+    var repostaPeloPasso = c.ativa >= 1 && c.ativa <= n && !c.de[c.ativa - 1];
+    if (mudada && !repostaPeloPasso && deixa.de[ativaAgora - 1]) ativa = deixa.de[ativaAgora - 1];
+    if (ativa > 1 && ativa <= n) e.camadaAtiva = ativa; else delete e.camadaAtiva;
+    deixa.deixada = camadaAtivaDe(base);
+    limparCamadasEscolhidas();
+    if (menuDeQuem === 'cores') fecharMenu();
+    tintasAgora.forEach(function (t) { if (camadasDe(base).indexOf(t) < 0) esquecerCoresDaTinta(t); });
+    return deixa;
+}
+
+// A lista das versões de uma base como um passo a guarda: as entradas pela
+// ordem e a ligada. `deixada`: a ligada que o outro lado deixou (ver reporVersoes).
+function retratoDasVersoes(base) {
+    return { entradas: versoesDaLetra(base).map(function (k) { return storedCharacters[k]; }),
+             ligada: storedCharacters[telaLigada(base)], deixada: null };
+}
+
+// Repõe a lista das versões de um lado de um passo e devolve o lado que deixa.
+// Ligar uma versão não é passo (ver ligarVersao): a ligada só volta à do passo
+// se ninguém a mudou desde que o outro lado a deixou. As propriedades da base
+// (o nome, a folha, as camadas, o `ultimoNumero`) ficam com a primeira, como
+// em qualquer mudança da lista (ver reescreverVersoes).
+function reporVersoes(base, v) {
+    var deixa = retratoDasVersoes(base);
+    var ligada = (v.deixada === null || deixa.ligada === v.deixada) ? v.ligada : deixa.ligada;
+    var nl = v.entradas.indexOf(ligada);
+    reescreverVersoes(base, v.entradas, nl > 0 ? nl : 0);
+    deixa.deixada = storedCharacters[telaLigada(base)];
+    return deixa;
+}
+
+// Repõe o desenho de cada versão de um lado de um passo e devolve o lado que
+// deixa: as listas de agora, que deixam de ser das entradas (cada uma recebe
+// uma cópia nova), e por isso nada mais as muda.
+function reporFotos(fotos) {
+    return fotos.map(function (f) {
+        var deixa = { entrada: f.entrada, objects: f.entrada.objects };
+        f.entrada.objects = JSON.parse(JSON.stringify(f.objects));
+        return deixa;
+    });
+}
+
+// O histórico não sabe em que modo nem em que folha cada passo foi tirado: um
+// passo do Free traz peças sobrepostas, um de uma folha maior traz peças que
+// nesta ficam de fora. Antes de o repor, vê-se, versão a versão, se pode
+// voltar: com `atual` (o desenho de agora da versão) e `destino` (o que o
+// passo repõe nela). Devolve '' (pode), 'folha' ou 'sobreposicao'; a folha
+// primeiro, porque o Free não a resolve. São as duas recusas que ficam desde
+// 3/Dez: vêm de fora da letra (a folha do alfabeto é das 36 letras, e o modo é
+// da ferramenta inteira), e o histórico não as controla.
 // Só contam as peças que o passo traria de volta — as do destino que não estão
-// agora no tabuleiro (tipo, x, y e rotação, uma a uma). Uma que já lá está não
+// agora na versão (tipo, x, y e rotação, uma a uma). Uma que já lá está não
 // conta: numa letra feita no Free e aberta no Letterpress, desfazer o último
 // gesto não põe nenhuma peça em cima de outra, e não podia ser recusado por
-// causa das que ela já traz.
-function motivoParaNaoRepor(destino) {
+// causa das que ela já traz. No Letterpress, uma peça que volta não pode ficar
+// por cima de uma que já lá está; as que voltam juntas voltam como estavam,
+// também sobrepostas entre si (a regra R1' do desenho, decisão do Ângelo,
+// 3/Dez: várias camadas apagadas juntas, ou uma folha esvaziada no Free,
+// voltam como estavam). Até 3/Dez a peça que voltava também não podia ficar
+// por cima de outra que voltasse com ela.
+function motivoParaNaoReporEm(atual, destino) {
     function chave(o) { return o.type + ',' + o.x + ',' + o.y + ',' + o.rot; }
-    var noTabuleiro = {};
-    placedObjects.forEach(function (o) { noTabuleiro[chave(o)] = (noTabuleiro[chave(o)] || 0) + 1; });
-    var voltam = [];
-    for (var k = 0; k < destino.length; k++) {
-        var c = chave(destino[k]);
-        if (noTabuleiro[c] > 0) noTabuleiro[c]--;
-        else voltam.push(k);
-    }
+    var contas = {}, voltam = [], ficam = [];
+    atual.forEach(function (o) { contas[chave(o)] = (contas[chave(o)] || 0) + 1; });
+    destino.forEach(function (o) {
+        var c = chave(o);
+        if (contas[c] > 0) { contas[c]--; ficam.push(o); } else voltam.push(o);
+    });
     // O limite da folha vale nos dois modos, como no canPlaceTile.
-    if (voltam.some(function (i) { return !isObjInsideArtboard(destino[i]); })) return 'folha';
-    if (isOverlapMode || voltam.length === 0) return '';
-
+    if (voltam.some(function (o) { return !isObjInsideArtboard(o); })) return 'folha';
+    if (isOverlapMode || !voltam.length) return '';
     // A regra é a do canPlaceTile, que lê as peças e o mapa de colisões: passam
-    // a ser os do destino e voltam a ser os de agora no fim, venha o que vier.
-    // Um mapa só para o passo inteiro, e cada peça sai dele enquanto é testada:
-    // construí-lo por peça tornava lento o desfazer de um Clear numa letra grande.
-    var pecasDeAgora = placedObjects, mapaDeAgora = collisionMap;
-    var motivo = '';
+    // a ser as que ficam e voltam a ser os de agora no fim, venha o que vier.
+    // Um mapa só para o passo inteiro: construí-lo por peça tornava lento o
+    // desfazer de um esvaziar numa letra grande.
+    var pecasDeAgora = placedObjects, mapaDeAgora = collisionMap, motivo = '';
     try {
-        placedObjects = destino.slice();
+        placedObjects = ficam;
         collisionMap = createCollisionMap();
-        placedObjects.forEach(addObjToCollisionMap);
-        for (var v = 0; v < voltam.length && !motivo; v++) {
-            var p = destino[voltam[v]];
-            placedObjects.splice(voltam[v], 1);
-            removeObjFromCollisionMap(p);
-            if (!canPlaceTile(p.x, p.y, p.type, p.rot)) motivo = 'sobreposicao';
-            placedObjects.splice(voltam[v], 0, p);
-            addObjToCollisionMap(p);
+        ficam.forEach(addObjToCollisionMap);
+        for (var i = 0; i < voltam.length && !motivo; i++) {
+            if (!canPlaceTile(voltam[i].x, voltam[i].y, voltam[i].type, voltam[i].rot)) motivo = 'sobreposicao';
         }
     } finally {
         placedObjects = pecasDeAgora;
@@ -4822,72 +8622,298 @@ function motivoParaNaoRepor(destino) {
     return motivo;
 }
 
+// O passo pode aplicar-se? Versão a versão (a aberta pelo tabuleiro); uma
+// versão que volta inteira (o Cmd+Z de apagá-la, o Redo de criá-la) só tem de
+// caber na folha. { motivo, onde } (onde: a entrada da versão do problema,
+// para o aviso a dizer: ver recusarPasso). Recusas que deixaram de poder
+// acontecer em 3/Dez: o Cmd+Z do «+» de uma camada com peças noutra versão
+// (as peças pousadas depois desfazem-se antes dele) e o do lixo que passava
+// de nove camadas (o «+» feito depois desfaz-se antes dele).
+function motivoParaNaoAplicar(passo) {
+    var motivo = '', onde = null;
+    passo.fotos.forEach(function (f) {
+        if (motivo) return;
+        var atual = (f.entrada === storedCharacters[currentChar]) ? placedObjects : f.entrada.objects;
+        motivo = motivoParaNaoReporEm(atual, f.objects);
+        if (motivo) onde = f.entrada;
+    });
+    if (!motivo && passo.versoes) {
+        var agora = retratoDasVersoes(passo.base).entradas;
+        passo.versoes.entradas.forEach(function (e) {
+            if (motivo || agora.indexOf(e) > -1) return;
+            if (!(e.objects || []).every(isObjInsideArtboard)) { motivo = 'folha'; onde = e; }
+        });
+    }
+    return { motivo: motivo, onde: onde };
+}
+
+// Abre a versão de um passo (pela entrada), para o Cmd+Z e o Redo: como um
+// clique na folha dela, mas sem contar nas trocasDeVersao (decisão do Ângelo,
+// 3/Dez: o Cmd+Z não é trocar de versão), e trazida para a vista — com zoom
+// alto podia estar fora dela, e parecia que o Cmd+Z não fazia nada. false se
+// não pôde (ver podeTrocarDeTela).
+function abrirVersaoDoPasso(entrada) {
+    if (!entrada || entrada === storedCharacters[currentChar]) return true;
+    var k = chaveDaEntrada(letraDaTela(currentChar), entrada);
+    if (!k) return true;
+    if (!abrirVersao(k, false)) return false;
+    trazerAtivaParaAVista();
+    return true;
+}
+
+// Mudar camadas de sítio não guarda o desenho das versões (ver moverCamada):
+// o Cmd+Z e o Redo desse passo renumeram as peças de todas as versões da base
+// pelo `de` do lado a repor — a camada que está agora no lugar de[i] volta a
+// ser a i+1. Só muda a camada de cada peça; as listas ficam pela mesma ordem.
+// Vale porque o histórico é sequencial: ao aplicar o passo, as peças estão
+// como ele as deixou (e, se alguma coisa mudasse camadas fora do histórico, a
+// renumeração levava essa mudança consigo, onde as fotografias a apagavam em
+// todas as versões). Corre depois do saveCharacter da aberta e antes do
+// loadCharacter (ver aplicarPasso). Cada peça uma vez só, como no moverCamada.
+// As versões apagadas que outros passos guardam ficam como estão, como com as
+// fotografias: só podem voltar depois de este passo se desfazer, já com as
+// camadas de então. Revisão de 6/Dez: as fotografias de todas as versões, a
+// cada passo, chegavam a 220 KB por passo (9 versões de 250 peças).
+function renumerarPecasDaBase(base, de) {
+    var para = {};
+    for (var i = 0; i < de.length; i++) if (de[i]) para[de[i]] = i + 1;
+    var vistas = typeof WeakSet === 'function' ? new WeakSet() : null, vistasLista = [];
+    versoesDaLetra(base).forEach(function (k) {
+        var objs = storedCharacters[k].objects;
+        if (!Array.isArray(objs)) return;
+        for (var j = 0; j < objs.length; j++) {
+            var p = objs[j];
+            if (!p || typeof p !== 'object') continue;
+            if (vistas ? vistas.has(p) : vistasLista.indexOf(p) > -1) continue;
+            if (vistas) vistas.add(p); else vistasLista.push(p);
+            var c = camadaDe(p);
+            if (para[c] && para[c] !== c) definirCamada(p, para[c]);
+        }
+    });
+}
+
+// Aplica um passo (do desfazer ou do refazer): repõe o lado que ele guarda,
+// guarda nele o que deixa e troca o aqui pelo ali. Quem chama já abriu a
+// versão do passo e viu que se pode (motivoParaNaoAplicar).
+// Nos dados (decisões do Ângelo, 3/Dez): uma versão que sai (o Cmd+Z do «+»
+// ou do duplicar, o Redo de um apagar) fica com a linha apagada, como ao
+// apagá-la, mas sem contar nas versoesApagadas (só o lixo conta); uma que
+// volta (o Cmd+Z de um apagar, o Redo do «+») deixa de ser uma apagada, com o
+// mesmo id e o mesmo número, e não é versão nova. As peças que voltam, no
+// Cmd+Z e no Redo, contam outra vez nas colocações no tique seguinte, como as
+// de um esvaziar desfeito, também as de uma versão inteira (revisão de 6/Dez;
+// até aí as de uma versão inteira contavam logo, a cada volta). Um Cmd+Z e um
+// Redo no mesmo segundo não contam colocações a mais, menos quando nesse
+// segundo sai uma versão: o bloco pendente abaixo conta, antes de ela sair, o
+// que mudou desde o último tique (em qualquer letra), como se houvesse um
+// segundo entre os dois, e o que volta depois conta outra vez no tique (apagar
+// a A.2 com 3 peças e, mais tarde, Cmd+Z e Redo no mesmo segundo dão 6
+// colocações; um «+» com 2 peças e, no mesmo segundo, Cmd+Z ×3 e Redo ×3 dão
+// 4; verificação de 6/Dez). Nada disto conta como troca de versão, e o Redo
+// não conta em undos nem nos contadores das versões.
+function aplicarPasso(passo) {
+    var base = passo.base;
+    var saem = [], voltam = [];
+    if (passo.versoes) {
+        var agora = retratoDasVersoes(base).entradas;
+        agora.forEach(function (e) { if (passo.versoes.entradas.indexOf(e) < 0) saem.push(e); });
+        passo.versoes.entradas.forEach(function (e) { if (agora.indexOf(e) < 0) voltam.push(e); });
+    }
+    if (saem.length) {
+        // O que se fez desde o último tique conta antes de a versão sair, como
+        // no apagarVersao: a linha apagada parte das contas em dia. Por
+        // exemplo: a peça que um Cmd+Z acabou de tirar à versão nova, no mesmo
+        // segundo do Cmd+Z do «+» que a fez; uma peça pousada noutra letra; ou
+        // a versão que um Cmd+Z repôs e que o Redo, no mesmo segundo, volta a
+        // tirar (desde 6/Dez o Cmd+Z deixa-a para o tique: ver o fim desta
+        // função). A cópia de um duplicar desfeito não passa por aqui: o
+        // duplicar já a contou (no depoisDeMexerNasVersoes).
+        var aPendente = assinaturaDoTrabalho();
+        if (aPendente !== ultimaAssinatura) {
+            guardarTrabalho();
+            ultimaAssinatura = aPendente;   // depois de gravar (ver guardarTrabalho)
+            var aFolhaPendente = assinaturaDaFolha();
+            if (aFolhaPendente !== ultimaAssinaturaFolha) {
+                ultimaAssinaturaFolha = aFolhaPendente;
+                registarActividade();
+            }
+        }
+    }
+    saveCharacter(currentChar);
+    var abertaAntes = storedCharacters[currentChar];
+    var ia = versoesDaLetra(base).indexOf(currentChar);
+    // As que saem deixam o registo de uma apagada, enquanto têm chave.
+    saem.forEach(function (e) { guardarVersaoApagada(chaveDaEntrada(base, e)); });
+    var deixaVersoes = passo.versoes ? reporVersoes(base, passo.versoes) : null;
+    if (passo.renumerar) renumerarPecasDaBase(base, passo.camadas.de);
+    var deixaCamadas = passo.camadas ? reporCamadas(base, passo.camadas) : null;
+    var deixaFotos = reporFotos(passo.fotos);
+    if (voltam.length) {
+        // Uma versão que volta já não é uma apagada:
+        // sem isto, a apagada seguinte da mesma versão ficava tapada pelo
+        // registo da primeira, se já tivesse saído no envio.
+        var ids = voltam.map(function (e) { return idDaVersao(chaveDaEntrada(base, e)); });
+        // Uma vazia cuja linha apagada já saiu: o retrato dela é '' e o
+        // baseDesenho já não a tem, por isso não voltava a sair viva na Desenhos.
+        // Marcada como diferente, sai viva no envio seguinte (verificação de 3/Dez).
+        versoesApagadasNaSessao.forEach(function (r) { if (r.enviada && ids.indexOf(r.id) > -1) baseDesenho[r.id] = '(apagada)'; });
+        versoesApagadasNaSessao = versoesApagadasNaSessao.filter(function (r) { return ids.indexOf(r.id) < 0; });
+    }
+    passo.versoes = deixaVersoes;
+    passo.camadas = deixaCamadas;
+    passo.fotos = deixaFotos;
+    var ali = passo.ali;
+    passo.ali = passo.aqui;
+    passo.aqui = ali;
+    // Fica aberta a versão do outro lado do passo (a que estava aberta antes
+    // do gesto, no Cmd+Z; a de depois, no Redo), ou a que estava. Como no
+    // «+» e no apagar, as folhas à esquerda da mudança não saltam: a aberta é
+    // sempre desenhada no centerX, e o panX compensa.
+    var abrir = (ali && chaveDaEntrada(base, ali)) || chaveDaEntrada(base, abertaAntes) || base;
+    if (letraDaTela(currentChar) === base) {
+        loadCharacter(abrir);
+        lembrarCartazAberto();
+        resetRotationBase();
+        var na = versoesDaLetra(base).indexOf(abrir);
+        if (ia > -1 && na > -1 && na !== ia) panX += (na - ia) * passoDasFolhas();
+        calculateLayout();
+        if (storedCharacters[currentChar] !== abertaAntes || na !== ia) trazerAtivaParaAVista();
+    }
+    gravarDepoisDeDesfazer();
+    // As linhas da sessão ficam em dia; uma versão com peças que sai ou volta
+    // conta no tique, como um passo do desenho (ver depoisDeMexerNasVersoes).
+    if (passo.versoes) depoisDeMexerNasVersoes(true);
+}
+
+// Um passo para trás (desfazer) ou para a frente (refazer) na letra (ou no
+// cartaz) aberta, seja qual for a versão dele: abre-a, vê se se pode e
+// aplica-o; recusado, a versão dele fica aberta, para se ver onde está o
+// problema (decisão do Ângelo, 3/Dez), e o passo fica onde estava. true se
+// andou.
+function andarNoHistorico(desfazer) {
+    var h = historicoDe(letraDaTela(currentChar));
+    var de = desfazer ? h.passos : h.refazer, para = desfazer ? h.refazer : h.passos;
+    if (!de.length) return false;
+    var passo = de[de.length - 1];
+    if (!abrirVersaoDoPasso(passo.aqui)) return false;
+    var r = motivoParaNaoAplicar(passo);
+    if (r.motivo) { recusarPasso(r.motivo, desfazer ? 'undone' : 'redone', desfazer ? 'undo' : 'redo', r.onde); return false; }
+    de.pop();
+    aplicarPasso(passo);
+    para.push(passo);
+    return true;
+}
+
 // `feito` e `fazer`: 'undone'/'undo' ou 'redone'/'redo'. Quem recusa não muda
-// nada — tabuleiro, histórico, selecção e autosave ficam como estavam.
-function recusarPasso(motivo, feito, fazer) {
+// nada — tabuleiro, histórico, selecção e autosave ficam como estavam (só a
+// versão do passo fica aberta: ver andarNoHistorico). `onde` (opcional): a
+// entrada da versão do problema.
+function recusarPasso(motivo, feito, fazer, onde) {
     // O alert engole o mouseup, e o Cmd+Z pode chegar com o botão em baixo: a
-    // caixa, o punho, o zoom, a guia ou a Mão ficavam presos ao ponteiro depois
-    // do aviso (o reporEstadoDoRato só muda o global; o p5 continuava a dar o
-    // botão por premido). O gesto acaba aqui, e a guia fica gravada onde ia,
-    // como ao largar. Um arrasto de peças não: andam fora do tabuleiro e o
-    // cancelar não as repõe. O Cmd+Z não chega aqui a meio dele (está
-    // bloqueado), mas o botão da barra chega, se o mouseup se tiver perdido. A
-    // meio da caixa, do punho ou de uma guia o Cmd+Z também já não chega (ver
-    // outroGestoEmCurso); fica isto para o zoom, a Mão e o botão da barra.
+    // Mão ou o próprio botão Undo da barra ficavam presos ao ponteiro
+    // depois do aviso (o reporEstadoDoRato só muda o global; o p5 continuava a
+    // dar o botão por premido). O gesto acaba aqui. A meio de um arrasto de
+    // peças, da caixa, do punho, da lupa, de uma guia ou de uma camada o Cmd+Z e o Redo
+    // já não chegam cá (ver undo; desde 3/Dez também o botão da barra, que
+    // chegava se o mouseup se perdesse): a guarda e a guia ficam por cautela.
     if (!isDraggingSelection) {
         if (draggedGuide) guardarGuias();
         cancelarInteraccaoEmCurso();
         porPressao(false);
     }
-    avisar(motivo === 'folha'
-        ? 'This step cannot be ' + feito + ' on this sheet: part of it would fall outside the sheet. Go back to a sheet where it fits to ' + fazer + ' it.'
-        : 'This step cannot be ' + feito + ' in Letterpress mode: two modules would end up on top of each other. Switch to Free mode to ' + fazer + ' it.');
-}
-
-function undo() {
-    if (typeof acoes !== 'undefined') acoes.undos++;
-    passoDoPunho = null;   // a meio do punho, o histórico deixa de ser o que ele guardou
-    passoDaRajada = null;  // o mesmo para o passo da rajada de setas
-    var hist = storedCharacters[currentChar].history;
-    var redoHist = storedCharacters[currentChar].redoHistory;
-
-    if (hist.length > 0) {
-        var motivo = motivoParaNaoRepor(hist[hist.length - 1]);
-        if (motivo) { recusarPasso(motivo, 'undone', 'undo'); return; }
-        redoHist.push(JSON.parse(JSON.stringify(placedObjects))); // Guarda para o "Avançar"
-        var previousState = hist.pop();
-        placedObjects = JSON.parse(JSON.stringify(previousState));
-        rebuildCollisionMap();
-        saveCharacter(currentChar);
-        selectedObjects = [];
-        gravarDepoisDeDesfazer();
+    // Num passo que mexe em várias versões (mudar a folha, o lixo das camadas)
+    // ou que repõe uma inteira, o aviso diz em que versão está o problema, se
+    // não é na aberta (decisão do Ângelo, 3/Dez: «in A.2»). Uma versão que o
+    // passo traria de volta (apagada) já não tem chave: o nome dela vem do
+    // número fixo, que levou consigo. O nome de um cartaz entre aspas, como
+    // nos outros avisos.
+    var c = letraDaTela(currentChar), em = '';
+    if (onde && onde !== storedCharacters[currentChar]) {
+        var k = chaveDaEntrada(c, onde);
+        var nome = k ? nomeDaVersao(k)
+                 : numeroValido(onde.numero) ? (eCartaz(c) ? nomeDoCartaz(c) : c) + '.' + onde.numero : '';
+        if (nome) em = ' in ' + (eCartaz(c) ? '"' + nome + '"' : nome);
     }
+    // Desde 3/Dez saíram os avisos das recusas que deixaram de poder acontecer
+    // (as camadas a passar de nove; a camada do «+» com peças noutra versão).
+    avisar(motivo === 'folha'
+        ? 'This step cannot be ' + feito + ' on this sheet: part of it' + em + ' would fall outside the sheet. Go back to a sheet where it fits to ' + fazer + ' it.'
+        : 'This step cannot be ' + feito + ' in Letterpress mode: two modules' + em + ' would end up on top of each other. Switch to Free mode to ' + fazer + ' it.');
 }
 
+// O passo seguinte (do desfazer ou do refazer) é de outra versão, que agora
+// não se pode abrir (ver abrirVersao): dois dedos no ecrã. Então o Cmd+Z e o
+// Redo esperam, como a meio de um gesto: não fazem nada, e o Cmd+Z não conta
+// (decisão do Ângelo, 3/Dez: a meio de um gesto, o Cmd+Z não faz nada e não
+// conta). Até aqui contava, sem fazer nada nem avisar. Com o passo na versão
+// aberta, desfazem e contam como antes, também com os dois dedos no ecrã — menos
+// os passos das versões (o «+», o duplicar, o apagar), que também trocam a
+// aberta: o aplicarPasso abre a do outro lado e compensa
+// o panX, e a pinça, que recalcula o panX a partir de quando começou, fazia
+// saltar as folhas uma folha no movimento seguinte dos dedos. Esses esperam
+// também, como no podeTrocarDeTela (revisão de 6/Dez).
+function passoEsperaPelaVersao(desfazer) {
+    var c = letraDaTela(currentChar), h = historicoDe(c);
+    var lista = desfazer ? h.passos : h.refazer;
+    var p = lista.length ? lista[lista.length - 1] : null;
+    var e = p ? p.aqui : null;
+    var outra = !!e && e !== storedCharacters[currentChar] && !!chaveDaEntrada(c, e);
+    if (!outra && !(p && p.versoes)) return false;
+    return telaPorEscolher || !podeTrocarDeTela();
+}
+
+// Um toque de um dedo (ou da caneta) que ainda não acabou: na prancheta, ou
+// num sítio onde o toque só se decide ao levantar (as versões, a lista, o
+// manual, a caixa das camadas). O Cmd+Z e o Redo do teclado (no iPad) esperam
+// por ele, como a meio de um gesto (decisão do Ângelo, 3/Dez: a meio de um
+// gesto, o Cmd+Z não faz nada e não conta). Na prancheta, um 2.º dedo nos
+// primeiros 300 ms desfaz o início do toque (ver desfazerInicioDoToque) e
+// repunha o histórico de quando o 1.º pousou: o passo já desfeito ficava no
+// desfazer e no refazer ao mesmo tempo. Num cabeçalho, o alvo guarda a chave
+// da versão ao pousar, e o Cmd+Z das versões muda as chaves das seguintes: o
+// lixo apagava outra versão (revisão de 6/Dez). O botão Undo da barra de cima,
+// tocado com o dedo, continua a desfazer: esse toque não é na prancheta nem
+// fica para o fim.
+function toqueDeUmDedoPorAcabar() {
+    return toque.ativo && !toque.gesto && (!!toque.antes || !!toque.adiar);
+}
+
+// O Cmd+Z e o Redo andam no histórico da letra (ou do cartaz) aberta, em
+// todas as versões, pela ordem (ver O HISTÓRICO SEQUENCIAL). A meio de um
+// arrasto ou de outro gesto não fazem nada, nem contam (o teclado já
+// esperava; o botão da barra chegava cá se o mouseup se perdesse, e as peças
+// arrastadas pousavam por cima do desenho desfeito: ficava uma a mais). Nem
+// a meio de um toque de um dedo (ver toqueDeUmDedoPorAcabar), nem quando o
+// passo é de outra versão que não se pode abrir agora (ver
+// passoEsperaPelaVersao).
+function undo() {
+    if (isDraggingSelection || outroGestoEmCurso() || toqueDeUmDedoPorAcabar() || passoEsperaPelaVersao(true)) return;
+    // Cada Cmd+Z conta, em qualquer versão (fase 4, decisão do Ângelo, 2/Dez),
+    // também com o histórico vazio ou recusado; a versão que ele abre não
+    // conta como troca de versão (3/Dez).
+    if (typeof acoes !== 'undefined') acoes.undos++;
+    passoDoPunho = null;   // o recibo do punho deixa de valer (ver devolverPasso)
+    passoDaRajada = null;  // o mesmo para o da rajada de setas
+    andarNoHistorico(true);
+}
+
+// O Redo não conta em undos nem nos contadores das versões; as peças que
+// repõe contam outra vez nas colocações, no tique seguinte, como as de um
+// Cmd+Z (ver aplicarPasso).
 function redo() {
+    if (isDraggingSelection || outroGestoEmCurso() || toqueDeUmDedoPorAcabar() || passoEsperaPelaVersao(false)) return;
     passoDoPunho = null;   // como no undo
     passoDaRajada = null;
-    var hist = storedCharacters[currentChar].history;
-    var redoHist = storedCharacters[currentChar].redoHistory;
-
-    if (redoHist.length > 0) {
-        var motivo = motivoParaNaoRepor(redoHist[redoHist.length - 1]);
-        if (motivo) { recusarPasso(motivo, 'redone', 'redo'); return; }
-        hist.push(JSON.parse(JSON.stringify(placedObjects))); // Guarda para o "Voltar"
-        var nextState = redoHist.pop();
-        placedObjects = JSON.parse(JSON.stringify(nextState));
-        rebuildCollisionMap();
-        saveCharacter(currentChar);
-        selectedObjects = [];
-        gravarDepoisDeDesfazer();
-    }
+    andarNoHistorico(false);
 }
 
 // Um undo ou redo que só desfaz um agrupar não muda a assinatura do autosave
 // (que não vê os grupos — ver depoisDeMudarGrupos), e o registo ficava com os
 // grupos de antes: grava-se já. Sem registarActividade, como ao agrupar; o
-// tique trata do resto, como sempre. A meio de um arrasto não: as peças
-// arrastadas andam fora do tabuleiro (ver verificarAutosave).
+// tique trata do resto, como sempre, e grava outra vez, mesmo que, até lá, o
+// desenho volte ao do último tique (pousar no mesmo sítio a peça que o Cmd+Z
+// tirou: ver guardarTrabalho). A meio de um arrasto não: as peças arrastadas
+// andam fora do tabuleiro (ver verificarAutosave).
 function gravarDepoisDeDesfazer() {
     if (!isDraggingSelection) guardarTrabalho();
 }
@@ -4900,20 +8926,29 @@ function saveCharacter(char) {
 }
 
 function loadCharacter(char) {
+    // Uma versão que não existe (de outro projecto, depois de importar ou de a
+    // apagar) não nasce aqui: abre-se a letra dela. As versões só nascem no
+    // «+», com a entrada criada antes de serem abertas.
+    if (chaveDeVersaoValida(char) && !temTela(char)) char = letraDaTela(char);
     if (!storedCharacters[char]) initAllCharacters();
     // Um cartaz que o initAllCharacters não cria (o 2, o 3…) nasce aqui, como
     // no saveCharacter, em vez de rebentar a ler `.objects` de nada.
     if (!storedCharacters[char]) storedCharacters[char] = { objects: [], history: [], redoHistory: [] };
     placedObjects = JSON.parse(JSON.stringify(storedCharacters[char].objects));
     rebuildCollisionMap();
+    // Noutra letra (ou cartaz), as camadas escolhidas com o Shift esquecem-se
+    // (ver camadasEscolhidas); entre versões da mesma ficam, como as camadas.
+    if (camadasEscolhidas.base && camadasEscolhidas.base !== letraDaTela(char)) limparCamadasEscolhidas();
     currentChar = char;
     selectedObjects = [];
     passoDaRajada = null;   // a rajada de setas acaba aqui (ver moverSelecao)
     // Um cartaz ainda sem formato próprio fica, ao abrir, com a folha em que
-    // abriu — a do alfabeto, que era a que partilhava.
-    if (eCartaz(char) && !temFormatoProprio(storedCharacters[char])) {
-        storedCharacters[char].formato = currentArtboardIdx;
-        storedCharacters[char].landscape = isLandscape;
+    // abriu — a do alfabeto, que era a que partilhava. Na entrada da versão 1,
+    // que é onde o formato do cartaz vive (as versões têm o dele).
+    var doCartaz = storedCharacters[letraDaTela(char)];
+    if (eCartaz(char) && doCartaz && !temFormatoProprio(doCartaz)) {
+        doCartaz.formato = currentArtboardIdx;
+        doCartaz.landscape = isLandscape;
     }
 }
 
@@ -4939,35 +8974,42 @@ var sequenciaDesenho = [];
 
 function registarTrocaDeCaractere(novo) {
     if (!sessao) return;
+    // Por letra, não por prancheta: passar de uma versão para outra da mesma
+    // letra não é andar pelo alfabeto, e as colunas são sobre caracteres.
+    var de = letraDaTela(currentChar), para = letraDaTela(novo);
+    if (de === para) return;
     acoes.trocasDeCaractere++;
     // Voltar exige as duas coisas: já lá ter estado nesta sessão, e a letra não
     // estar vazia. Sem a segunda, percorrer thumbnails em branco à procura de
-    // onde continuar contava como regressar a trabalho feito.
-    if (visitadosNaSessao[novo] && !isGridEmpty(novo)) acoes.revisitas++;
-    visitadosNaSessao[currentChar] = true;
-    visitadosNaSessao[novo] = true;
+    // onde continuar contava como regressar a trabalho feito. «Vazia» quer
+    // dizer todas as versões vazias (fase 4, 2/Dez: todas contam; até aí
+    // olhava só para a versão 1, a única que ia para a folha).
+    if (visitadosNaSessao[para] && letraTemPecas(para)) acoes.revisitas++;
+    visitadosNaSessao[de] = true;
+    visitadosNaSessao[para] = true;
 }
 
 // Caracteres cuja composição mudou nesta sessão. Serve para normalizar as
 // revisitas: 8 trocas em 3 letras não é o mesmo que 8 trocas em 20. Os
 // cartazes ficam de fora, como nas outras duas — estas colunas são sobre o
-// alfabeto.
+// alfabeto. As contagens são por versão (pelo id: ver contarTrabalho); aqui
+// conta a letra, uma vez: o A mexido em três versões é um caractere tocado.
 function caracteresMexidosNaSessao(t) {
     var chaves = {}, mexidos = {};
     for (var k in baseLetra) chaves[k] = true;
     for (var k in t.porLetra) chaves[k] = true;
     for (var k in chaves) {
         if ((t.porLetra[k] || 0) !== (baseLetra[k] || 0)) {
-            var c = k.split('|')[0];
+            var c = baseDoId(k.split('|')[0]);
             if (!eCartaz(c)) mexidos[c] = true;
         }
     }
     return Object.keys(mexidos).length;
 }
 
-function isGridEmpty(char) {
-    if (!storedCharacters[char]) return true;
-    return storedCharacters[char].objects.length == 0;
+// Alguma versão da letra (ou do cartaz) tem peças? A aberta, pelo tabuleiro.
+function letraTemPecas(c) {
+    return versoesDaLetra(c).some(function (k) { return objectosDaTela(k).length > 0; });
 }
 
 // --- SISTEMA DE ESCALA E LIMITES GLOBAIS ---
@@ -5011,9 +9053,13 @@ function getGlobalBounds() {
     var minX = 0, maxX = 0, minY = 0, maxY = 0;
     var hasContent = false;
 
-    for (var i = 0; i < characters.length; i++) {
-        var c = characters[i];
-        var objs = (c == currentChar) ? pecasDoDesenho() : (storedCharacters[c] ? storedCharacters[c].objects : []);
+    // Todas as versões de todas as letras, e não só as ligadas: a miniatura do
+    // canto mostra a versão em que se está, que pode não ser a ligada, e tem
+    // de caber na mesma escala. E assim a escala não salta ao trocar de versão
+    // nem ao ligar outra — só muda quando se desenha.
+    var telas = telasDoAlfabeto();
+    for (var i = 0; i < telas.length; i++) {
+        var objs = objectosDaTela(telas[i], true);
         if (!objs || objs.length == 0) continue;
 
         for (var k = 0; k < objs.length; k++) {
@@ -5045,9 +9091,64 @@ function getGlobalBounds() {
     return _cachedGlobalBounds;
 }
 
+// --- AS SILHUETAS DAS MINIATURAS ---
+// As peças de uma letra (ou de um cartaz) num só caminho, em quadrículas, com a
+// quadrícula 100 em (0, 0). Numa miniatura, as bordas dos módulos caem em partes
+// de píxel: com cada um desenhado à parte, o fundo passava entre dois encostados,
+// numa linha clara (pedido do Ângelo, 8/Dez: «Sim, tira»). Enchidos todos de uma
+// vez, as duas partes dão o píxel inteiro, e a letra fica do mesmo tamanho (nas
+// previews, que são maiores, acerta-se a escala: ver escalaSemLinhas).
+function silhuetaDe(objs) {
+    var caminho = new Path2D(), grupo = new Path2D();
+    for (var i = 0; i < objs.length; i++) {
+        var o = objs[i], r = ((o.rot % 4) + 4) % 4, cosseno = [1, 0, -1, 0][r], seno = [0, 1, 0, -1][r];
+        // Roda à volta do meio da quadrícula dele (ver desenharImagemDaPeca).
+        grupo.addPath(contornoDoModulo(o.type), {
+            a: cosseno, b: seno, c: -seno, d: cosseno,
+            e: o.x - GRID_CX + (1 - cosseno + seno) / 2, f: o.y - GRID_CY + (1 - cosseno - seno) / 2
+        });
+        // Aos grupos de 20: no Safari, juntar uma peça custa tanto mais quanto maior
+        // já for o caminho (num cartaz de 1500, 11 ms uma a uma e 0,5 ms assim).
+        if (i % 20 === 19 || i === objs.length - 1) { caminho.addPath(grupo); grupo = new Path2D(); }
+    }
+    return caminho;
+}
+
+// O da letra `k`, guardado: a lista desenha-se em todos os frames, e o caminho só
+// se refaz quando as peças mudam (compara-as uma a uma com as que ele tem).
+var silhuetasGuardadas = {};
+function silhuetaGuardada(k, objs) {
+    var s = silhuetasGuardadas[k], igual = !!s && s.pecas.length === objs.length * 4;
+    for (var i = 0; igual && i < objs.length; i++) {
+        var o = objs[i], j = i * 4;
+        igual = s.pecas[j] === o.type && s.pecas[j + 1] === o.rot && s.pecas[j + 2] === o.x && s.pecas[j + 3] === o.y;
+    }
+    if (!igual) {
+        s = silhuetasGuardadas[k] = { pecas: [], caminho: silhuetaDe(objs) };
+        objs.forEach(function (o) { s.pecas.push(o.type, o.rot, o.x, o.y); });
+    }
+    return s.caminho;
+}
+
+// Enche-o a preto, com a quadrícula 100 em (cx0, cy0) e `esc` píxeis por
+// quadrícula, no canvas ou numa p5.Graphics (`alvo`).
+function encherSilhueta(caminho, cx0, cy0, esc, alvo) {
+    var ctx = alvo ? alvo.drawingContext : drawingContext;
+    ctx.save();
+    ctx.translate(cx0, cy0);
+    ctx.scale(esc, esc);
+    ctx.fillStyle = '#000';
+    ctx.fill(caminho);
+    ctx.restore();
+}
+
 // --- DESENHO DA MINIATURA ---
 // A da letra aberta é a do desenho de antes de um arrasto em curso (pecasDoDesenho),
-// como a escala comum do alfabeto (getGlobalBounds).
+// como a escala comum do alfabeto (getGlobalBounds). Sempre a silhueta preta dos
+// Fill, na lista e no canto, sem o tema, as tintas nem o Overprint (desde 19/Out:
+// a este tamanho os pontos dos Dot não se vêem, e o cinzento claro deles
+// deixava-as desbotadas; a 7/Dez viram-se como na folha, e o Ângelo decidiu
+// deixar todas a preto, também a do canto e as dos cartazes).
 function drawThumbnail(char, x, y, size) {
     var objs = (char == currentChar) ? pecasDoDesenho() : (storedCharacters[char] ? storedCharacters[char].objects : []);
     if (!objs || objs.length == 0) return;
@@ -5066,45 +9167,13 @@ function drawThumbnail(char, x, y, size) {
     var marginFactor = 1.3;
     var miniSize = size / (maxDim * marginFactor);
 
-    // 3. A MAGIA: Encontrar o centro visual do alfabeto inteiro
-    var globalMidX = (bounds.minX + bounds.maxX) / 2;
-    var globalMidY = (bounds.minY + bounds.maxY) / 2;
-
-    var thumbCenterX = x + size / 2;
-    var thumbCenterY = y + size / 2;
-
-    // A linha de base é empurrada exatamente para o local onde as pernas cabem!
-    var thumbnailBaselineY = thumbCenterY - (globalMidY * miniSize);
-    var thumbnailCenterX = thumbCenterX - (globalMidX * miniSize);
-
-    push();
-    drawingContext.imageSmoothingQuality = 'high';   // reduções grandes: sem escada (o pop repõe)
-    for (var k = 0; k < objs.length; k++) {
-        var o = objs[k];
-        var dims = getModuleDims(o.type);
-
-        var cx = thumbnailCenterX + ((o.x - GRID_CX) * miniSize);
-        var cy = thumbnailBaselineY + ((o.y - GRID_CY) * miniSize);
-
-        var rectOffX = (dims.len - 1) * (miniSize / 2);
-        var rectOffY = (dims.wid - 1) * (miniSize / 2);
-
-        push();
-        translate(cx, cy);
-        rotate(o.rot * 90);
-        imageMode(CENTER);
-
-        // Sempre a silhueta dos Fill: a este tamanho os pontos dos Dot não se
-        // vêem, e o cinzento claro deles deixava as miniaturas desbotadas.
-        if (modulesFill[o.type] && modulesFill[o.type].width > 1) {
-            image(modulesFill[o.type], rectOffX, rectOffY, dims.len * miniSize, dims.wid * miniSize);
-        } else {
-            fill(0); noStroke(); rectMode(CENTER);
-            rect(rectOffX, rectOffY, dims.len * miniSize, dims.wid * miniSize);
-        }
-        pop();
-    }
-    pop();
+    // 3. O centro da caixa do alfabeto (ou do cartaz) no centro da miniatura.
+    // A caixa conta a partir da quadrícula 100; quem desenha quer o sítio do
+    // canto dela no ecrã. O − miniSize / 2 deixa tudo onde sempre esteve, meia
+    // quadrícula acima e à esquerda do centro (sem ele, ficava ao centro).
+    var cx0 = x + size / 2 - ((bounds.minX + bounds.maxX) / 2) * miniSize - miniSize / 2;
+    var cy0 = y + size / 2 - ((bounds.minY + bounds.maxY) / 2) * miniSize - miniSize / 2;
+    encherSilhueta(silhuetaGuardada(char, objs), cx0, cy0, miniSize);
 }
 
 // Quadrículas de uma folha, para um formato dado. A mesma tabela do
@@ -5142,9 +9211,14 @@ document.addEventListener('visibilitychange', function () {
     if (!document.hidden) for (var k in miniaturasCartaz) miniaturasCartaz[k].desenhadaEm = -10;
 });
 
+// `k`: o cartaz (a versão 1). Mostra a versão ligada dele, como a miniatura de
+// uma letra; a imagem guardada continua a ser a do cartaz (a assinatura muda
+// quando se liga outra versão, porque as peças mudam). Sempre a silhueta preta
+// dos Fill, como nas letras (ver drawThumbnail).
 function desenharMiniaturaCartaz(k, x, y, tam) {
-    var objs = (k === currentChar) ? pecasDoDesenho()
-             : (storedCharacters[k] ? storedCharacters[k].objects : []);
+    var tela = telaLigada(k);
+    var objs = (tela === currentChar) ? pecasDoDesenho()
+             : (storedCharacters[tela] ? storedCharacters[tela].objects : []);
     var f = formatoDoCartaz(k);
     var lado = Math.max(1, Math.round(tam));
     // Chave exacta, peça a peça. Uma soma ponderada deixava escapar mudanças
@@ -5154,7 +9228,7 @@ function desenharMiniaturaCartaz(k, x, y, tam) {
     for (var i = 0; i < objs.length; i++) {
         partes[i] = objs[i].type + ',' + objs[i].rot + ',' + objs[i].x + ',' + objs[i].y;
     }
-    // Sem o tema: a miniatura é sempre a silhueta dos Fill.
+    // Sem o tema nem as tintas: a miniatura é sempre a silhueta preta.
     var assinatura = [f.idx, f.landscape, lado].join(',') + '|' + partes.join(';');
 
     var m = miniaturasCartaz[k];
@@ -5172,11 +9246,8 @@ function desenharMiniaturaCartaz(k, x, y, tam) {
         else {
             esquecerMiniatura(k);
             g = createGraphics(lado, lado);
-            g.angleMode(DEGREES);
-            g.imageMode(CENTER);
         }
         g.clear();
-        g.drawingContext.imageSmoothingQuality = 'high';   // reduções grandes: sem escada
 
         var folha = dimensoesDaFolha(f.idx, f.landscape);
         var margem = 2;
@@ -5185,29 +9256,15 @@ function desenharMiniaturaCartaz(k, x, y, tam) {
         var inicioX = GRID_CX - Math.floor(folha.w / 2);   // como o artOffsetX
         var inicioY = GRID_CY - Math.floor(folha.h / 2);
 
+        g.push();
         g.rectMode(CORNER);
         g.fill(255); g.stroke(205); g.strokeWeight(1);
         g.rect(ox, oy, folha.w * s, folha.h * s);
-        g.noStroke();
+        g.pop();
 
-        for (var j = 0; j < objs.length; j++) {
-            var o = objs[j];
-            var d = getModuleDims(o.type);
-            // Centro da célula pivô, como no drawModules.
-            var cx = ox + (o.x - inicioX + 0.5) * s;
-            var cy = oy + (o.y - inicioY + 0.5) * s;
-            g.push();
-            g.translate(cx, cy);
-            g.rotate(o.rot * 90);
-            // Silhueta dos Fill, como nas miniaturas das letras.
-            if (modulesFill[o.type] && modulesFill[o.type].width > 1) {
-                g.image(modulesFill[o.type], (d.len - 1) * s / 2, (d.wid - 1) * s / 2, d.len * s, d.wid * s);
-            } else {
-                g.fill(0); g.rectMode(CENTER);
-                g.rect((d.len - 1) * s / 2, (d.wid - 1) * s / 2, d.len * s, d.wid * s);
-            }
-            g.pop();
-        }
+        // O canto (inicioX, inicioY) da folha cai em (ox, oy): a quadrícula 100
+        // fica em ox + (GRID_CX − inicioX) · s.
+        encherSilhueta(silhuetaDe(objs), ox + (GRID_CX - inicioX) * s, oy + (GRID_CY - inicioY) * s, s, g);
         m = miniaturasCartaz[k] = { assinatura: assinatura, g: g, lado: lado };
     }
     m.desenhadaEm = frameCount;
@@ -5274,20 +9331,27 @@ function dicaDaAccao(id, geo) {
     return geo.total > 1 ? 'Delete this poster' : 'You need at least one poster';
 }
 
-// Os mesmos SVG da barra de ferramentas (copy, pencil e o lixo do Clear
-// entire alphabet), no mesmo tamanho e com o mesmo esbatido quando não se
+// Os mesmos SVG da barra de ferramentas (copy, pencil e o lixo que era do
+// Clear entire alphabet), no mesmo tamanho e com o mesmo esbatido quando não se
 // pode usar. Se algum não carregar, fica o desenho à mão de antes.
-var ICONES_DAS_ACCOES = { duplicar: 'copiar', renomear: 'lapis', apagar: 'limparAlfabeto' };
+// O mesmo esbatido serve à barra de cima com a Preview alphabet aberta: os ícones
+// e os módulos, com a transparência; as palavras e os traços, com o cinzento em
+// que ela deixa um ícone preto sobre a barra.
+var ALPHA_PARADO = 55;   // a transparência do ícone, em 255
+var CINZENTO_PARADO = 195;
+var ICONES_DAS_ACCOES = { duplicar: 'copiar', renomear: 'lapis', apagar: 'limparAlfabeto', mais: 'mais', flip: 'flip' };
 
-function desenharIconeAccao(id, cx, cy, cor, fundo, pode, sobre) {
+// `tam`: o lado do ícone (20 nos cartazes; mais pequeno nos cabeçalhos das versões).
+function desenharIconeAccao(id, cx, cy, cor, fundo, pode, sobre, tam) {
     var g = globalScale;
     var img = toolIcons[ICONES_DAS_ACCOES[id]];
     if (img && img.width > 1) {
+        var lado = tam || 20 * g;
         push();
         imageMode(CENTER);
-        if (!pode) tint(255, 55);
+        if (!pode) tint(255, ALPHA_PARADO);
         else tint(sobre ? 40 : 80);
-        image(img, cx, cy, 20 * g, 20 * g);
+        image(img, cx, cy, lado, lado);
         pop();
         return;
     }
@@ -5335,7 +9399,8 @@ function desenharListaDeCartazes() {
     for (var i = 0; i < geo.linhas.length; i++) {
         var r = geo.linhas[i];
         if (r.y + r.h / 2 < geo.topo || r.y - r.h / 2 > geo.fundo) continue;
-        var aberto = (r.k === currentChar && !telaPorEscolher);
+        // Aberto em qualquer versão: a linha é do cartaz inteiro.
+        var aberto = (r.k === letraDaTela(currentChar) && !telaPorEscolher);
         var sobre = livre && dentroDe(r);
         push();
         rectMode(CENTER);
@@ -5429,9 +9494,10 @@ function cliqueNaListaDeCartazes() {
         var ac = geo.accoes[a];
         if (!tocaNaLista(ac, geo) || !dentroDe(ac)) continue;
         if (!accaoDisponivel(ac.id, geo)) return;
+        // As três agem no cartaz inteiro, com todas as versões.
         if (ac.id === 'duplicar') novoCartaz(true);
-        else if (ac.id === 'renomear') renomearCartaz(currentChar);
-        else apagarCartaz(currentChar);
+        else if (ac.id === 'renomear') renomearCartaz(letraDaTela(currentChar));
+        else apagarCartaz(letraDaTela(currentChar));
         return;
     }
 }
@@ -5454,44 +9520,32 @@ function checkTopBarClick() {
     var toolStartX = 30 * globalScale;
     var ty = LINHA_FERRAMENTAS * globalScale;
     var my = LINHA_MODULOS * globalScale;
+    // Com a Preview alphabet aberta, só o Fill / Dot, o Export e o Projects (ver
+    // PREVIEW ALPHABET).
+    var parada = showAlphabetPreview;
 
-    // 1. Clique Linha 2: Ferramentas
-    for (var i = 0; i < 12; i++) {
-        var tx = toolStartX + (i * toolGapX);
+    // 1. Clique Linha 2: Ferramentas (a coluna de cada uma: COLUNAS_DOS_BOTOES)
+    for (var i = 0; i < COLUNAS_DOS_BOTOES.length; i++) {
+        var tx = toolStartX + (COLUNAS_DOS_BOTOES[i] * toolGapX);
         if (mouseX > tx - tBoxSize / 2 && mouseX < tx + tBoxSize / 2 && mouseY > ty - tBoxSize / 2 && mouseY < ty + tBoxSize / 2) {
-            if (i == 0) { selectedModule = -2; selectedObjects = []; return; }
+            if (parada) return;
+            // Da lupa para o Move / select, a selecção fica (ver selecaoActiva).
+            if (i == 0) { if (selectedModule !== -4) selectedObjects = []; selectedModule = -2; return; }
             if (i == 1) { selectedModule = -1; selectedObjects = []; return; }
             if (i == 2) { selectedModule = -3; selectedObjects = []; return; }
-            if (i == 3) { isMirrorModeV = !isMirrorModeV; return; }
-            if (i == 4) { isMirrorModeH = !isMirrorModeH; return; }
-            if (i == 5) { showSmallGrid = !showSmallGrid; return; }
-            if (i == 6) { showCenterV = !showCenterV; return; }
-            if (i == 7) { showCenterH = !showCenterH; return; }
-            // As guias passaram a ser uma ferramenta, e não só um interruptor:
-            //   escondidas          -> mostra-as e entra na ferramenta
-            //   visíveis, noutra    -> entra na ferramenta, sem as esconder
-            //   visíveis, já nela   -> esconde-as e devolve a Mover
-            // Assim arrastá-las é sempre um acto deliberado. Antes bastava ter
-            // a Mover activa, que é a ferramenta com que se trabalha o dia todo.
-            if (i == 8) {
-                if (!modoCartaz) {
-                    if (!showGuides) { showGuides = true; selectedModule = FERRAMENTA_GUIAS; selectedObjects = []; }
-                    else if (selectedModule !== FERRAMENTA_GUIAS) { selectedModule = FERRAMENTA_GUIAS; selectedObjects = []; }
-                    else { showGuides = false; selectedModule = -2; }
-                    guardarGuias();
-                }
-                return;
-            }
-            if (i == 9) { fitToScreen(); return; }
-            if (i == 10) { undo(); return; }
-            if (i == 11) { redo(); return; }
+            if (i == 3) { escolherLupa(); zCarregado = null; return; }   // de vez, mesmo com o Z em baixo
+            if (i == 4) { isMirrorModeV = !isMirrorModeV; return; }
+            if (i == 5) { isMirrorModeH = !isMirrorModeH; return; }
+            if (i == 6) { fitToScreen(); return; }
+            if (i == 7) { undo(); return; }
+            if (i == 8) { redo(); return; }
         }
     }
 
-    // 1b. Setas de rotação (dentro da caixa do ângulo) e o Flip, a seguir a ela
-    if (dentroDe(btnRodarEsq)) { rodarPelasSetas(-1); return; }
-    if (dentroDe(btnRodarDir)) { rodarPelasSetas(1); return; }
-    if (dentroDe(btnFlip)) { flipCompositionHorizontal(); return; }   // a função recusa no Free e sem tela
+    // 1b. Setas de rotação (dentro da caixa do ângulo). As guias, os centros e o
+    // Flip estão na barra por baixo de cada folha.
+    if (dentroDe(btnRodarEsq)) { if (!parada) rodarPelasSetas(-1); return; }
+    if (dentroDe(btnRodarDir)) { if (!parada) rodarPelasSetas(1); return; }
 
     // 2. Clique Linha 3: Módulos
     var ordemMods = ordemDosModulos();
@@ -5499,6 +9553,7 @@ function checkTopBarClick() {
         var i = ordemMods[pos];
         var mx = toolStartX + (pos * toolGapX);
         if (mouseX > mx - tBoxSize / 2 && mouseX < mx + tBoxSize / 2 && mouseY > my - tBoxSize / 2 && mouseY < my + tBoxSize / 2) {
+            if (parada) return;
             selectedModule = i; currentRotation = 0; selectedObjects = []; return;
         }
     }
@@ -5520,18 +9575,23 @@ function checkTopBarClick() {
     if (mouseY > ly - styleBtnH / 2 && mouseY < ly + styleBtnH / 2) {
         // Modo [LETTERPRESS | FREE]
         if (mouseX > cxs[0] - styleBtnW / 2 && mouseX < cxs[0] + styleBtnW / 2) {
-            definirModo(mouseX >= cxs[0]); return;   // metade direita = livre
+            if (!parada) definirModo(mouseX >= cxs[0]);   // metade direita = livre
+            return;
         }
         // Tema [FILL | DOTTED]
         if (mouseX > cxs[1] - styleBtnW / 2 && mouseX < cxs[1] + styleBtnW / 2) {
             setVisualTheme(mouseX < cxs[1] ? 'fill' : 'dotted'); return;
         }
-        // Grelha [LINES | DOTS]
+        // Grelha [«GRID» ‖ LINE | DOT ‖ OLHO]; a palavra não faz nada (drawControloDaGrelha).
         if (mouseX > cxs[2] - styleBtnW / 2 && mouseX < cxs[2] + styleBtnW / 2) {
-            currentGridStyle = mouseX < cxs[2] ? 'lines' : 'dots'; return;
+            var parteG = parada ? 0 : parteDaGrelha(cxs[2], styleBtnW);
+            if (parteG === 1) currentGridStyle = 'lines';
+            if (parteG === 2) currentGridStyle = 'dots';
+            if (parteG === 3) showSmallGrid = !showSmallGrid;
+            return;
         }
         // Folha [F1 | F2 | F3 ‖ AO ALTO | DEITADA ‖ PAPEL A]
-        var seg = (mouseX > cxFolha - folhaW / 2 && mouseX < cxFolha + folhaW / 2)
+        var seg = (!parada && mouseX > cxFolha - folhaW / 2 && mouseX < cxFolha + folhaW / 2)
                 ? segmentoDaFolha(cxFolha, folhaW) : -1;
         if (seg === 5) { showPapelA = !showPapelA; return; }
         if (seg >= 0 && seg < 3) {
@@ -5562,17 +9622,14 @@ function checkTopBarClick() {
 
     // 4. Botões da Direita (Exportações)
     var rightMargin = width - (35 * globalScale);
-    if (dentroDe(btnImport)) {
+    if (dentroDe(btnProjectos)) {
         fecharMenu();
-        // No iPad, a janela de escolher ficheiro só abre no FIM do toque; aberta
-        // no início, o Safari recusava-a e o Import não fazia nada.
-        if (toque.ativo) toque.importar = true;
-        else importProjectJSON();
-        return;
-    }
-    if (dentroDe(btnClear)) {
-        if (menuDeQuem === 'clear') { fecharMenu(); return; }
-        abrirMenu('clear', itensLimpar(), btnClear.x + btnClear.w / 2, btnClear.y + btnClear.h / 2 + 6 * globalScale);
+        // Num toque, só quando o dedo levanta: a página dos projectos não se
+        // abre debaixo dele. (Na consulta é o Import, e a janela de escolher o
+        // ficheiro também só abre no FIM do toque: no início, o Safari
+        // recusava-a e o botão não fazia nada.)
+        if (toque.ativo) toque.projectos = true;
+        else irParaProjectos();
         return;
     }
     if (dentroDe(btnExport)) {
@@ -5614,6 +9671,9 @@ function checkSidebarClick() {
                 if (shiftNoClique) {
                     letraReferencia = (letraReferencia === characters[i]) ? null : characters[i];
                 } else {
+                    // Com a Preview alphabet aberta, a letra escolhida aparece
+                    // logo: a vista fecha, também na letra que já estava aberta.
+                    if (showAlphabetPreview) fecharPreviewAlfabeto();
                     escolherTela(characters[i]);
                 }
                 return;
@@ -5658,20 +9718,22 @@ function drawUI() {
     var toolStartX = 30 * globalScale;
     var ty = LINHA_FERRAMENTAS * globalScale;
     var my = LINHA_MODULOS * globalScale;
+    // Com a Preview alphabet aberta, as ferramentas, os módulos e os controlos da
+    // folha ficam a cinzento, sem escolha à vista, realce nem dica (ver PREVIEW
+    // ALPHABET e o checkTopBarClick); fechada, voltam como estavam.
+    var parada = showAlphabetPreview;
 
     // --- LINHA 2: FERRAMENTAS ---
+    // Pela ordem das colunas (COLUNAS_DOS_BOTOES): as quatro ferramentas, as
+    // simetrias, o Fit, e o Undo e o Redo, que ficam a seguir à rotação (pedido
+    // do Ângelo, 30/Nov).
     var toolsList = [
         { img: toolIcons.mover, active: selectedModule == -2, color: [0, 200, 0], tip: "Move / Select" },
         { img: toolIcons.limpar, active: selectedModule == -1, color: [255, 50, 50], tip: "Eraser" },
         { img: toolIcons.moverTela, active: selectedModule == -3, color: [200, 150, 0], tip: "Pan Camera" },
+        { img: toolIcons.lupa, active: selectedModule == -4, color: [200, 150, 0], tip: "Zoom", lupa: true },
         { img: toolIcons.espelhoV, active: isMirrorModeV, color: [0, 200, 100], tip: "Vertical Symmetry" },
         { img: toolIcons.espelhoH, active: isMirrorModeH, color: [0, 200, 100], tip: "Horizontal Symmetry" },
-        { img: toolIcons.grelhaMenor, active: showSmallGrid, color: [150, 150, 150], tip: "Toggle Grid" },
-        { img: toolIcons.centroV, active: showCenterV, color: [150, 50, 255], tip: "Vertical Center" },
-        { img: toolIcons.centroH, active: showCenterH, color: [150, 50, 255], tip: "Horizontal Center" },
-        // Aceso quando a ferramenta está escolhida, como as outras três — que as
-        // guias estejam à vista vê-se nas próprias linhas, não faz falta aqui.
-        { img: toolIcons.guias, active: selectedModule === FERRAMENTA_GUIAS && !modoCartaz, color: [200, 100, 150], tip: "Typographic Guides", desativado: modoCartaz },
         { img: toolIcons.enquadrar, active: false, color: [100, 100, 100], tip: "Fit to Screen" },
         { img: toolIcons.voltar, active: false, color: [100, 100, 100], tip: "Undo" },
         { img: toolIcons.avancar, active: false, color: [100, 100, 100], tip: "Redo" }
@@ -5679,72 +9741,39 @@ function drawUI() {
 
     rectMode(CENTER); imageMode(CENTER);
     for (var i = 0; i < toolsList.length; i++) {
-        var tx = toolStartX + (i * toolGapX);
-        var t = toolsList[i];
-        var isH = !t.desativado && (mouseX > tx - tBoxSize / 2 && mouseX < tx + tBoxSize / 2 && mouseY > ty - tBoxSize / 2 && mouseY < ty + tBoxSize / 2);
+        var tx = toolStartX + (COLUNAS_DOS_BOTOES[i] * toolGapX);
+        var t = toolsList[i], activa = t.active && !parada;
+        var isH = !parada && (mouseX > tx - tBoxSize / 2 && mouseX < tx + tBoxSize / 2 && mouseY > ty - tBoxSize / 2 && mouseY < ty + tBoxSize / 2);
         if (isH) { activeTooltip = t.tip; tooltipX = tx; tooltipY = ty + tBoxSize / 2 + 15 * globalScale; }
-        fill(t.desativado ? 252 : (t.active ? color(t.color[0], t.color[1], t.color[2], 30) : (isH ? 235 : 249)));
-        stroke(t.desativado ? 246 : (t.active ? color(t.color[0], t.color[1], t.color[2]) : 238));
+        fill(activa ? color(t.color[0], t.color[1], t.color[2], 30) : (isH ? 235 : 249));
+        stroke(activa ? color(t.color[0], t.color[1], t.color[2]) : 238);
         strokeWeight(0.75); rect(tx, ty, tBoxSize, tBoxSize, 6 * globalScale);
-        // Desativado: o ícone esmorece, para se ver que não está disponível.
-        if (t.img) {
-            if (t.desativado) tint(255, 55);   // opacidade, não cinzento
-            else tint(t.active ? color(t.color[0], t.color[1], t.color[2]) : (isH ? 40 : 80));
+        if (t.lupa && !iconeCarregado(t.img)) {
+            // O lupa.svg não chegou: a mesma forma, desenhada.
+            push(); noFill(); stroke(parada ? CINZENTO_PARADO : (isH ? 40 : 80)); strokeWeight(1.3 * globalScale);
+            circle(tx - 1.5 * globalScale, ty - 1.5 * globalScale, 12.5 * globalScale);
+            line(tx + 3 * globalScale, ty + 3 * globalScale, tx + 7.5 * globalScale, ty + 7.5 * globalScale); pop();
+        } else if (t.img) {
+            // Os ícones são pretos, e só a transparência os esbate (ver desenharIconeDaPasta).
+            if (parada) tint(255, ALPHA_PARADO);
+            else tint(activa ? color(t.color[0], t.color[1], t.color[2]) : (isH ? 40 : 80));
             image(t.img, tx, ty, 20 * globalScale, 20 * globalScale); noTint();
         }
     }
 
-    // --- SLIDER, ROTAÇÃO E FLIP (LINHA 2) ---
-    var sliderBoxCX = toolStartX + (14 * toolGapX);
-    var sliderBoxW = (4 * toolGapX) + tBoxSize;
-
-    // Hover calculado antes de desenhar a caixa, para ela poder reagir
-    // como os restantes botões da barra (235 em hover, 249 normal).
-    var isHoverSlider = !showShortcutsModal && (mouseX > uiSlider.x - 10 && mouseX < uiSlider.x + uiSlider.w + 10 && mouseY > ty - 17 * globalScale && mouseY < ty + 17 * globalScale);
-
-    fill(isHoverSlider || isDraggingSlider ? 235 : 249); stroke(238); strokeWeight(0.75);
-    rect(sliderBoxCX, ty, sliderBoxW, tBoxSize, 6 * globalScale);
-
-    // O NOSSO NOVO SLIDER DESENHADO EM JS VETORIAL
-    var trackY = ty;
-    // Fundo da Calha
-    fill(208); noStroke(); rectMode(CENTER);
-    rect(sliderBoxCX, trackY, uiSlider.w, 4 * globalScale, 2 * globalScale);
-
-    // Onde a bolinha está agora (matemática exata)
-    var thumbX = map(tileSize, uiSlider.min, uiSlider.max, uiSlider.x, uiSlider.x + uiSlider.w);
-    var fillW = thumbX - uiSlider.x;
-
-    // Calha preenchida de azul (da esquerda até à bolinha)
-    if (fillW > 0) {
-        rectMode(CORNER); fill(0, 200, 0);
-        rect(uiSlider.x, trackY - 2 * globalScale, fillW, 4 * globalScale, 2 * globalScale);
-        rectMode(CENTER);
-    }
-
-    // Bolinha
-    fill(0, 200, 0);
-    if (isHoverSlider || isDraggingSlider) { stroke(140, 225, 140); strokeWeight(0.75); } else { noStroke(); }
-    circle(thumbX, trackY, 12 * globalScale);
-
-    if (isHoverSlider || isDraggingSlider) {
-        activeTooltip = "Scale: " + tileSize;
-        tooltipX = sliderBoxCX; tooltipY = ty + tBoxSize / 2 + 15 * globalScale;
-    }
-
-    // A CAIXA DA ROTAÇÃO (Mantém-se igual)
-    var rotBoxW = (2 * toolGapX) + tBoxSize;
-    var rotBoxCX = toolStartX + (18 * toolGapX);
+    // --- A CAIXA DA ROTAÇÃO (LINHA 2), logo a seguir ao Fit ---
+    var rotBoxW = ((COLUNAS_DA_ROTACAO - 1) * toolGapX) + tBoxSize;
+    var rotBoxCX = toolStartX + (COLUNA_DA_ROTACAO * toolGapX);
     fill(249); stroke(238); strokeWeight(0.75); rect(rotBoxCX, ty, rotBoxW, tBoxSize, 6 * globalScale);
 
     noStroke();
     // O indicador mostra o ângulo do que está prestes a ser afetado:
     // com um módulo escolhido, a rotação com que vai ser colocado;
-    // com a ferramenta Mover, a rotação já aplicada à seleção.
+    // com a ferramenta Mover (ou a lupa), a rotação já aplicada à seleção.
     var anguloRot = null;
     if (selectedModule >= 0) {
         anguloRot = currentRotation * 90;
-    } else if (selectedModule == -2 && selectedObjects.length > 0) {
+    } else if (selecaoActiva()) {
         // Lido da própria peça (tal como o punho), para nunca divergirem
         anguloRot = ((((selectedObjects[0].rot % 4) + 4) % 4)) * 90;
     }
@@ -5762,7 +9791,7 @@ function drawUI() {
     btnRodarEsq.w = btnRodarDir.w = setaTam + 10 * globalScale;
     btnRodarEsq.h = btnRodarDir.h = tBoxSize;
 
-    var podeRodar = (anguloRot !== null);
+    var podeRodar = (anguloRot !== null) && !parada;
     var sobreEsq = podeRodar && !showShortcutsModal && dentroDe(btnRodarEsq);
     var sobreDir = podeRodar && !showShortcutsModal && dentroDe(btnRodarDir);
 
@@ -5776,37 +9805,27 @@ function drawUI() {
     }
 
     if (toolIcons.rodarEsq) {
-        tint(!podeRodar ? 205 : (sobreEsq ? color(0, 150, 0) : color(0, 200, 0)));
+        if (parada) tint(255, ALPHA_PARADO);
+        else tint(!podeRodar ? 205 : (sobreEsq ? color(0, 150, 0) : color(0, 200, 0)));
         image(toolIcons.rodarEsq, btnRodarEsq.x, ty, setaTam, setaTam);
         noTint();
     }
     if (toolIcons.rodarDir) {
-        tint(!podeRodar ? 205 : (sobreDir ? color(0, 150, 0) : color(0, 200, 0)));
+        if (parada) tint(255, ALPHA_PARADO);
+        else tint(!podeRodar ? 205 : (sobreDir ? color(0, 150, 0) : color(0, 200, 0)));
         image(toolIcons.rodarDir, btnRodarDir.x, ty, setaTam, setaTam);
         noTint();
     }
 
-    fill(podeRodar ? [0, 200, 0] : 150); textAlign(CENTER, CENTER); textSize(11 * globalScale); textStyle(BOLD);
+    fill(podeRodar ? [0, 200, 0] : (parada ? CINZENTO_PARADO : 150)); textAlign(CENTER, CENTER); textSize(11 * globalScale); textStyle(BOLD);
     text(podeRodar ? anguloRot + "º" : "--", rotBoxCX, ty);
     textStyle(NORMAL);
 
     if (sobreEsq) { activeTooltip = "Rotate left"; tooltipX = btnRodarEsq.x; tooltipY = ty + tBoxSize / 2 + 15 * globalScale; }
     if (sobreDir) { activeTooltip = "Rotate right"; tooltipX = btnRodarDir.x; tooltipY = ty + tBoxSize / 2 + 15 * globalScale; }
 
-    // FLIP, logo a seguir à rotação: também vira a composição. Só no modo
-    // Letterpress — no Free fica esbatido, como as guias no cartaz.
-    btnFlip.w = tBoxSize; btnFlip.h = tBoxSize;
-    btnFlip.x = toolStartX + (20 * toolGapX); btnFlip.y = ty;
-    var flipDesativado = isOverlapMode || telaPorEscolher;   // sem tela à vista, virava uma letra escondida
-    var isFlipH = !flipDesativado && !showShortcutsModal && dentroDe(btnFlip);
-    push();
-    fill(flipDesativado ? 252 : (isFlipH ? 235 : 249)); stroke(flipDesativado ? 246 : 238); strokeWeight(0.75);
-    rect(btnFlip.x, btnFlip.y, btnFlip.w, btnFlip.h, 6 * globalScale);
-    noStroke(); fill(flipDesativado ? 200 : (isFlipH ? 40 : 80));
-    textAlign(CENTER, CENTER); textSize(10.5 * globalScale); textStyle(BOLD);
-    text("Flip", btnFlip.x, btnFlip.y);
-    pop();
-    if (isFlipH) { activeTooltip = "Flip Horizontal Composition"; tooltipX = btnFlip.x; tooltipY = ty + tBoxSize / 2 + 15 * globalScale; }
+    // (O Flip, que vinha aqui, a seguir à rotação, está desde 30/Nov na barra
+    // por baixo de cada folha: ver geometriaDosRodapes.)
 
     // --- LINHA 3: MÓDULOS ---
     // Com zoom alto, a imagem do módulo tem mais de mil píxeis e aqui fica com
@@ -5817,15 +9836,20 @@ function drawUI() {
     for (var pos = 0; pos < ordemMods.length; pos++) {
         var i = ordemMods[pos];
         var mx = toolStartX + (pos * toolGapX);
-        var isH = (mouseX > mx - tBoxSize / 2 && mouseX < mx + tBoxSize / 2 && mouseY > my - tBoxSize / 2 && mouseY < my + tBoxSize / 2);
+        var isH = !parada && (mouseX > mx - tBoxSize / 2 && mouseX < mx + tBoxSize / 2 && mouseY > my - tBoxSize / 2 && mouseY < my + tBoxSize / 2);
+        var escolhido = !parada && selectedModule == i;
         if (isH) { activeTooltip = etiquetaDoModulo(i); tooltipX = mx; tooltipY = my + tBoxSize / 2 + 15 * globalScale; }
-        fill(selectedModule == i ? [215, 245, 210] : (isH ? 235 : 249));
-        stroke(selectedModule == i ? [0, 200, 0] : 238);
+        fill(escolhido ? [215, 245, 210] : (isH ? 235 : 249));
+        stroke(escolhido ? [0, 200, 0] : 238);
         strokeWeight(0.75); rect(mx, my, tBoxSize, tBoxSize, 6 * globalScale);
         var dims = getModuleDims(i); var maxD = max(dims.len, dims.wid);
         // A folga à volta do ícone escala com a caixa: fixa em 10 px, num
-        // telemóvel deixava os módulos da paleta com 2 px.
+        // telemóvel deixava os módulos da paleta com 2 px. A transparência vai
+        // no canvas, e não no tint: ele fazia uma cópia de cada módulo, com a
+        // resolução toda, a cada frame.
+        drawingContext.globalAlpha = parada ? ALPHA_PARADO / 255 : 1;
         if (modules[i]) image(modules[i], mx, my, (dims.len / maxD) * (tBoxSize - 10 * globalScale), (dims.wid / maxD) * (tBoxSize - 10 * globalScale));
+        drawingContext.globalAlpha = 1;
     }
     drawingContext.imageSmoothingQuality = qualidadeAntes;
 
@@ -5842,15 +9866,22 @@ function drawUI() {
     var folhaW = (4 * toolGapX) + tBoxSize;
     var cxFolha = toolStartX + (14 * toolGapX);
 
-    drawSegmentedControl(cx0, ly, styleBtnW, styleBtnH, ["Letterpress", "Free"], isOverlapMode ? 1 : 0);
+    drawSegmentedControl(cx0, ly, styleBtnW, styleBtnH, ["Letterpress", "Free"], isOverlapMode ? 1 : 0, parada);
     drawSegmentedControl(cx1, ly, styleBtnW, styleBtnH, ["Fill", "Dot"], currentVisualTheme === 'fill' ? 0 : 1);
-    drawSegmentedControl(cx2, ly, styleBtnW, styleBtnH, ["Line grid", "Dot grid"], currentGridStyle === 'lines' ? 0 : 1);
-    drawControloDaFolha(cxFolha, ly, folhaW, styleBtnH);
+    drawControloDaGrelha(cx2, ly, styleBtnW, styleBtnH, parada);
+    drawControloDaFolha(cxFolha, ly, folhaW, styleBtnH, parada);
 
-    if (mouseY > ly - styleBtnH / 2 && mouseY < ly + styleBtnH / 2 && !showShortcutsModal) {
+    if (mouseY > ly - styleBtnH / 2 && mouseY < ly + styleBtnH / 2 && !showShortcutsModal && !parada) {
         if (mouseX > cx0 - styleBtnW / 2 && mouseX < cx0 + styleBtnW / 2) {
             activeTooltip = mouseX < cx0 ? "Letterpress mode — modules cannot overlap" : "Free mode — modules can overlap";
             tooltipX = mouseX < cx0 ? cx0 - styleBtnW / 4 : cx0 + styleBtnW / 4;
+            tooltipY = ly + styleBtnH / 2 + 15 * globalScale;
+        }
+        if (mouseX > cx2 - styleBtnW / 2 && mouseX < cx2 + styleBtnW / 2 && parteDaGrelha(cx2, styleBtnW) === 3) {
+            // O que o clique vai fazer, como no olho das guias (dicaDasGuias).
+            var limitesG = limitesDaGrelha(cx2, styleBtnW);
+            activeTooltip = showSmallGrid ? "Hide grid" : "Show grid";
+            tooltipX = (limitesG[3] + limitesG[4]) / 2;
             tooltipY = ly + styleBtnH / 2 + 15 * globalScale;
         }
         if (mouseX > cxFolha - folhaW / 2 && mouseX < cxFolha + folhaW / 2) {
@@ -5870,33 +9901,41 @@ function drawUI() {
 
     // --- 4. BOTÕES DA DIREITA (DESENHO) ---
     var rightMargin = width - (35 * globalScale);
-    // --- CANTO DIREITO: limpar, exportar e importar ---
+    // --- CANTO DIREITO: exportar e importar (o Clear saiu a 1/Dez) ---
     // Alinhados à direita do ecrã. Mas nunca mais perto do que 11 do conteúdo
     // à esquerda — o mesmo intervalo que separa dois módulos entre si. Quando
     // deixa de haver espaço, param de encolher a distância e encostam a esse
     // mínimo em vez de colarem aos módulos.
     var larguraMenu = LARGURA_BOTAO_MENU * globalScale;
     var fimDaPaleta = toolStartX + (modules.length - 1) * toolGapX + tBoxSize / 2;
-    var fimDasFerramentas = btnFlip.x + tBoxSize / 2;
+    var fimDasFerramentas = fimDaLinhaDasFerramentas() * globalScale;   // o Redo, desde 30/Nov
     var fimDosModos = cxFolha + folhaW / 2;
     var limiteEsquerdo = max(fimDaPaleta, fimDasFerramentas, fimDosModos) + 11 * globalScale;
 
-    var esquerdaBotoes = max(width - 35 * globalScale + tBoxSize / 2 - larguraMenu, limiteEsquerdo);
+    // A 13 da borda direita, como a coluna das notas por baixo (desde 1/Dez;
+    // era a 18).
+    var esquerdaBotoes = max(width - MARGEM_DA_JANELA * globalScale - larguraMenu, limiteEsquerdo);
     var bordaDir = esquerdaBotoes + larguraMenu;
 
-    // Empilhados nas três linhas da barra, todos com a mesma forma. O Import
-    // não leva a seta de menu, porque não abre menu, executa. Leva no mesmo
-    // sítio um sinal de importar, para os três ficarem equilibrados.
-    btnClear.w = larguraMenu; btnClear.h = tBoxSize;
-    btnClear.x = bordaDir - larguraMenu / 2; btnClear.y = LINHA_MODOS * globalScale;
+    // Empilhados nas duas primeiras linhas da barra, com a mesma forma. O
+    // Projects (7/Dez) não leva a seta de menu, porque não abre menu: leva no
+    // mesmo sítio os quatro quadrados da página dos projectos, que é o que
+    // abre. O nome do projecto aberto vai por baixo, na terceira linha. Até aí
+    // era o Import, que passou para essa página (um ficheiro entra sempre como
+    // mais um projecto); na consulta, que não tem projectos, continua a ser ele.
+    // Até à noite de 1/Dez havia um terceiro, o Clear, na primeira linha. Saiu
+    // com a nova forma de apagar (pedido do Ângelo: as versões, as camadas, os
+    // cartazes e os projectos têm cada um o seu lixo).
     btnExport.w = larguraMenu; btnExport.h = tBoxSize;
-    btnExport.x = bordaDir - larguraMenu / 2; btnExport.y = LINHA_FERRAMENTAS * globalScale;
-    btnImport.w = larguraMenu; btnImport.h = tBoxSize;
-    btnImport.x = bordaDir - larguraMenu / 2; btnImport.y = LINHA_MODULOS * globalScale;
+    btnExport.x = bordaDir - larguraMenu / 2; btnExport.y = LINHA_MODOS * globalScale;
+    btnProjectos.w = larguraMenu; btnProjectos.h = tBoxSize;
+    btnProjectos.x = bordaDir - larguraMenu / 2; btnProjectos.y = LINHA_FERRAMENTAS * globalScale;
 
-    desenharBotaoMenu(btnClear, 'Clear', menuDeQuem === 'clear', true, 'seta');
     desenharBotaoMenu(btnExport, 'Export', menuDeQuem === 'export', false, 'seta');
-    desenharBotaoMenu(btnImport, 'Import', false, false, 'importar');
+    if (MODO_CONSULTA) desenharBotaoMenu(btnProjectos, 'Import', false, false, 'importar');
+    else desenharBotaoMenu(btnProjectos, 'Projects', false, false, 'projectos');
+    var dicaDoNome = desenharNomeDoProjecto();
+    if (dicaDoNome) { activeTooltip = dicaDoNome.texto; tooltipX = dicaDoNome.x; tooltipY = dicaDoNome.y; }
 
     // --- BARRA LATERAL (ALFABETO EM SCROLL) ---
     fill(249); noStroke(); rectMode(CORNER); rect(0, topBarHeight, sidebarWidth, height - topBarHeight);
@@ -5916,14 +9955,17 @@ function drawUI() {
     var charTop = getCharTop();
     var availableHForChars = effectiveBottom - charTop - bottomPanelH;
     var charRows = Math.ceil(characters.length / 3);
-    // A lista rola até revelar o botão da palavra, que fecha o alfabeto.
-    var maxScroll = max(0, (charRows * charGapY + charGapY + 20 * globalScale) - availableHForChars);
+    // A lista rola até revelar os botões que fecham o alfabeto: a Preview word
+    // e a Preview alphabet (desde 6/Dez), duas linhas a mais. O Delete entire
+    // alphabet, que era a terceira, saiu a 7/Dez (pedido do Ângelo: apaga-se o
+    // projecto, na página dos projectos).
+    var maxScroll = max(0, (charRows * charGapY + 2 * charGapY + 20 * globalScale) - availableHForChars);
     alphabetScrollY = constrain(alphabetScrollY, 0, maxScroll);
     var charStartY = charTop + 18 * globalScale - alphabetScrollY;
 
     // Em modo cartaz não há letras para escolher: a lista inteira desaparece,
     // e o lugar dela passa a ser dos cartazes.
-    if (modoCartaz) { btnPreview.visivel = false; }
+    if (modoCartaz) { btnPreview.visivel = false; btnPreviewAlfabeto.visivel = false; }
 
     push(); drawingContext.save(); drawingContext.beginPath(); drawingContext.rect(0, charTop, sidebarWidth, availableHForChars); drawingContext.clip();
     if (modoCartaz) {
@@ -5939,11 +9981,14 @@ function drawUI() {
         }
     }
     textSize(12 * globalScale); textStyle(NORMAL); rectMode(CENTER);
+    // A casa realçada é a da letra aberta, seja qual for a versão dela; a
+    // miniatura de cada casa é a da versão LIGADA da letra.
+    var letraAberta = letraDaTela(currentChar);
     for (var i = 0; !modoCartaz && i < characters.length; i++) {
         var col = i % 3; var row = floor(i / 3); var x = toolStartX + (col * toolGapX); var y = charStartY + (row * charGapY);
         if (y > charTop - cSize && y < effectiveBottom - bottomPanelH + cSize) {
             var isH = pairaLivre() && (mouseX > x - cSize / 2 && mouseX < x + cSize / 2 && mouseY > y - cSize / 2 && mouseY < y + cSize / 2 && mouseY > topBarHeight && mouseY < effectiveBottom - bottomPanelH);
-            if (characters[i] == currentChar && !telaPorEscolher) { fill(220); stroke([0, 200, 0]); strokeWeight(0.75); } else if (characters[i] === letraReferencia) { fill(isH ? 235 : 249); stroke(120); strokeWeight(0.75); } else if (isH) { fill(235); stroke(238); strokeWeight(0.75); } else { fill(249); stroke(238); strokeWeight(0.75); }
+            if (characters[i] === letraAberta && !telaPorEscolher) { fill(220); stroke([0, 200, 0]); strokeWeight(0.75); } else if (characters[i] === letraReferencia) { fill(isH ? 235 : 249); stroke(120); strokeWeight(0.75); } else if (isH) { fill(235); stroke(238); strokeWeight(0.75); } else { fill(249); stroke(238); strokeWeight(0.75); }
             // A paira, anuncia o gesto; com o Shift já em baixo, anuncia o que
             // vai acontecer. Estando escondida até se carregar no Shift, a letra
             // de referência não se descobria sem ler o manual.
@@ -5961,7 +10006,10 @@ function drawUI() {
                 tooltipX = sidebarWidth + 90 * globalScale; tooltipY = y;
             }
             rect(x, y, cSize, cSize, 4 * globalScale);
-            if (isGridEmpty(characters[i])) { noStroke(); fill((characters[i] == currentChar && !telaPorEscolher) ? 0 : (isH ? 80 : 150)); text(characters[i], x, y); } else { drawThumbnail(characters[i], x - cSize / 2 + 2 * globalScale, y - cSize / 2 + 2 * globalScale, cSize - 4 * globalScale); }
+            var ligadaDaCasa = telaLigada(characters[i]);
+            // Vazia pelo mesmo leitor que desenha (a aberta lê-se do tabuleiro):
+            // ligar a versão em que se está mostrava a casa vazia.
+            if (objectosDaTela(ligadaDaCasa, true).length === 0) { noStroke(); fill((characters[i] === letraAberta && !telaPorEscolher) ? 0 : (isH ? 80 : 150)); text(characters[i], x, y); } else { drawThumbnail(ligadaDaCasa, x - cSize / 2 + 2 * globalScale, y - cSize / 2 + 2 * globalScale, cSize - 4 * globalScale); }
         }
     }
     // BOTÃO DA PALAVRA: última coisa da lista, logo abaixo do 789. Como vive
@@ -5969,11 +10017,11 @@ function drawUI() {
     btnPreview.w = (2 * toolGapX) + cSize; btnPreview.h = 30 * globalScale;
     btnPreview.x = toolStartX + toolGapX;
     btnPreview.y = charStartY + charRows * charGapY;
-    btnPreview.visivel = !modoCartaz &&
-                         (btnPreview.y - btnPreview.h / 2 > charTop &&
-                          btnPreview.y + btnPreview.h / 2 < effectiveBottom - bottomPanelH);
+    // Responde com pelo menos metade à vista (ver naParteAVista).
+    btnPreview.yMin = charTop; btnPreview.yMax = effectiveBottom - bottomPanelH;
+    btnPreview.visivel = !modoCartaz && btnPreview.y > btnPreview.yMin && btnPreview.y < btnPreview.yMax;
 
-    var sobrePreview = !showShortcutsModal && btnPreview.visivel && dentroDe(btnPreview) && pairaLivre();
+    var sobrePreview = !showShortcutsModal && btnPreview.visivel && naParteAVista(btnPreview) && pairaLivre();
     push(); rectMode(CENTER);
     if (!modoCartaz) {
     fill(showWordPreview ? [220, 255, 220] : (sobrePreview ? 235 : 249));
@@ -5987,6 +10035,31 @@ function drawUI() {
     if (sobrePreview) {
         activeTooltip = "See your letters together";
         tooltipX = sidebarWidth + 80 * globalScale; tooltipY = btnPreview.y;
+    }
+    // PREVIEW ALPHABET (desde 6/Dez): logo abaixo da Preview word, com a mesma
+    // forma, e verde enquanto a vista está aberta (ver PREVIEW ALPHABET).
+    btnPreviewAlfabeto.w = btnPreview.w; btnPreviewAlfabeto.h = 30 * globalScale;
+    btnPreviewAlfabeto.x = btnPreview.x;
+    btnPreviewAlfabeto.y = btnPreview.y + btnPreview.h / 2 + 8 * globalScale + btnPreviewAlfabeto.h / 2;
+    btnPreviewAlfabeto.yMin = charTop; btnPreviewAlfabeto.yMax = effectiveBottom - bottomPanelH;
+    btnPreviewAlfabeto.visivel = !modoCartaz && btnPreviewAlfabeto.y > btnPreviewAlfabeto.yMin && btnPreviewAlfabeto.y < btnPreviewAlfabeto.yMax;
+    var sobrePreviewAlfabeto = !showShortcutsModal && btnPreviewAlfabeto.visivel && naParteAVista(btnPreviewAlfabeto) && pairaLivre();
+    if (!modoCartaz) {
+        push(); rectMode(CENTER);
+        fill(showAlphabetPreview ? [220, 255, 220] : (sobrePreviewAlfabeto ? 235 : 249));
+        stroke(showAlphabetPreview ? [0, 150, 0] : 238); strokeWeight(0.75);
+        rect(btnPreviewAlfabeto.x, btnPreviewAlfabeto.y, btnPreviewAlfabeto.w, btnPreviewAlfabeto.h, 6 * globalScale);
+        noStroke(); fill(showAlphabetPreview ? [0, 150, 0] : (sobrePreviewAlfabeto ? 80 : 150));
+        textAlign(CENTER, CENTER); textSize(9.5 * globalScale); textStyle(BOLD);
+        text('Preview alphabet', btnPreviewAlfabeto.x, btnPreviewAlfabeto.y);
+        textStyle(NORMAL); pop();
+    }
+    if (sobrePreviewAlfabeto) {
+        activeTooltip = "See the whole alphabet at once";
+        push(); textSize(10 * globalScale);
+        tooltipX = sidebarWidth + 8 * globalScale + (textWidth(activeTooltip) + 16 * globalScale) / 2;
+        pop();
+        tooltipY = btnPreviewAlfabeto.y;
     }
 
     drawingContext.restore(); pop();
@@ -6064,6 +10137,7 @@ var MANUAL = [
     { t: 'li', s: 'Drag the side list, or this guide, with one finger to scroll it. A tap opens; a drag only scrolls', tactil: true },
     { t: 'li', s: 'Hold a letter in the side list to pin it as the reference letter, drawn faded underneath. Hold it again to unpin it — on a computer this is Shift-click', tactil: true },
     { t: 'li', s: 'In Poster mode, rename a poster with the middle button below the list — double-clicking is for the mouse', tactil: true },
+    { t: 'li', s: 'Tap another version of a letter to work on it, and tap its switch to use it. Dragging over it does nothing; two fingers still zoom', tactil: true },
 
     { t: 'h', s: 'The bar at the bottom', tactil: true },
     { t: 'li', s: 'Stands in for the keyboard: Select all, Shift, Copy, Cut, Paste, Paste in place, Duplicate, Delete, Group and Ungroup. The ones that do not apply yet are greyed out', tactil: true },
@@ -6128,7 +10202,7 @@ var MANUAL = [
     { t: 'li', s: 'Cut, Copy, Paste, Paste in place, Duplicate, Delete, Group, Ungroup and Select all do the same as their keyboard shortcuts. The ones that do not apply are greyed out' },
     { t: 'li', s: 'Right-clicking a module that is not selected selects it first, with its group. Right-clicking an empty spot keeps the selection' },
     { t: 'li', s: 'Paste centres the copy where you right-clicked' },
-    { t: 'li', s: 'Center horizontally on artboard and Center vertically on artboard move the selection to the middle of the artboard, one direction at a time' },
+    { t: 'li', s: 'Centre horizontally on artboard and Centre vertically on artboard move the selection to the middle of the artboard, one direction at a time' },
     { t: 'li', s: 'They are kept apart because a letter almost always only wants the horizontal one: the vertical one moves it off its baseline' },
     { t: 'li', s: 'When the exact middle falls halfway across a cell, the selection stops half a cell to the left, or above' },
 
@@ -6140,7 +10214,7 @@ var MANUAL = [
     { t: 'h', s: 'Pan camera', ic: 'moverTela' },
     { t: 'li', s: 'Drag the artboard around' },
     { t: 'sc', k: 'Space + Drag', s: 'Pan the artboard' },
-    { t: 'sc', k: 'C', s: 'Center the coordinates (0,0)' },
+    { t: 'sc', k: 'C', s: 'Centre the coordinates (0,0)' },
 
     { t: 'h', s: 'Vertical & horizontal symmetry', ic: ['espelhoV', 'espelhoH'] },
     { t: 'li', s: 'Speeds up drawing symmetrical letters \u2014 vertically, horizontally or on both axes \u2014 by mirroring every module automatically' },
@@ -6166,16 +10240,16 @@ var MANUAL = [
     { t: 'li', s: 'Show or hide the grid' },
     { t: 'sc', k: 'G', s: 'Toggle grids on / off' },
 
-    { t: 'h', s: 'Vertical center', ic: 'centroV' },
+    { t: 'h', s: 'Vertical centre', ic: 'centroV' },
     { t: 'li', s: 'Show or hide a vertical guide line' },
 
-    { t: 'h', s: 'Horizontal center', ic: 'centroH' },
+    { t: 'h', s: 'Horizontal centre', ic: 'centroH' },
     { t: 'li', s: 'Show or hide a horizontal guide line' },
 
     { t: 'h', s: 'Typographic guides', ic: 'guias' },
-    { t: 'li', s: 'Shows the guide lines and selects the tool that arranges them' },
+    { t: 'li', s: 'Shows the guide lines and selects the tool that arranges them. The button stays lit while they are on screen' },
     { t: 'li', s: 'The lines can only be dragged while this tool is selected. Pick any other tool and they stay on screen but out of reach, so none of them can be nudged by accident while you draw' },
-    { t: 'li', s: 'Click it again while the tool is already selected to hide them' },
+    { t: 'li', s: 'Click it again to hide them. To drag them after picking another tool, hide them and show them again' },
     { t: 'li', s: 'Their position carries across every artboard, and is remembered between visits' },
     { t: 'li', s: 'Their order cannot be changed \u2014 except for the ascender and cap height, which may sometimes be swapped' },
     { t: 'li', s: 'They belong to the alphabet, so they are unavailable while a poster is open' },
@@ -6200,6 +10274,7 @@ var MANUAL = [
 
     { t: 'h', s: 'Print list' },
     { t: 'li', s: 'Letterpress mode only. The box above the module count lists the modules on the artboard you are on, so you know which movable type to gather for printing' },
+    { t: 'li', s: 'When a letter has more than one version, it lists the version in use, named above the box — which may not be the one you are on' },
     { t: 'li', s: 'Click it to open the list (for example 07 × 2, 11 × 1) and again to close it. The numbers are the ones in the palette' },
     { t: 'li', s: 'They all step aside on short windows, so they never cover the toolbar' },
 
@@ -6234,7 +10309,7 @@ var MANUAL = [
 
     { t: 'h', s: 'Alphabet / Poster' },
     { t: 'li', s: 'Sits above the thumbnail list and chooses what you are drawing on' },
-    { t: 'li', s: 'Alphabet: the 36 artboards of the side list, one per character' },
+    { t: 'li', s: 'Alphabet: the 36 artboards of the side list, one per character; each can have up to 9 versions (see Letter versions)' },
     { t: 'li', s: 'Poster: artboards of their own, for composing with the modules without the result having to be a character. The side list shows the posters instead of the letters; every tool works the same' },
     { t: 'li', s: 'The posters are kept apart from the alphabet — switching back and forth never mixes them — and are saved and restored along with it' },
     { t: 'li', s: 'The alphabet-wide exports and Clear alphabet are not listed while a poster is open, since they do not apply to it' },
@@ -6246,14 +10321,24 @@ var MANUAL = [
     { t: 'li', s: 'Each poster has its own frame and orientation, chosen with F1 / F2 / F3 and Portrait / Landscape while it is open' },
     { t: 'li', s: 'Deleting asks first and cannot be undone. The last poster cannot be deleted — Clear poster empties it instead' },
 
+    { t: 'h', s: 'Letter versions' },
+    { t: 'li', s: 'In Alphabet mode each letter can have up to 9 versions, side by side on the canvas. Above each one: its name on the left (A.1, A.2…) with the switch inside it, and three buttons on the right — + (new empty version), Duplicate and Delete' },
+    { t: 'li', s: 'You work on one version at a time, outlined in green: click another one to work on it. Tools, symmetry, guides and undo act on that version only' },
+    { t: 'li', s: 'The switch next to the name chooses the version in use: it is the one shown in the side list, in Preview word, in the Print list and in the alphabet exports. There is always exactly one' },
+    { t: 'li', s: '+ and Duplicate add the new version right after that one, and open it. It gets the next number, and the others keep theirs: with A.1, A.2 and A.3, duplicating A.2 gives A.1, A.2, A.4, A.3. Duplicate copies the modules, not the undo history' },
+    { t: 'li', s: 'Delete removes that version, after asking; the other versions keep their numbers. It is greyed out while the letter has only one version. Delete version, under Clear, does the same for the open one' },
+    { t: 'li', s: 'A version keeps its number for good, and a number is never used twice: with A.1, A.2 and A.3, deleting A.2 leaves A.1 and A.3, and the next new version is A.4. The limit is 9 versions at a time, so numbers can go past 9. The same goes for posters (Poster 1.3)' },
+
     { t: 'h', s: '36 side thumbnails' },
     { t: 'li', s: '26 of them correspond to the letters of the Latin alphabet; the remaining 10 to the digits' },
     { t: 'li', s: 'The tool opens with no canvas at all: choosing where to start is the first thing you do, every visit' },
+    { t: 'li', s: 'Each thumbnail shows the version of the letter that is in use (see Letter versions)' },
 
     { t: 'h', s: 'Preview word' },
     { t: 'li', s: 'Sits at the end of the thumbnail list. Opens a strip at the bottom of the screen where the letters you have drawn are set side by side' },
     { t: 'li', s: 'Type any letters in the box to see them together; the ones you have not drawn yet are skipped' },
     { t: 'li', s: 'The strip is not a dialog: the whole tool stays live above it, so editing a letter reshapes the word as you go. The letter you are editing is highlighted in the composition' },
+    { t: 'li', s: 'Each letter appears in the version in use; editing a version that is not in use does not change the word' },
     { t: 'sc', k: 'Arrow keys', s: 'Adjust the spacing between letters (pointer over the strip)' },
     { t: 'sc', k: 'Esc', s: 'Close the strip' },
 
@@ -6307,8 +10392,12 @@ var MANUAL = [
     { t: 'h', s: 'Delete this poster', ic: 'limparAlfabeto', perigo: true },
     { t: 'li', s: 'Only listed with a poster open, when there is more than one. Removes the poster and its undo history. It asks first, and cannot be undone' },
 
+    { t: 'h', s: 'Delete version', ic: 'limparAlfabeto', perigo: true },
+    { t: 'li', s: 'Only listed in Alphabet mode, when the open letter has more than one version. Removes the open version and its undo history, and the other versions keep their numbers. It asks first, and cannot be undone' },
+
     { t: 'h', s: 'Clear entire alphabet', ic: 'limparAlfabeto', perigo: true },
     { t: 'li', s: 'Delete every module on every artboard. It asks first, and afterwards each letter can only be recovered one at a time' },
+    { t: 'li', s: 'Letter versions are emptied, not removed' },
     { t: 'li', s: 'Not offered while a poster is open' },
 
     // Só com participante (não na consulta). O código é o que permite pedir
@@ -6418,9 +10507,13 @@ function desenharBotaoCodigo(codigo, x0, yLinha, areaTop, areaH) {
     // O ícone, ou o visto.
     var cx = xDiv + m.celula / 2, cy = y0 + m.h / 2;
     if (copiado) {
-        stroke(0, 170, 0); strokeWeight(1.6 * g); noFill();
-        line(cx - 5 * g, cy, cx - 1.5 * g, cy + 3.5 * g);
-        line(cx - 1.5 * g, cy + 3.5 * g, cx + 5 * g, cy - 3.5 * g);
+        // O check da Phosphor (escolha do Ângelo, 30/Nov), do tamanho do ícone
+        // de copiar; sem o ficheiro, o visto desenhado de antes.
+        if (!desenharIconeDaPasta(toolIcons.visto, cx, cy, 20 * g, color(0, 170, 0))) {
+            stroke(0, 170, 0); strokeWeight(1.6 * g); noFill();
+            line(cx - 5 * g, cy, cx - 1.5 * g, cy + 3.5 * g);
+            line(cx - 1.5 * g, cy + 3.5 * g, cx + 5 * g, cy - 3.5 * g);
+        }
     } else if (toolIcons.copiar && toolIcons.copiar.width > 1) {
         imageMode(CENTER);
         tint(sobreIcone ? 40 : 80);
@@ -6458,6 +10551,54 @@ function copiarCodigo(valor) {
         }
     } catch (e) {}
     pelaCaixa();
+}
+
+// Um clique com o Guide aberto: o ✕, um botão do Your data, o cabeçalho de uma
+// categoria, ou fora dele, que o fecha. Também por cima da página dos
+// projectos (ver abrirGuideNaPagina).
+function cliqueNoGuide() {
+    var b = getModalBounds();
+    // Por cima da prancheta, o 2.º clique de um duplo clique que o fecha não
+    // pousa nada (ver fechouUmaVista). Na paleta, na barra de cima e na lista,
+    // faz o que esse sítio faz, como sempre.
+    function fechar() {
+        showShortcutsModal = false; suppressDrawUntilRelease = true; cliqueFechouSobreposicao = true;
+        if (mouseX > sidebarWidth && mouseY > topBarHeight) fechouUmaVista(mouseX, mouseY);
+    }
+
+    // Botão fechar
+    var closeX = b.x + b.w / 2 - 30 * globalScale;
+    var closeY = b.y - b.h / 2 + 30 * globalScale;
+    if (dist(mouseX, mouseY, closeX, closeY) < 18 * globalScale) { fechar(); return; }
+
+    // Clique num cabeçalho de categoria: abre/fecha o acordeão.
+    // Só conta dentro da área de conteúdo (títulos fora dela estão
+    // recortados e não devem responder).
+    var areaTop = (b.y - b.h / 2) + b.headerH;
+    var areaBot = (b.y + b.h / 2) - 14 * globalScale;
+    for (var bi = 0; bi < modalBotoes.length; bi++) {
+        var mb = modalBotoes[bi];
+        if (mouseX > mb.x0 && mouseX < mb.x1 && mouseY > mb.y0 && mouseY < mb.y1 &&
+            mouseY > areaTop && mouseY < areaBot) {
+            suppressDrawUntilRelease = true;
+            if (mb.acao === 'dividir') pedirParaDividir();
+            else if (mb.acao === 'sozinho') continuarSozinho();
+            else if (mb.acao === 'copiar') copiarCodigo(mb.valor);
+            return;
+        }
+    }
+    for (var ci = 0; ci < modalCatAreas.length; ci++) {
+        var a = modalCatAreas[ci];
+        var meio = (a.y0 + a.y1) / 2;
+        if (mouseY >= a.y0 && mouseY <= a.y1 && meio > areaTop && meio < areaBot &&
+            mouseX > b.x - b.w / 2 && mouseX < b.x + b.w / 2) {
+            categoriasAbertas[a.nome] = !categoriasAbertas[a.nome];
+            return;
+        }
+    }
+
+    // Clique fora do painel: fecha
+    if (mouseX < b.x - b.w / 2 || mouseX > b.x + b.w / 2 || mouseY < b.y - b.h / 2 || mouseY > b.y + b.h / 2) fechar();
 }
 
 function drawShortcutsModal() {
@@ -6531,11 +10672,16 @@ function drawShortcutsModal() {
                 pop();
             }
 
-            // Seta ▸ (fechada) / ▾ (aberta)
+            // Seta ▸ (fechada) / ▾ (aberta): o caret-right e o caret-down da
+            // Phosphor (escolha do Ângelo, 30/Nov), a preto como o nome; sem
+            // os ficheiros, os caracteres de antes.
             push();
             fill(0); textAlign(LEFT, CENTER); textStyle(BOLD);
             textSize(13 * globalScale);
-            text(aberta ? '▾' : '▸', left + padX, y + alturaCab / 2);
+            if (!desenharIconeDaPasta(aberta ? toolIcons.setaBaixo : toolIcons.setaDireita,
+                                      left + padX + 6 * globalScale, y + alturaCab / 2, 14 * globalScale, color(0))) {
+                text(aberta ? '▾' : '▸', left + padX, y + alturaCab / 2);
+            }
             // Rótulo da categoria
             textSize(17 * globalScale);
             text(bloco.s, left + padX + 22 * globalScale, y + alturaCab / 2);
@@ -6657,6 +10803,7 @@ function drawShortcutsModal() {
 
     var alturaTotal = (y + modalScrollY) - areaTop + 20 * globalScale;
     modalMaxScroll = max(0, alturaTotal - areaH);
+    modalScrollY = min(modalScrollY, modalMaxScroll);
 
     drawingContext.restore();
 
@@ -6755,8 +10902,7 @@ function moverSelecao(dx, dy) {
     // (ver mesmoAspecto): um clique na selecção sem a mexer, ou um R que a deixa
     // igual, não a mudam.
     var agora = millis();
-    var hist = storedCharacters[currentChar].history;
-    var novo = agora - ultimoNudge > 800 || !passoDaRajada || hist[hist.length - 1] !== passoDaRajada.foto ||
+    var novo = agora - ultimoNudge > 800 || !passoDaRajada || ultimoPasso() !== passoDaRajada.passo ||
                !mesmoAspecto(passoDaRajada.selecao, selectedObjects);
     var antes = novo ? JSON.parse(JSON.stringify(placedObjects)) : null;
     if (!deslocarSelecao(dx, dy)) return false;
@@ -6800,6 +10946,7 @@ function deslocarSelecao(dx, dy) {
         var o = anteriores[i];
         var movida = { type: o.type, x: o.x + dx, y: o.y + dy, rot: o.rot };
         definirGrupos(movida, gruposDe(o));
+        definirCamada(movida, camadaDe(o));
         movidos.push(movida);
     }
     var completo = juntarComEspelhos(movidos);
@@ -6864,87 +11011,157 @@ function centrarSelecao(eixo) {
             return !isObjInsideArtboard(q);
         });
     });
-    avisar('The selection cannot be centered: ' +
+    avisar('The selection cannot be centred: ' +
            (fora ? 'part of it would fall outside the sheet' : 'two modules would end up on top of each other') + '.');
     return false;
+}
+
+// --- A COLUNA DAS NOTAS DA DIREITA (decisão do Ângelo, 3/Dez) ---------------
+// De cima para baixo: a caixa das camadas (no canto de cima, com a cor ligada
+// na folha aberta), a legenda das guias (com as guias à vista) e, em baixo, a
+// miniatura da letra. Todas com a largura e as bordas da caixa da miniatura, a
+// 8 umas das outras; a de baixo encosta ao fundo (a 13 da borda de baixo, ou 8
+// acima da faixa da palavra aberta), e a caixa das camadas fica a 13 da barra
+// de cima. A contagem «modules: N» e a Print list, que estavam entre a legenda
+// e a miniatura, passaram a 7/Dez para a barra por baixo de cada folha (pedido
+// do Ângelo, a olhar para a responsividade: ver geometriaDosRodapes).
+// Quando a janela é baixa e não cabem todas, saem por esta ordem: «a primeira
+// coisa a desaparecer deverá ser a preview da letra, depois a contagem de
+// módulos, depois a print list e a janela das layers fica até ao fim»
+// (decisão do Ângelo, 3/Dez). Das que ficaram na coluna: a miniatura, a
+// legenda (a seguir à miniatura, confirmado por ele: «está bem assim») e, no
+// fim, a caixa das camadas, que fica com as camadas todas enquanto couberem e
+// só rola quando, mesmo sem as outras notas, não cabem; se nem uma linha
+// couber, sai, e as outras arrumam-se como sem ela. As que ficam descem para o
+// lugar das que saíram.
+// A Print list aberta fica ao lado do botão dela (ver caixaDaListaAberta) e,
+// numa janela estreita, pode chegar à coluna: pára por baixo da caixa das camadas,
+// e a miniatura e a legenda em que tocasse saem enquanto ela lá está, pela
+// mesma ordem.
+// Uma só conta para o desenho, os cliques, a dica da peça e a barra de toque:
+// devolve o que se vê e onde, e cada nota faz o resto a partir daqui
+// (getReguaBounds, getListaImpressaoBounds, getLegendaDasGuiasBounds e
+// getCamadasBounds aceitam o plano já feito). Com o manual aberto ou a tela
+// por escolher não há notas (não flutuam por cima).
+function planoDaColuna() {
+    // A coluna tem a largura da caixa da miniatura: a miniatura (108 desde o
+    // cadeado de cada camada, na noite de 1/Dez; era 88 e antes 76) com 6 de
+    // cada lado, a 13 da borda direita (ver LARGURA_BOTAO_MENU).
+    var g = globalScale, tam = 108 * g, W = tam + 12 * g, dir = width - MARGEM_DA_JANELA * g;
+    var p = { tam: tam, W: W, dir: dir,
+              // Onde fica a miniatura, no fundo: getReguaBounds devolve-o
+              // também quando ela não se vê.
+              reguaX: dir - 6 * g - tam, reguaY: height - (MARGEM_DA_JANELA + 6) * g - tam,
+              miniatura: false, legenda: null, camadas: null, lista: null };
+    if (showShortcutsModal || telaPorEscolher) return p;
+    var oito = 8 * g;
+    var fundo = showWordPreview ? getPreviewBounds().y - oito : height - MARGEM_DA_JANELA * g;
+
+    // Primeiro a caixa das camadas: as camadas todas, se couberem até ao
+    // fundo; senão, as que couberem (a lista dela rola); sem lugar para uma, sai.
+    var y0c = topBarHeight + MARGEM_DA_JANELA * g, vistas = 0;
+    var fixo = (2 * MARGEM_DAS_CAMADAS + 2 * ALTURA_DAS_PILULAS_DAS_CAMADAS + 2 * VAO_DAS_CAMADAS) * g;
+    var passoC = PASSO_DAS_CAMADAS * g;
+    if (camadasAVista()) {
+        vistas = Math.min(camadasDe(currentChar).length, Math.floor((fundo - y0c - fixo) / passoC + 1e-6));
+        if (vistas >= 1) p.camadas = { y0: y0c, y1: y0c + fixo + vistas * passoC, vistas: vistas };
+    }
+    // Depois a Print list aberta, que só depende da folha e dessa caixa.
+    p.lista = caixaDaListaAberta(p);
+
+    // O lugar de uma nota na coluna, de y0 a y1, está livre: 8 abaixo da caixa
+    // das camadas (ou da barra de cima), e sem tocar na Print list aberta.
+    var teto = p.camadas ? p.camadas.y1 + oito : topBarHeight + oito;
+    function livre(y0, y1) {
+        var l = p.lista;
+        return y0 >= teto - 1e-6 && (!l || l.x1 + oito <= dir - W || l.y1 + oito <= y0 || l.y0 - oito >= y1);
+    }
+    // A miniatura, com peças no desenho e sem a faixa da palavra (a meio de um
+    // arrasto contam as arrastadas: pecasDoDesenho); a legenda, por cima dela.
+    // Se não couberem as duas, fica só a legenda, no fundo.
+    var temMini = !showWordPreview && pecasDoDesenho().length > 0;
+    var hLeg = legendaDasGuiasAVista() ? alturaDaLegendaDasGuias() : 0;
+    var yMini = fundo - W, yLeg = null;   // a caixa da miniatura: 108 e 6 de cada lado
+    if (temMini && livre(yMini, fundo) && (!hLeg || livre(yMini - oito - hLeg, yMini - oito))) {
+        p.miniatura = true;
+        p.reguaY = yMini + 6 * g;
+        yLeg = yMini - oito;
+    } else if (livre(fundo - hLeg, fundo)) yLeg = fundo;
+    if (hLeg && yLeg !== null) p.legenda = { x0: dir - W, x1: dir, y0: yLeg - hLeg, y1: yLeg };
+    return p;
 }
 
 // Régua de referência: a letra atual em corpo pequeno, no canto. Serve para
 // julgar como o desenho se comporta em tamanho reduzido — coisa que a grelha
 // ampliada esconde.
-// A contagem de módulos pousa por cima desta miniatura, por isso a geometria
-// vive num sítio só — assim as duas não se desalinham.
-function getReguaBounds() {
-    var tam = 76 * globalScale;
-    var margem = 14 * globalScale;
-    var y = height - tam - margem - 18 * globalScale;
-    // Numa janela baixa a régua sobe até entrar na barra de ferramentas.
-    // Meia miniatura tapada é pior do que nenhuma, por isso desaparece.
-    // A meio de um arrasto não: as peças arrastadas contam (pecasDoDesenho).
-    var cabe = (y - 6 * globalScale) > topBarHeight + 8 * globalScale;
-    return { tam: tam,
-             x: width - tam - margem,
-             y: y,
-             cabe: cabe,
-             visivel: cabe && !showShortcutsModal && !showWordPreview && !telaPorEscolher && pecasDoDesenho().length > 0 };
+// A caixa (6 para lá da miniatura) a 13 da borda direita e da de baixo, como
+// tudo o que encosta às bordas da janela (desde 1/Dez; era a 8 da direita e a
+// 26 de baixo). Numa janela baixa é a primeira nota a sair (ver
+// planoDaColuna); até 3/Dez saía só quando a caixa entrava na barra de cima
+// (meia miniatura tapada é pior do que nenhuma). A meio de um arrasto não sai:
+// as peças arrastadas contam (pecasDoDesenho). `p` (opcional): o plano da
+// coluna, para quem já o tem.
+function getReguaBounds(p) {
+    if (p === undefined) p = planoDaColuna();
+    return { tam: p.tam, x: p.reguaX, y: p.reguaY, visivel: p.miniatura };
 }
 
-// Onde fica a cápsula "modules: N" — a mesma conta para a desenhar e para
-// saber se um arrasto começou nela. Pousa por cima da miniatura da letra; sem
-// miniatura, encosta ao fundo (ou ao topo da faixa da palavra, para não cair
-// sobre a composição). É uma nota do canvas: com o manual aberto não flutua
-// por cima dele, e só aparece se couber abaixo da barra de ferramentas. A
-// largura é sempre a da caixa da miniatura, seja qual for o número e o tipo de
-// letra (a Marist só chega depois do arranque): as notas do canto têm todas as
-// mesmas bordas. A lista para impressão, essa sim um botão, pousa por cima dela
-// e segue-a (ver getListaImpressaoBounds).
-function getContagemBounds() {
-    if (showShortcutsModal || telaPorEscolher) return null;
-    var g = globalScale, reg = getReguaBounds(), meia = 14 * g, cy;
-    if (reg.visivel) cy = reg.y - 6 * g - meia - 8 * g;
-    else if (showWordPreview) cy = getPreviewBounds().y - meia - 8 * g;
-    else cy = height - meia - 14 * g;
-    if (cy - meia <= topBarHeight + 8 * g) return null;
-    return { cx: reg.x + reg.tam / 2, cy: cy, largura: reg.tam + 12 * g, altura: 28 * g };
-}
-
-// As caixas das notas do canto, tal como se desenham: a lista para impressão,
-// a régua de referência e a contagem. Uma só conta para os cliques e para a
-// dica da peça não lhes tocar.
-function caixasDasNotasDoCanto() {
-    var g = globalScale, reg = getReguaBounds(), c = getContagemBounds(), l = getListaImpressaoBounds(), caixas = [];
-    if (l) caixas.push({ x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1 });
+// As caixas das notas do canto, tal como se desenham: a legenda das guias, a
+// caixa das camadas, a Print list aberta e a régua de referência. Uma só conta
+// para os cliques e para a dica da peça não lhes tocar. `p` (opcional): o
+// plano da coluna.
+function caixasDasNotasDoCanto(p) {
+    if (p === undefined) p = planoDaColuna();
+    var g = globalScale, reg = getReguaBounds(p), caixas = [];
+    [getLegendaDasGuiasBounds(p), getCamadasBounds(p), getListaImpressaoBounds(p)].forEach(function (b) {
+        if (b) caixas.push({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 });
+    });
     if (reg.visivel) caixas.push({ x0: reg.x - 6 * g, y0: reg.y - 6 * g, x1: reg.x + reg.tam + 6 * g, y1: reg.y + reg.tam + 6 * g });
-    if (c) caixas.push({ x0: c.cx - c.largura / 2, y0: c.cy - c.altura / 2, x1: c.cx + c.largura / 2, y1: c.cy + c.altura / 2 });
     return caixas;
 }
 
-// A régua de referência, a contagem e a lista para impressão, no canto
-// inferior direito. As duas primeiras não são botões e a lista é, mas são
-// todas interface: a Mão não desloca a prancheta a partir delas, e a dica da
-// peça não aparece por cima delas.
+// A régua de referência, a legenda das guias e a caixa das camadas, na coluna
+// da direita, e a Print list aberta, ao lado do botão dela. Só a caixa das camadas
+// tem botões, mas são todas interface: a Mão não desloca a prancheta a partir
+// delas, a dica da peça não aparece por cima delas, e as guias, as folhas das
+// outras versões e os controlos por cima e por baixo das folhas não se apanham
+// através delas (ver guiaEm e alvoDeVersaoEm).
 function sobreNotasDoCanto(x, y) {
     return caixasDasNotasDoCanto().some(function (c) { return x > c.x0 && x < c.x1 && y > c.y0 && y < c.y1; });
 }
 
 // --- LISTA PARA IMPRESSÃO (só no modo Letterpress) --------------------------
-// Uma caixa por cima da contagem, na mesma coluna: «Print list». Um clique
-// abre a lista dos módulos do artboard aberto — quantos de cada, na ordem da
-// paleta —, para se saber que tipos móveis juntar para imprimir. Aberta, a
-// mesma caixa cresce para cima e a cabeça fica em baixo: o sítio do clique não
-// foge. Só no Letterpress — no Free as peças sobrepõem-se, não há tipos a
-// juntar —, e ao voltar a ele volta como estava, aberta ou fechada. Não fecha
-// com cliques fora: é um painel vivo, que acompanha o desenho, como a faixa da
-// palavra. Não se grava nem se recolhe; os cliques nela contam nos ponteiros,
-// como qualquer clique.
+// O botão «Print list» está na barra por baixo de cada folha, à direita, por
+// cima da contagem e do Flip (pedido do Ângelo, 7/Dez; até aí era uma caixa na
+// coluna das notas da direita, e contava a versão ligada). Um clique abre a
+// lista dos módulos dessa folha — quantos de cada, na ordem da paleta —, para
+// se saber que tipos móveis juntar para imprimir; outro fecha-a. Só no
+// Letterpress — no Free as peças sobrepõem-se, não há tipos a juntar —, e ao
+// voltar a ele volta como estava, aberta ou fechada. Não fecha com cliques
+// fora: é um painel vivo, que acompanha o desenho, como a faixa da palavra. Há
+// uma só, a da folha aberta: ao passar para outra versão, ou para outra letra,
+// passa a ser a dessa (ver alternarListaDaFolha). Enquanto se vê, as folhas das
+// outras versões ficam esbatidas (ver desenharVeuDasFolhas). Não se grava nem
+// se recolhe; os cliques nela contam nos ponteiros, como qualquer clique.
 var listaImpressaoAberta = false;
 
-// Quantas peças de cada módulo há no artboard aberto (letra ou cartaz), na
-// ordem da paleta. A rotação não conta: é a mesma peça física. Conta o que
-// está desenhado — depois de um Flip, as do Flip, que é o que se imprime.
-// Durante um arrasto as peças arrastadas saem do placedObjects (voltam ao
-// largar), e com a simetria os espelhos delas também: conta o desenho de antes
-// do arrasto (pecasDoDesenho), para a lista não mudar a meio.
+// A largura da lista, à escala 1: a margem, a miniatura da paleta (34), 6, o
+// número, 4, a quantidade (até «× 99») e duas margens, porque o contorno da
+// linha apontada fecha à direita da quantidade, e ela não pode ficar encostada a
+// ele. Era a da coluna das notas (120) até 7/Dez, com um vazio a meio de cada
+// linha. Cabe no intervalo entre duas folhas, que conta com ela (ver
+// passoDasFolhas).
+// A margem é a mesma em cima, em baixo e dos lados, e é também o espaço entre
+// as linhas (pedido do Ângelo, 7/Dez; até aí, 5 dos lados, 10 em cima e em
+// baixo e 11 entre elas).
+var LARGURA_DA_LISTA = 93, MARGEM_DA_LISTA = 5;
+
+// Quantas peças de cada módulo há na folha aberta, na ordem da paleta. A
+// rotação não conta: é a mesma peça física. Conta o que está desenhado —
+// depois de um Flip, as do Flip, que é o que se imprime. Durante um arrasto as
+// peças arrastadas saem do placedObjects (voltam ao largar), e com a simetria
+// os espelhos delas também: conta o desenho de antes do arrasto
+// (pecasDoDesenho), para a lista não mudar a meio.
 function contagemPorModulo() {
     var pecas = pecasDoDesenho();
     var n = {};
@@ -6956,170 +11173,1132 @@ function contagemPorModulo() {
     return out;
 }
 
-// A geometria da lista: uma só conta para a desenhar e para os cliques, como a
-// da contagem. null quando não se mostra — no Free, com o artboard vazio, sem
-// contagem (manual aberto, tela por escolher, janela baixa) ou sem lugar para
-// a cabeça abaixo da barra de cima. A caixa tem sempre a largura W da contagem
-// e da miniatura da letra, com as mesmas bordas, aberta ou fechada, 8 acima da
-// contagem, como a contagem está da miniatura.
-// Aberta, cada linha leva a miniatura do módulo, o número e a quantidade. A
-// miniatura é a da paleta — a mesma caixa de 34, ao mesmo passo de 45 (11
-// entre miniaturas): com ícones de 14 em linhas de 18, os módulos ficavam
-// quase uns em cima dos outros. Só encolhe se a quantidade não couber em W, e
-// a altura das linhas não muda com isso. As que não cabem numa coluna passam
-// a outras, à esquerda (até 4, repartidas por igual, cada uma com W); se nem
-// assim couberem, a última diz quantas faltam. Nunca passa para cima da barra
-// de cima nem para a esquerda da barra lateral; se nem uma linha couber, fica
-// só a cabeça. Os textos medem-se aqui, a cada vez, no corpo e no estilo em
-// que se desenham: a Marist só chega depois do arranque. Cada célula leva
-// também onde ficam a miniatura e os textos, para o desenho não refazer a conta.
-function getListaImpressaoBounds() {
-    if (isOverlapMode) return null;
-    var pil = getContagemBounds();
-    if (!pil) return null;
-    var itens = contagemPorModulo();
-    if (itens.length === 0) return null;
-    var g = globalScale, pad = 10 * g, mini = 34 * g, passo = 45 * g, W = pil.largura;
-    var topo = topBarHeight + 8 * g;
-    var dir = pil.cx + W / 2;
-    var cabY1 = pil.cy - pil.altura / 2 - 8 * g;
-    var cabY0 = cabY1 - 28 * g;
-    if (cabY0 <= topo) return null;
+// A geometria da lista aberta, ou null quando não se vê: fechada, no Free, com
+// a folha vazia, com o manual aberto ou a tela por escolher. Uma só conta para
+// a desenhar e para os cliques.
+// Fica ao lado do botão dela, a 6 da folha, com o fundo alinhado com o do botão
+// e a crescer para cima (pedido do Ângelo, 7/Dez): no intervalo entre as duas
+// folhas, sem tapar o desenho nem a versão do lado. Anda com a folha, como a
+// barra, e vê-se enquanto o botão dela se vê. Nunca sai da janela: sem lugar à
+// direita, recua para a esquerda o que for preciso, para cima da folha, e aí
+// acaba no fundo dela, para não tapar o botão que a fecha; e não passa para
+// cima da barra de cima, da caixa das camadas, da barra de toque nem da faixa
+// da palavra.
+// Cada linha leva a miniatura do módulo, o número e a quantidade. A miniatura
+// é a da paleta, a mesma caixa de 34, com a mesma margem à volta e entre elas.
+// Só encolhe se a quantidade não couber em W ou se as linhas todas não couberem
+// em altura: encolhem por igual, até dois terços (miniaturas de 23), antes de a
+// lista descer para baixo do botão (uma folha puxada para o alto da janela) ou
+// de passar a outra coluna, que já taparia a versão do lado; as margens não
+// encolhem. Até 4 colunas, repartidas por igual, cada uma com W; se nem assim
+// couberem, a última linha diz quantas faltam. Os textos medem-se aqui, a cada
+// vez, no corpo e no estilo em que se desenham: a Marist só chega depois do
+// arranque. Cada célula leva também onde ficam a miniatura e os textos, para o
+// desenho não refazer a conta.
+// `p`: o plano da coluna, já com a caixa das camadas.
+function caixaDaListaAberta(p) {
+    if (!listaImpressaoAberta || isOverlapMode) return null;
+    var rod = geometriaDosRodapes(), r = null, i;
+    for (i = 0; rod && i < rod.folhas.length; i++) if (rod.folhas[i].ativa) r = rod.folhas[i];
+    if (!r || !r.lista.aberta) return null;
+    var bx = r.lista.x + r.lista.w / 2, by = r.lista.y + r.lista.h / 2;
+    if (bx <= sidebarWidth || bx >= width || by <= topBarHeight || by >= rod.fundo) return null;
 
-    // Todo o texto da lista é o da contagem: 11, normal, nada a negrito.
+    var itens = contagemPorModulo(), nItens = itens.length;
+    var g = globalScale, margem = MARGEM_DA_LISTA * g, vaoNum = 6 * g, oito = 8 * g, W = LARGURA_DA_LISTA * g;
+    var f = r.folha, esq = sidebarWidth + oito;
+    var fundo = showWordPreview ? rod.fundo - oito : height - MARGEM_DA_JANELA * g, barra = topoDaBarraDeToque();
+    if (barra !== null) fundo = Math.min(fundo, barra - oito);
+
+    // Cada linha cabe em W: a margem à esquerda e duas à direita (a da caixa e a
+    // de dentro do contorno da linha apontada), 6 entre a miniatura e o número,
+    // pelo menos 4 entre o número e a quantidade. A miniatura fica com o que
+    // sobra, até aos 34 e nunca menos de 20, igual em todas as linhas.
     push(); textSize(11 * g); textStyle(NORMAL);
-    // textoX: onde começa o texto da cabeça. Fica no mesmo sítio quando a
-    // lista aberta ganha colunas para a esquerda.
-    var b = { x0: dir - W, x1: dir, y0: cabY0, y1: cabY1, cabY0: cabY0,
-              textoX: dir - W + 10 * g, mini: mini, corpo: 11 * g, aberta: false, celulas: [] };
-    // n miniaturas numa coluna pedem n·34 + (n-1)·11, mais a folga de cima e
-    // a de baixo. Contam sempre os 34, mesmo que a miniatura encolha.
-    var util = cabY0 - topo - 2 * pad;
-    var porColuna = util >= mini ? floor((util - mini) / passo) + 1 : 0;
-    if (listaImpressaoAberta && porColuna >= 1) {
-        var maxColunas = min(4, floor((dir - (sidebarWidth + 8 * g)) / W));
-        if (maxColunas >= 1) {
-            var nCol = min(maxColunas, ceil(itens.length / porColuna));
-            var lugares = nCol * porColuna;
-            var nCel = min(itens.length, lugares);
-            var mostrar = itens.length > lugares ? lugares - 1 : itens.length;   // a última diz quantas faltam
-            var nLin = ceil(nCel / nCol);
-            var largNum = 0, largQt = 0;
-            for (var i = 0; i < mostrar; i++) {
-                largNum = max(largNum, textWidth(etiquetaDoModulo(itens[i].tipo)));
-                largQt = max(largQt, textWidth('× ' + itens[i].n));
-            }
-            // Cada linha cabe em W: margem de 5 de cada lado, 6 entre a miniatura
-            // e o número, pelo menos 4 entre o número e a quantidade. A miniatura
-            // fica com o que sobra, até aos 34 e nunca menos de 20, igual em
-            // todas as linhas.
-            var margem = 5 * g, vaoNum = 6 * g;
-            var livre = W - 2 * margem - vaoNum - 4 * g;
-            var miniLinha = max(20 * g, min(mini, livre - largNum - largQt));
-            // Só com muitas centenas de peças de um módulo e uma letra muito
-            // larga é que os textos não cabem nem com a miniatura no mínimo:
-            // encolhem eles, para não se tocarem nem saírem da caixa.
-            var escala = min(1, (livre - miniLinha) / max(largNum + largQt, 1));
-            if (mostrar < itens.length) escala = min(escala, (W - 2 * margem) / textWidth('+ ' + (itens.length - mostrar) + ' more'));
-            b.corpo = 11 * g * escala;
-            b.mini = miniLinha;
-            b.x0 = dir - nCol * W;
-            b.y0 = cabY0 - 2 * pad - mini - (nLin - 1) * passo;
-            b.aberta = true;
-            for (var c = 0; c < nCel; c++) {
-                var col = floor(c / nLin), lin = c % nLin;
-                // y: o centro da miniatura, que é também o dos textos da linha.
-                var cel = { x0: b.x0 + col * W, x1: b.x0 + (col + 1) * W, y: b.y0 + pad + mini / 2 + lin * passo };
-                if (c === mostrar) {
-                    cel.mais = itens.length - mostrar;
-                    cel.textoX = cel.x0 + margem;   // «+ k more» começa onde começam as miniaturas
-                } else {
-                    cel.tipo = itens[c].tipo; cel.n = itens[c].n;
-                    cel.miniX = cel.x0 + margem + miniLinha / 2;          // centro da miniatura
-                    cel.textoX = cel.x0 + margem + miniLinha + vaoNum;    // o número, à esquerda
-                    cel.qtX = cel.x1 - margem;                            // a quantidade, alinhada à direita
-                }
-                b.celulas.push(cel);
-            }
-        }
+    var largNum = 0, largQt = 0;
+    for (i = 0; i < nItens; i++) {
+        largNum = max(largNum, textWidth(etiquetaDoModulo(itens[i].tipo)));
+        largQt = max(largQt, textWidth('× ' + itens[i].n));
     }
     pop();
+    var livre = W - 3 * margem - vaoNum - 4 * g;
+    var maior = max(20 * g, min(34 * g, livre - largNum - largQt)), menor = min(maior, 34 * g * 2 / 3);
+    // A miniatura com que n linhas cabem em h: n miniaturas e n + 1 margens.
+    function miniaturaEm(h, n) { return (h - (n + 1) * margem) / n; }
+
+    // Quantas colunas: as menos que mostrem todos os módulos; se nem com
+    // quatro couberem, as que mostrarem mais.
+    var m = null, maxColunas = Math.max(1, Math.min(4, nItens, Math.floor((p.dir - esq) / W)));
+    for (var nCol = 1; nCol <= maxColunas; nCol++) {
+        var x0 = Math.max(esq, Math.min(f.x + f.w + 6 * g, p.dir - nCol * W)), x1 = x0 + nCol * W;
+        var topo = (p.camadas && x1 + oito > p.dir - p.W ? p.camadas.y1 : topBarHeight) + oito;
+        var aoLado = x0 >= r.x1;   // da barra; senão está por cima da folha
+        var alvo = Math.min(fundo, aoLado ? r.lista.y + r.lista.h : f.y + f.h), base = aoLado ? fundo : alvo;
+        var linhas = Math.ceil(nItens / nCol);
+        // Primeiro até ao fundo do botão; se for pouco, até ao fundo da janela.
+        var mini = miniaturaEm(alvo - topo, linhas);
+        if (mini < menor) mini = miniaturaEm(base - topo, linhas);
+        if (mini >= menor) { m = { nCol: nCol, porColuna: linhas, mini: min(maior, mini), x0: x0, x1: x1, topo: topo, base: base, alvo: alvo }; break; }
+        var porColuna = Math.floor((base - topo - margem) / (menor + margem) + 1e-6);
+        if (porColuna >= 1 && (!m || nCol * porColuna > m.nCol * m.porColuna)) {
+            m = { nCol: nCol, porColuna: porColuna, mini: menor, x0: x0, x1: x1, topo: topo, base: base, alvo: alvo };
+        }
+    }
+    if (!m) return null;
+
+    var passo = m.mini + margem;
+    var lugares = m.nCol * m.porColuna;
+    var nCel = Math.min(nItens, lugares);
+    var mostrar = nItens > lugares ? lugares - 1 : nItens;   // a última diz quantas faltam
+    var nLin = Math.ceil(nCel / m.nCol);
+    var H = margem + nLin * passo;
+    var y1 = Math.min(m.base, Math.max(m.alvo, m.topo + H));
+    // Só com muitas centenas de peças de um módulo e uma letra muito larga é
+    // que os textos não cabem nem com a miniatura no mínimo: encolhem eles,
+    // para não se tocarem nem saírem da caixa.
+    var escala = min(1, (livre - m.mini) / max(largNum + largQt, 1));
+    if (mostrar < nItens) {
+        push(); textSize(11 * g); textStyle(NORMAL);
+        escala = min(escala, (W - 2 * margem) / textWidth('+ ' + (nItens - mostrar) + ' more'));
+        pop();
+    }
+    var b = { x0: m.x0, x1: m.x1, y0: y1 - H, y1: y1, mini: m.mini, passo: passo, corpo: 11 * g * escala, celulas: [] };
+    for (var c = 0; c < nCel; c++) {
+        var col = floor(c / nLin), lin = c % nLin;
+        // y: o centro da miniatura, que é também o dos textos da linha.
+        var cel = { x0: b.x0 + col * W, x1: b.x0 + (col + 1) * W, y: b.y0 + margem + m.mini / 2 + lin * passo };
+        if (c === mostrar) {
+            cel.mais = nItens - mostrar;
+            cel.textoX = cel.x0 + margem;   // «+ k more» começa onde começam as miniaturas
+        } else {
+            cel.tipo = itens[c].tipo; cel.n = itens[c].n;
+            cel.miniX = cel.x0 + margem + m.mini / 2;             // centro da miniatura
+            cel.textoX = cel.x0 + margem + m.mini + vaoNum;       // o número, à esquerda
+            cel.qtX = cel.x1 - 2 * margem;                        // a quantidade, alinhada à direita
+            cel.linhaX = (cel.x0 + cel.x1) / 2;                   // a linha toda, de margem a margem: o
+            cel.linhaW = W - 2 * margem;                          // centro e a largura do contorno dela
+        }
+        b.celulas.push(cel);
+    }
     return b;
 }
 
+// `p` (opcional): o plano da coluna, para quem já o tem.
+function getListaImpressaoBounds(p) {
+    if (p === undefined) p = planoDaColuna();
+    return p.lista;
+}
+
+// O ponto está sobre a lista aberta? É interface, nunca prancheta, e não tem
+// botões: um clique nela não faz nada. Passar por uma linha mostra as peças dela
+// na folha (ver linhaApontadaNaLista).
 function sobreListaImpressaoEm(x, y) {
+    if (!listaImpressaoAberta) return false;
     var b = getListaImpressaoBounds();
     return !!b && x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1;
 }
 function sobreListaImpressao() { return sobreListaImpressaoEm(mouseX, mouseY); }
 
-// Devolve true se o clique foi na lista (e trata-o): é interface, nunca
-// prancheta. Só a cabeça abre e fecha; as linhas não fazem nada.
-function cliqueNaListaImpressao() {
-    if (!sobreListaImpressao()) return false;
-    // Nem este clique nem um arrasto que parta dele pintam ou apagam por baixo.
+// A linha da lista debaixo do ponteiro (uma célula da caixaDaListaAberta, com o
+// módulo dela), ou null. Vale a linha inteira, sem vazios entre uma e a
+// seguinte. No tablet, é a do dedo, e fica depois de ele levantar, até ao toque
+// seguinte noutro sítio: aí não há um rato para deixar parado em cima dela. Só se
+// o toque começou na lista: depois de uma pinça, ela pode ter ido parar debaixo
+// do sítio onde o dedo estava. A meio de um gesto que começou na prancheta, nenhuma.
+function linhaApontadaNaLista() {
+    if (!listaImpressaoAberta || interfaceBloqueada() || menuAberto || ponteiroForaDaJanela) return null;
+    if (isDraggingSelection || outroGestoEmCurso() || toque.gesto) return null;
+    if (mouseIsPressed && arrastoComecouNaTela) return null;
+    if (toqueLevantado && !toque.naLista) return null;
+    var b = getListaImpressaoBounds();
+    if (!b || !(mouseX > b.x0 && mouseX < b.x1 && mouseY > b.y0 && mouseY < b.y1)) return null;
+    for (var i = 0; i < b.celulas.length; i++) {
+        var c = b.celulas[i];
+        if (!c.mais && mouseX >= c.x0 && mouseX < c.x1 && Math.abs(mouseY - c.y) <= b.passo / 2) return c;
+    }
+    return null;
+}
+
+// --- O CONTORNO DAS PEÇAS ------------------------------------------------------
+// As peças escolhidas com o Move / select, e as que ele apanha debaixo do
+// ponteiro, ficam na cor delas, com um contorno verde; as da borracha, com um
+// contorno vermelho (pedido do Ângelo, 8/Dez: «em vez do preenchimento»; até aí
+// ficavam pintadas, e não se via a cor delas). É o contorno da linha apontada na
+// Print list (7/Dez). A caixa tracejada da selecção continua: é dela o punho de
+// rodar, mas sozinha não dizia quais das peças lá dentro estão escolhidas.
+
+// Um caminho fechado por estes cantos, [x, y, x, y…], traçado contra os ponteiros
+// do relógio, venham eles em que sentido vierem.
+function caminhoDosCantos(pts) {
+    var cantos = [], area = 0, caminho = new Path2D();
+    for (var i = 0; i + 1 < pts.length; i += 2) cantos.push([pts[i], pts[i + 1]]);
+    for (var j = 0; j < cantos.length; j++) {
+        var a = cantos[j], b = cantos[(j + 1) % cantos.length];
+        area += a[0] * b[1] - b[0] * a[1];
+    }
+    if (area > 0) cantos.reverse();   // vinham no sentido dos ponteiros
+    for (var k = 0; k < cantos.length; k++) caminho[k ? 'lineTo' : 'moveTo'](cantos[k][0], cantos[k][1]);
+    caminho.closePath();
+    return caminho;
+}
+
+// O contorno de um módulo, do ficheiro dele em data/ (o Fill, que tem a mesma
+// forma do Dot): um Path2D em quadrículas, com o canto da caixa do módulo em
+// (0, 0), como se desenha com a rotação 0. Os 2 a 6 (ficheiros 01 a 05) estão ao
+// alto no ficheiro e desenham-se deitados: por isso a escala de cada lado é a
+// sua. Feito uma vez por módulo. Sem o ficheiro, ou com um que não se saiba ler,
+// a caixa dele.
+// Todos traçados no mesmo sentido, contra os ponteiros do relógio, que é o dos
+// `path` de data/: nas miniaturas enchem-se todos juntos (ver silhuetaDe) e, entre
+// dois de sentidos contrários, o browser deixava uma linha clara. Os `path` ficam
+// como vêm: num ficheiro novo, têm de estar neste sentido.
+var contornosDosModulos = {};
+function contornoDoModulo(tipo) {
+    if (contornosDosModulos[tipo]) return contornosDosModulos[tipo];
+    var d = getModuleDims(tipo), caminho = new Path2D(), formas = 0;
+    try {
+        var texto = moduleSVGStringsFill[tipo].join('\n'), vb = viewBoxDoSVG(texto);
+        var escala = new DOMMatrix([d.len / vb.w, 0, 0, d.wid / vb.h, 0, 0]);
+        var svg = new DOMParser().parseFromString(texto, 'image/svg+xml');
+        [].forEach.call(svg.querySelectorAll('path, polygon, rect'), function (el) {
+            function n(nome) { return parseFloat(el.getAttribute(nome)) || 0; }
+            var forma, x = n('x'), y = n('y'), w = n('width'), h = n('height');
+            if (el.tagName === 'path') forma = new Path2D(el.getAttribute('d'));
+            else if (el.tagName === 'polygon') forma = caminhoDosCantos(el.getAttribute('points').trim().split(/[\s,]+/).map(Number));
+            // O círculo é um quadrado com os cantos todos redondos.
+            else if (n('rx') * 2 >= w && w > 0) {
+                forma = new Path2D();
+                forma.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 2 * Math.PI, 0, true);
+            }
+            else forma = caminhoDosCantos([x, y, x + w, y, x + w, y + h, x, y + h]);
+            caminho.addPath(forma, escala);
+            formas++;
+        });
+    } catch (e) { formas = 0; }
+    if (!formas) caminho = caminhoDosCantos([0, 0, d.len, 0, d.len, d.wid, 0, d.wid]);
+    contornosDosModulos[tipo] = caminho;
+    return caminho;
+}
+
+// Contorna estas peças da folha aberta, uma a uma: entre duas iguais encostadas
+// vê-se onde acaba uma e começa a outra. Só no ecrã, por cima do desenho. A
+// verde ou, com `aApagar` (as da borracha), a vermelho: mais escuro nas tintas
+// quase iguais a ele (o Vermilion e o Pink), onde não se via.
+var ESPESSURA_DO_CONTORNO = 2.5;   // no ecrã, à escala 1: não cresce com o zoom
+function contornarPecas(pecas, aApagar) {
+    var ctx = drawingContext, cores = aApagar ? coresDaFolha(currentChar) : null;
+    for (var i = 0; i < pecas.length; i++) {
+        var o = pecas[i], tinta = cores ? cores[camadaDe(o) - 1] : null;
+        var cor = !aApagar ? 'rgb(0, 200, 0)'
+                : (tinta && dist(tinta[0], tinta[1], tinta[2], 255, 50, 50) < 75 ? 'rgb(120, 0, 0)' : 'rgb(255, 50, 50)');
+        ctx.save();
+        ctx.translate(centerX + (o.x - GRID_CX + 0.5) * tileSize, centerY + (o.y - GRID_CY + 0.5) * tileSize);
+        ctx.rotate(o.rot * Math.PI / 2);
+        ctx.scale(tileSize, tileSize);
+        ctx.translate(-0.5, -0.5);
+        ctx.lineWidth = ESPESSURA_DO_CONTORNO * globalScale / tileSize;
+        ctx.lineJoin = 'miter';
+        ctx.strokeStyle = cor;
+        ctx.stroke(contornoDoModulo(o.type));
+        ctx.restore();
+    }
+}
+
+// Os contornos que ficam na folha aberta sem o ponteiro lá em cima: os das
+// peças escolhidas. Ou, ao passar por uma linha da Print list, só os das peças
+// desse módulo (pedido do Ângelo, 7/Dez: «seria muito mais fácil até para depois
+// os alunos montarem as letras»); as escolhidas ficam nesse momento só com a
+// caixa, senão confundiam-se com elas. As que se arrastam desenham-se no
+// drawCustomCursor, onde vão.
+function desenharContornosDaFolha() {
+    var linha = linhaApontadaNaLista();
+    if (linha) {
+        contornarPecas(placedObjects.filter(function (o) { return o.type === linha.tipo; }));
+    } else if (!isDraggingSelection && (selecaoActiva() || selectedModule === -1)) {
+        // Com a borracha, a vermelho, e com os espelhos que o Delete (ou um
+        // clique numa delas) leva com elas (ver pecasQueSaem).
+        contornarPecas(selectedModule === -1 ? pecasQueSaem(selectedObjects) : selecaoNoTabuleiro(), selectedModule === -1);
+    }
+}
+
+// --- LEGENDA DAS GUIAS (pedido do Ângelo, 28/Nov) ---------------------------
+// Os nomes das guias saíram das folhas e estão aqui, numa nota do canto, sempre
+// que as guias se veem (só no alfabeto: nos cartazes não há guias). Por cima
+// da miniatura da letra, ou no fundo, sem ela (até 7/Dez, por cima da Print
+// list ou da contagem, que estavam entre as duas). Uma linha curta da cor de
+// cada guia, com o nome ao lado; a Left e a Right têm a mesma cor e são uma
+// entrada só, com o traço ao alto. A caixa, a letra (11, normal, cinzento 120)
+// e a largura são as das outras notas do canto. É interface, como a Print list
+// aberta: nada passa através dela. Nem pintar, apagar ou escolher, com o rato
+// ou com o toque (sobreLegendaDasGuias, no handleInteraction, no mousePressed e
+// no drawCustomCursor), nem as guias, as folhas das outras versões, a Mão e o
+// botão direito (está nas caixasDasNotasDoCanto). Numa janela baixa sai logo
+// a seguir à miniatura da letra (ver planoDaColuna; confirmado pelo Ângelo,
+// 3/Dez). Só se desenha: não se grava nem se recolhe.
+var PASSO_DA_LEGENDA = 16, MARGEM_DA_LEGENDA = 6;   // à escala 1: de linha a linha, e por cima e por baixo
+
+// As linhas da legenda, de cima para baixo, pela ordem das guias na folha.
+function linhasDaLegendaDasGuias() {
+    var out = ORDEM_GUIAS_Y.map(function (k) { return { cor: CORES_DAS_GUIAS[k], texto: NOMES_DAS_GUIAS[k], vertical: false }; });
+    out.push({ cor: CORES_DAS_GUIAS.left, texto: NOMES_DAS_GUIAS.left + ' / ' + NOMES_DAS_GUIAS.right, vertical: true });
+    return out;
+}
+
+function alturaDaLegendaDasGuias() {
+    return (2 * MARGEM_DA_LEGENDA + linhasDaLegendaDasGuias().length * PASSO_DA_LEGENDA) * globalScale;
+}
+
+// Com as guias à vista, numa letra aberta, e sem o manual por cima (as notas do
+// canto não flutuam por cima dele).
+function legendaDasGuiasAVista() {
+    return showGuides && !modoCartaz && !telaPorEscolher && !showShortcutsModal;
+}
+
+// A caixa da legenda, { x0, y0, x1, y1 }, ou null quando não se mostra: di-lo
+// o plano da coluna. `p` (opcional): o plano, para quem já o tem.
+function getLegendaDasGuiasBounds(p) {
+    if (p === undefined) p = planoDaColuna();
+    return p.legenda;
+}
+
+// O ponto está sobre a legenda? Com o mesmo teste da Print list
+// (sobreListaImpressaoEm).
+function sobreLegendaDasGuiasEm(x, y) {
+    var b = getLegendaDasGuiasBounds();
+    return !!b && x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1;
+}
+function sobreLegendaDasGuias() { return sobreLegendaDasGuiasEm(mouseX, mouseY); }
+
+function desenharLegendaDasGuias() {
+    var b = getLegendaDasGuiasBounds();
+    if (!b) return;
+    var g = globalScale, linhas = linhasDaLegendaDasGuias();
+    push();
+    rectMode(CORNERS);
+    fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(b.x0, b.y0, b.x1, b.y1, 6 * g);
+    // O traço à esquerda, o nome a seguir. Os nomes medem-se aqui, no tipo de
+    // letra em uso (a Marist só chega depois do arranque): se o mais comprido
+    // não couber, encolhem todos por igual, como os textos da Print list.
+    var xTraco = b.x0 + 9 * g, compTraco = 11 * g, xTexto = b.x0 + 26 * g;
+    var livre = b.x1 - 5 * g - xTexto, maior = 0, i;
+    textSize(11 * g); textStyle(NORMAL);
+    for (i = 0; i < linhas.length; i++) maior = max(maior, textWidth(linhas[i].texto));
+    textSize(11 * g * min(1, livre / max(maior, 1)));
+    textAlign(LEFT, CENTER);
+    strokeCap(SQUARE);
+    for (i = 0; i < linhas.length; i++) {
+        var L = linhas[i], cy = b.y0 + (MARGEM_DA_LEGENDA + (i + 0.5) * PASSO_DA_LEGENDA) * g;
+        stroke(L.cor[0], L.cor[1], L.cor[2]); strokeWeight(max(1, 1.5 * g));
+        if (L.vertical) line(xTraco + compTraco / 2, cy - 5 * g, xTraco + compTraco / 2, cy + 5 * g);
+        else line(xTraco, cy, xTraco + compTraco, cy);
+        noStroke(); fill(120);
+        text(L.texto, xTexto, cy);
+    }
+    pop();
+}
+
+// --- A CAIXA DAS CAMADAS (pedido do Ângelo, 30/Nov) --------------------------
+// Com a cor ligada na folha aberta, uma nota no canto de cima à direita, logo
+// abaixo da barra de cima, na coluna das notas de baixo (pedido do Ângelo,
+// 1/Dez; até aí ia por cima da Print list). No estilo das outras notas (a
+// caixa, a letra de 11 a cinzento 120, a largura), com a cabeça em cima: o nome,
+// «Layers», e o «+», que acrescenta uma camada (e fica no mesmo sítio a cada
+// clique: a caixa cresce para baixo). Por baixo dela, uma linha por camada, de
+// cima para baixo, a 1 em cima e a última em baixo (pedido do Ângelo, 1/Dez): o
+// nome à esquerda e a amostra da tinta à direita; a ativa (a das peças novas)
+// com o contorno verde da folha ativa. No fim, a linha do Overprint (ver
+// sobreimpressaoDe; também a pedido dele, 1/Dez). Os nomes começam todos no
+// mesmo sítio, à esquerda («Layers», «Layer 1»…, «Overprint»), e o «+», as
+// amostras e o interruptor ficam numa coluna à direita (pedido dele, 1/Dez: até
+// aí a amostra ia à esquerda do nome, e os nomes não alinhavam). Na cabeça, à
+// esquerda do «+», o lixo, que apaga a ativa e as escolhidas com o Shift (ver
+// apagarCamadas). Um clique numa linha torna-a ativa; na amostra, abre a
+// escolha da tinta (ver abrirPaletaDaCamada). Cada linha tem, à esquerda da
+// amostra (na coluna do lixo), um quadrado, sempre à vista, como o do
+// Illustrator: cheio onde a selecção está toda, com um ponto onde está uma
+// parte dela, vazio nas outras
+// (ver desenharQuadradoDaCamada); um clique nele escolhe as peças da camada, e
+// arrastá-lo para outra linha passa para lá as peças escolhidas que estão nela
+// (desde 0feebd0; ver arrastoDeQuadrado). É interface, como a
+// Print list: nada se pinta, apaga ou escolhe por baixo dela, com o rato ou com
+// o toque (mousePressed, handleInteraction, drawCustomCursor, zonaDoToque), e
+// está nas caixasDasNotasDoCanto. Com a cor desligada não aparece, e as
+// camadas ficam guardadas. Desde a noite de 1/Dez, cada linha tem também, à
+// esquerda do quadrado, o cadeado da camada (ver alternarBloqueioDaCamada).
+// A cabeça e o Overprint são pílulas (pedido do Ângelo, 1/Dez: os traços
+// finos entre «Layers» e a 1.ª camada, e entre a última e «Overprint», deixavam
+// tudo colado): na família do «Colour» da barra por baixo das folhas — a caixa
+// com o contorno 238 e, ao passar, o contorno verde fino e a parte que se pode
+// carregar a escurecer.
+// À escala 1: de linha a linha das camadas (era 18 até 1/Dez: «está tudo muito
+// apertado»); a altura das duas pílulas (a das barras das folhas); entre a
+// caixa e as pílulas, em cima, dos lados e em baixo (MARGEM); entre cada pílula
+// e as camadas (VAO); e dos lados, até aos nomes e até às amostras, ao «+», ao
+// interruptor (PADDING), que continuam alinhados por dentro das pílulas.
+var PASSO_DAS_CAMADAS = 24, ALTURA_DAS_PILULAS_DAS_CAMADAS = 20, MARGEM_DAS_CAMADAS = 4,
+    VAO_DAS_CAMADAS = 6, PADDING_DAS_CAMADAS = 10;
+
+// Com a cor ligada na folha aberta, e sem o manual por cima (as notas do
+// canto não flutuam por cima dele).
+function camadasAVista() {
+    return !telaPorEscolher && !showShortcutsModal && corLigadaNaFolha(currentChar);
+}
+
+// --- A LISTA DAS CAMADAS A ROLAR (pedido do Ângelo, 2/Dez: «considerarmos os
+// extremos da janela layers… o overprint e o layers mais os botões de eliminar
+// e adicionar, e isso é que vai definir a altura desta janela. O que está
+// dentro, se tiver 9 camadas, nós fazemos scroll», como nas miniaturas das
+// letras) ---
+// A caixa tem sempre as duas pílulas (a cabeça, com o lixo e o «+», e o
+// Overprint); entre elas, as linhas das camadas todas, se couberem até ao
+// fundo da janela. Desde 3/Dez, as outras notas da coluna saem primeiro (ver
+// planoDaColuna): a lista só rola quando, mesmo sem elas, não cabe; até aí
+// rolava para lhes deixar lugar. As que não cabem vêem-se a rolar: com a roda
+// do rato (ou o trackpad) por cima da caixa, ou com um dedo a arrastar na
+// lista. Uma barra fina à direita diz que há mais. Quando a ativa muda (um
+// clique, o «+», o Cmd+Z), a lista rola até ela; a arrastar uma camada ou um
+// quadrado junto à borda da lista, rola sozinha. `rolagemDasCamadas`: em
+// linhas (pode ter meia), só desta página.
+// `chaveDaRolagem`: a letra, a ativa, quantas camadas havia e quantas se viam
+// da última vez que a ativa se pôs à vista (a janela a encolher também a traz).
+var rolagemDasCamadas = 0, chaveDaRolagem = '';
+
+// A geometria da caixa, uma só conta para o desenho, os cliques e a dica, ou
+// null quando não se mostra: com a cor desligada, com o manual aberto ou a
+// tela por escolher, ou sem lugar nem para uma linha entre a barra de cima e o
+// fundo da janela (é a última nota da coluna a sair: ver planoDaColuna). As
+// notas de baixo param por baixo dela. `p` (opcional): o plano da coluna, para
+// quem já o tem. As linhas vêm pela ordem das camadas (também as que estão
+// fora da vista, roladas), cada uma com a tinta e as zonas da amostra, do
+// quadrado e do cadeado; `lista` é a parte da caixa onde elas se vêem. O «+»
+// fica na cabeça, sem efeito com nove.
+function getCamadasBounds(p) {
+    if (p === undefined) p = planoDaColuna();
+    if (!p.camadas) return null;
+    var g = globalScale, W = p.W, dir = p.dir;
+    // A 13 da barra de cima, como da borda direita (ver MARGEM_DA_JANELA).
+    var y0 = p.camadas.y0;
+    var tintas = camadasDe(currentChar), bl = bloqueiosDe(currentChar), passo = PASSO_DAS_CAMADAS * g, i;
+    var margem = MARGEM_DAS_CAMADAS * g, hp = ALTURA_DAS_PILULAS_DAS_CAMADAS * g, vao = VAO_DAS_CAMADAS * g;
+    // As duas pílulas, com as margens e os vãos, ficam sempre; entre elas, as
+    // linhas que o plano da coluna deixa ver (todas, enquanto couberem), e as
+    // outras rolam.
+    var fixo = 2 * margem + 2 * hp + 2 * vao;
+    var vistas = p.camadas.vistas, H = fixo + vistas * passo, maxRolagem = tintas.length - vistas;
+    var ativaAgora = camadaAtivaDe(currentChar);
+    var chave = letraDaTela(currentChar) + '|' + ativaAgora + '|' + tintas.length + '|' + vistas;
+    if (chave !== chaveDaRolagem) {
+        chaveDaRolagem = chave;
+        if (ativaAgora - 1 < rolagemDasCamadas) rolagemDasCamadas = ativaAgora - 1;
+        else if (ativaAgora > rolagemDasCamadas + vistas) rolagemDasCamadas = ativaAgora - vistas;
+    }
+    rolagemDasCamadas = Math.max(0, Math.min(maxRolagem, rolagemDasCamadas));
+    // Os nomes começam todos em xTexto, a 10 da esquerda. À direita, três
+    // colunas de coisas de 12 (zonas de clique de 18): a de fora, que acaba a
+    // 10 da direita (centro em xDireita), com o «+», as amostras e o
+    // interruptor do Overprint; a do meio, 8 mais à esquerda (centro em
+    // xSegunda), com o lixo e os quadrados da selecção; e, outros 8 mais à
+    // esquerda (centro em xTerceira), a dos cadeados das camadas (ver
+    // alternarBloqueioDaCamada). Com ela, na noite de 1/Dez, a caixa passou de
+    // 100 para 120, com a coluna inteira, para os nomes não encolherem.
+    var pad = PADDING_DAS_CAMADAS * g;
+    var b = { x0: dir - W, x1: dir, y0: y0, y1: y0 + H, base: letraDaTela(currentChar),
+              ativa: ativaAgora, linhas: [], escolhidas: camadasEscolhidasAgora(),
+              comSelecao: selecaoActiva(),
+              xTexto: dir - W + pad, xDireita: dir - pad - 6 * g, xSegunda: dir - pad - 26 * g,
+              xTerceira: dir - pad - 46 * g, corpo: 11 * g };
+    var fora = { x0: b.xDireita - 9 * g, x1: b.xDireita + 9 * g }, dentro = { x0: b.xSegunda - 9 * g, x1: b.xSegunda + 9 * g };
+    var terceira = { x0: b.xTerceira - 9 * g, x1: b.xTerceira + 9 * g };
+    // A pílula da cabeça, a 4 da caixa em cima e dos lados: «Layers», o lixo e
+    // o «+». Só o lixo e o «+» são botões; o nome só diz o que é.
+    var cabY0 = y0 + margem;
+    b.cabeca = { x0: b.x0 + margem, x1: b.x1 - margem, y0: cabY0, y1: cabY0 + hp, cy: cabY0 + hp / 2 };
+    b.mais = { x0: fora.x0, x1: fora.x1, y0: b.cabeca.y0, y1: b.cabeca.y1, desligado: tintas.length >= MAX_CAMADAS };
+    // O lixo apaga a ativa, ou as escolhidas com o Shift; sem efeito se não
+    // ficava nenhuma (uma camada só, ou todas escolhidas).
+    b.apagar = { x0: dentro.x0, x1: dentro.x1, y0: b.cabeca.y0, y1: b.cabeca.y1,
+                 desligado: tintas.length < 2 || b.escolhidas.length >= tintas.length };
+    // A parte da caixa onde as linhas se vêem.
+    b.lista = { y0: b.cabeca.y1 + vao, y1: b.cabeca.y1 + vao + vistas * passo, vistas: vistas,
+                maxRolagem: maxRolagem, rolagem: rolagemDasCamadas };
+    for (i = 0; i < tintas.length; i++) {
+        var ly0 = b.lista.y0 + (i - rolagemDasCamadas) * passo, ly1 = ly0 + passo;
+        b.linhas.push({ n: i + 1, y0: ly0, y1: ly1, cy: (ly0 + ly1) / 2, tinta: tintas[i], rgb: rgbDaTinta(tintas[i]),
+                        amostra: { x0: fora.x0, x1: fora.x1 },
+                        quadrado: { x0: dentro.x0, x1: dentro.x1 },
+                        cadeado: { x0: terceira.x0, x1: terceira.x1 }, bloqueada: bl[i] === true });
+    }
+    // No fim, por baixo da última camada (pedido do Ângelo, 1/Dez), a pílula
+    // do Overprint (ver sobreimpressaoDe): o nome e um interruptor como o do
+    // «Colour» (24 × 13), encostado à direita como as amostras. A pílula
+    // inteira é o botão, nos dois modos (até à noite de 1/Dez, no Letterpress
+    // ficava esbatida e sem efeito). Desce uma linha a cada camada acrescentada,
+    // até a lista começar a rolar.
+    var sy0 = b.lista.y1 + vao;
+    b.sobreimpressao = { x0: b.x0 + margem, x1: b.x1 - margem, y0: sy0, y1: sy0 + hp, cy: sy0 + hp / 2,
+                         xInterruptor: dir - pad - 24 * g, wInterruptor: 24 * g, hInterruptor: 13 * g,
+                         ligada: sobreimpressaoDe(currentChar), desligado: false };
+    // Os nomes medem-se aqui, no tipo de letra em uso (a Marist só chega
+    // depois do arranque): se não couberem, encolhem todos por igual, como os
+    // da legenda. Os das camadas acabam antes do cadeado.
+    push(); textSize(11 * g); textStyle(NORMAL);
+    var largNome = 0, largCabeca = textWidth('Layers'), largSobre = textWidth('Overprint');
+    for (i = 1; i <= tintas.length; i++) largNome = Math.max(largNome, textWidth('Layer ' + i));
+    pop();
+    var livreNome = (b.xTerceira - 10 * g) - b.xTexto, livreCabeca = (b.xSegunda - 11 * g) - b.xTexto;
+    var livreSobre = (b.sobreimpressao.xInterruptor - 4 * g) - b.xTexto;
+    b.corpo = 11 * g * Math.min(1, livreNome / Math.max(largNome, 1), livreCabeca / Math.max(largCabeca, 1),
+                                livreSobre / Math.max(largSobre, 1));
+    return b;
+}
+
+// O ponto está sobre a caixa? Com o mesmo teste da Print list.
+function sobreCamadasEm(x, y) {
+    var b = getCamadasBounds();
+    return !!b && x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1;
+}
+function sobreCamadas() { return sobreCamadasEm(mouseX, mouseY); }
+
+// O que há na caixa num ponto: { tipo, n, desligado }, ou null fora dela. Os
+// tipos: 'mais', 'apagar' (o lixo; n é a ativa, e ns as escolhidas com o
+// Shift, que ele apaga), 'cabeca' (a pílula da cabeça, fora do «+» e do lixo:
+// sem efeito nem dica, mas acende o contorno da pílula), 'sobreimpressao' (a
+// pílula do Overprint), 'linha', 'amostra', 'quadrado', 'cadeado' e 'nome' (as
+// margens e os vãos: interface, sem efeito nem dica). Sem efeito também a
+// linha da ativa, o «+» com nove, o lixo com uma camada só (ou com todas
+// escolhidas) e o quadrado de uma camada sem peças na folha aberta nem na
+// selecção (ou de uma bloqueada). `pecas` (opcional): as pecasParaPassar, para
+// quem já as tem.
+function alvoNasCamadasEm(x, y, b, pecas) {
+    if (b === undefined) b = getCamadasBounds();
+    if (!b || !(x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1)) return null;
+    var m = b.mais, ap = b.apagar, s = b.sobreimpressao, c = b.cabeca;
+    var naCabeca = x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1;
+    if (naCabeca && x >= m.x0 && x <= m.x1) return { tipo: 'mais', n: 0, desligado: m.desligado };
+    if (naCabeca && x >= ap.x0 && x <= ap.x1) return { tipo: 'apagar', n: b.ativa, ns: b.escolhidas, desligado: ap.desligado };
+    if (naCabeca) return { tipo: 'cabeca', n: 0, desligado: true };
+    if (x >= s.x0 && x <= s.x1 && y >= s.y0 && y <= s.y1) return { tipo: 'sobreimpressao', n: 0, desligado: s.desligado };
+    // As linhas só contam onde se vêem (as roladas para fora ficam por baixo
+    // das pílulas e dos vãos).
+    var naLista = y >= b.lista.y0 && y < b.lista.y1;
+    for (var i = 0; naLista && i < b.linhas.length; i++) {
+        var L = b.linhas[i];
+        if (y < L.y0 || y >= L.y1) continue;
+        // O cadeado (pedido do Ângelo, 1/Dez): fecha ou abre a camada (ver
+        // alternarBloqueioDaCamada). `bloqueada`: está fechado.
+        if (x >= L.cadeado.x0 && x <= L.cadeado.x1) return { tipo: 'cadeado', n: L.n, desligado: false, bloqueada: L.bloqueada };
+        // O quadrado, sempre à vista (pedido do Ângelo, 1/Dez): um clique
+        // escolhe as peças da camada; arrastá-lo para outra linha passa para lá
+        // as peças escolhidas que estão nesta (ver arrastoDeQuadrado). Sem
+        // efeito numa camada sem peças na folha aberta, ou bloqueada (as peças
+        // dela não se escolhem). `comSelecao`: parte da selecção está nesta
+        // camada (pode arrastar-se).
+        if (x >= L.quadrado.x0 && x <= L.quadrado.x1) {
+            if (L.bloqueada) return { tipo: 'quadrado', n: L.n, desligado: true, bloqueada: true };
+            if (pecas === undefined) pecas = pecasParaPassar();
+            var nesta = false, k;
+            for (k = 0; k < pecas.length && !nesta; k++) nesta = camadaDe(pecas[k]) === L.n;
+            var temPecas = false;
+            for (k = 0; k < placedObjects.length && !temPecas; k++) temPecas = camadaDe(placedObjects[k]) === L.n;
+            return { tipo: 'quadrado', n: L.n, desligado: !temPecas && !nesta, comSelecao: nesta };
+        }
+        if (x >= L.amostra.x0 && x <= L.amostra.x1) return { tipo: 'amostra', n: L.n, desligado: false };
+        // A da ativa não faz nada. Uma bloqueada também se torna ativa (como no
+        // Illustrator), mas não se desenha nela.
+        return { tipo: 'linha', n: L.n, desligado: L.n === b.ativa, bloqueada: L.bloqueada };
+    }
+    return { tipo: 'nome', n: 0, desligado: true };
+}
+
+// Devolve true se o clique foi na caixa (e trata-o): é interface, nunca
+// prancheta, como a Print list. Cada clique conta, também os rápidos (pedido
+// do Ângelo, 1/Dez: o 2.º clique de um duplo clique não fazia nada, e os
+// botões pareciam não responder): o «+» faz uma camada por clique. Só o lixo
+// não: o 2.º clique de um duplo clique não apaga outra camada. Com a escolha
+// da tinta aberta, ver o início do mousePressed. No toque, a caixa decide-se
+// ao levantar (zona 'camadas': ver zonaDoToque), e só o 2.º toque de um duplo
+// toque no lixo fica sem efeito (ver acabarDono).
+function cliqueNasCamadas(podeArrastar, evento) {
+    var b = getCamadasBounds();
+    if (!b || !(mouseX > b.x0 && mouseX < b.x1 && mouseY > b.y0 && mouseY < b.y1)) return false;
     suppressDrawUntilRelease = true;
-    // O segundo clique de um duplo clique não desfaz o primeiro (como na lista
-    // dos cartazes): um duplo clique vale por um.
-    if (!cliqueRepetido && mouseY > getListaImpressaoBounds().cabY0) listaImpressaoAberta = !listaImpressaoAberta;
+    // No Mac, o Control+clique é o clique direito (o browser abre o menu, mas o
+    // p5 vê um clique esquerdo): na caixa não faz nada, como o botão direito
+    // (pedido do Ângelo, 2/Dez) e como na prancheta.
+    if (EM_MAC && evento && evento.ctrlKey && !eToque(evento)) return true;
+    var a = alvoNasCamadasEm(mouseX, mouseY, b);
+    // Shift+clique numa linha (no toque, com o Shift da barra de baixo): junta-a
+    // às escolhidas, ou tira-a (ver camadasEscolhidas). Não começa arrasto.
+    if (a && a.tipo === 'linha' && shiftNoClique) { alternarCamadaEscolhida(a.n); return true; }
+    // Sem Shift, um clique numa linha deixa só ela escolhida — também na da
+    // ativa, que de resto não faz nada.
+    if (a && a.tipo === 'linha' && b.escolhidas.length > 1) limparCamadasEscolhidas();
+    // O quadrado, com o rato, decide-se ao largar (ver arrastoDeQuadrado): sem
+    // arrasto, escolhe as peças da camada; arrastado, passa as escolhidas dela
+    // para a linha onde se largar. No toque, o clique escolhe logo.
+    if (podeArrastar && a && a.tipo === 'quadrado' && !a.desligado && mouseButton === LEFT) {
+        arrastoDeQuadrado = { n: a.n, y0: mouseY, ativo: false, comSelecao: !!a.comSelecao };
+        return true;
+    }
+    if (!(cliqueRepetido && a && a.tipo === 'apagar')) aplicarAlvoDasCamadas(a, b);
+    // Numa linha (também na da ativa), o carregar pode ser o começo de um
+    // arrasto, para a mudar de sítio (ver arrastoDeCamada).
+    if (podeArrastar && a && a.tipo === 'linha' && mouseButton === LEFT) arrastoDeCamada = { n: a.n, y0: mouseY, ativo: false };
     return true;
 }
 
+// --- MUDAR CAMADAS DE SÍTIO (pedido do Ângelo, 1/Dez: «devíamos poder mover
+// as camadas de sítio», como no Illustrator) ---
+// Carregar numa linha da caixa e arrastar para cima ou para baixo: uma linha
+// verde mostra onde ela vai ficar, e uma cópia dela segue o ponteiro; ao
+// largar, a camada passa para esse lugar e as do meio chegam-se. Os nomes são
+// os dos lugares («Layer 1» é a de cima da lista), por isso a camada movida
+// muda de número, e as tintas e as peças vão com ela, em todas as versões. Com
+// o rato, ou, no toque, depois de um toque longo numa linha (ver iniciarToque).
+var arrastoDeCamada = null;   // { n, y0, ativo } enquanto o botão está em baixo numa linha
+
+// --- O QUADRADO DE CADA CAMADA (pedido do Ângelo, 1/Dez, como no Illustrator) ---
+// Um clique no quadrado escolhe as peças da camada (com o Move / Select, que
+// fica escolhido, e a camada fica ativa). Arrastá-lo para outra linha passa
+// para essa camada as peças escolhidas que estão nesta: só arrasta o quadrado
+// de uma camada onde está parte da selecção (cheio ou com o ponto verde).
+// Enquanto se arrasta, um quadrado verde segue o ponteiro e a linha de
+// destino ganha o contorno verde. Com o rato, ou, no toque, depois de um toque
+// longo (ver iniciarToque).
+var arrastoDeQuadrado = null;   // { n, y0, ativo, comSelecao } enquanto o botão está em baixo num quadrado
+
+// Um arrasto de uma linha ou de um quadrado que um toque longo começou
+// (`doToque`), com o dedo ainda sem passar do LIMIAR_DO_ARRASTO (toque.moveu
+// falso): é um toque longo parado, que faz o mesmo que um toque (decisão do
+// Ângelo, 2/Dez). Não tem destino noutra linha — um dedo parado treme uns
+// píxeis, e cruzava a fronteira de uma linha de 24 —, não faz a lista rolar
+// sozinha junto à borda (rolava debaixo do dedo parado) e, ao levantar, fica
+// na própria linha. Com o rato nada muda: o arrasto dele só começa depois de
+// 4 px.
+function arrastoParadoDoToque(a) {
+    return !!a && a.doToque === true && !toque.moveu;
+}
+
+// O clique no quadrado da camada n: escolhe as peças dela, com o Move / Select.
+function escolherPelaCamada(n) {
+    if (isDraggingSelection || isRotatingSelection) return false;
+    selectedModule = -2;
+    selecionarPecasDaCamada(n);
+    escolherCamadaAtiva(n);
+    return true;
+}
+
+// Largar o quadrado da camada `de` na linha `para`: as peças escolhidas que
+// estão em `de` (com a simetria, também os espelhos delas) passam para `para`,
+// que fica ativa. Um passo do histórico, como passar de camada sempre foi.
+function passarEscolhidasDaCamada(de, para) {
+    if (isDraggingSelection || isRotatingSelection) return false;
+    if (de === para || para < 1 || para > camadasDe(currentChar).length) return false;
+    if (camadaBloqueada(para)) return false;   // numa bloqueada não entram peças
+    var pecas = pecasParaPassar().filter(function (p) { return camadaDe(p) === de; });
+    if (!pecas.length) return false;
+    saveHistory();
+    pecas.forEach(function (p) { definirCamada(p, para); });
+    escolherCamadaAtiva(para);
+    depoisDeMudarCamadas();
+    return true;
+}
+
+// O lugar (1…) onde a camada arrastada ficaria, pela altura do ponteiro,
+// entre as linhas que se vêem (fora da lista, a primeira ou a última à vista;
+// a lista rola sozinha — ver desenharCamadas).
+function destinoDoArrastoDeCamada(b) {
+    var L = b.linhas;
+    if (!L.length) return 1;
+    var y = Math.max(b.lista.y0, Math.min(b.lista.y1 - 1, mouseY));
+    var t = Math.floor((y - L[0].y0) / (PASSO_DAS_CAMADAS * globalScale)) + 1;
+    return Math.max(1, Math.min(L.length, t));
+}
+
+// A roda do rato (ou o dedo) por cima da caixa rola a lista, quando não cabe
+// toda: `dy` em píxeis, no máximo uma linha de cada vez (uma volta da roda de
+// um rato dá 100 de uma vez). Devolve true se rolou.
+function rolarCamadas(dy) {
+    var b = getCamadasBounds();
+    if (!b || !(b.lista.maxRolagem > 0) || !dy) return false;
+    var passo = PASSO_DAS_CAMADAS * globalScale;
+    dy = Math.max(-passo, Math.min(passo, dy));
+    var antes = rolagemDasCamadas;
+    rolagemDasCamadas = Math.max(0, Math.min(b.lista.maxRolagem, rolagemDasCamadas + dy / passo));
+    return rolagemDasCamadas !== antes;
+}
+
+// Passar a camada `de` para o lugar `para` (1…), na letra (ou no cartaz)
+// aberta: as tintas mudam de ordem, e as peças, em todas as versões, seguem as
+// camadas delas (os passos guardados ficam como estão: o Cmd+Z repõe as
+// camadas com eles). A ativa continua a ser a mesma camada (no novo número).
+// Desde 3/Dez é um passo do histórico da letra (decisão do Ângelo: até aí não
+// era, decisão de 2/Dez, e tornava definitivos os passos das camadas ainda por
+// desfazer): o Cmd+Z repõe a ordem de antes, e as peças de todas as versões
+// voltam às camadas de antes (ver renumerarPecasDaBase). Desde 13/Dez muda o
+// que vai para a folha (a ordem das tintas e a camada de cada peça: ver A COR
+// NA FOLHA DE RECOLHA), sem abrir a sessão. Muda a ordem do desenho com a cor
+// ligada: as de número mais alto ficam por cima (no Free, tapam as de baixo).
+function moverCamada(de, para) {
+    var base = letraDaTela(currentChar), lista = camadasDe(base);
+    if (!temTela(base) || de === para || de < 1 || para < 1 || de > lista.length || para > lista.length) return false;
+    if (isDraggingSelection || isRotatingSelection) return false;
+    // O passo guarda só as camadas de antes; o `de` dele (onde fica cada
+    // camada) é o `novo`, abaixo, e o Cmd+Z renumera as peças por ele (ver
+    // renumerarPecasDaBase). Até 6/Dez guardava também o desenho de todas as
+    // versões, que só mudam na camada de cada peça: 100 passos com 9 versões
+    // de 250 peças ocupavam uns 21 MB (revisão de 6/Dez).
+    saveCharacter(currentChar);
+    var antesCamadas = retratoDasCamadas(base);
+    limparCamadasEscolhidas();
+    // A escolha da tinta aberta (no toque fica aberta durante o toque longo)
+    // mudava a camada que ficasse com o número dela.
+    if (menuDeQuem === 'cores') fecharMenu();
+    var ordem = [], i;
+    for (i = 1; i <= lista.length; i++) ordem.push(i);
+    ordem.splice(de - 1, 1);
+    ordem.splice(para - 1, 0, de);
+    var novo = {};
+    ordem.forEach(function (velho, j) { novo[velho] = j + 1; });
+    var tintas = ordem.map(function (velho) { return lista[velho - 1]; });
+    // Os cadeados vão com as camadas.
+    var blAntes = bloqueiosDe(base), bl = ordem.map(function (velho) { return blAntes[velho - 1]; });
+    var vistas = typeof WeakSet === 'function' ? new WeakSet() : null, vistasLista = [];
+    function renumerar(objs) {
+        if (!Array.isArray(objs)) return;
+        for (var k = 0; k < objs.length; k++) {
+            var p = objs[k];
+            if (!p || typeof p !== 'object') continue;
+            if (vistas ? vistas.has(p) : vistasLista.indexOf(p) > -1) continue;
+            if (vistas) vistas.add(p); else vistasLista.push(p);
+            var c = camadaDe(p);
+            if (novo[c]) definirCamada(p, novo[c]);
+        }
+    }
+    versoesDaLetra(base).forEach(function (k) {
+        var v = storedCharacters[k];
+        if (k === currentChar) renumerar(placedObjects);
+        renumerar(v.objects);
+    });
+    for (i = 1; i <= lista.length; i++) antesCamadas.de.push(novo[i]);
+    var ativa = novo[camadaAtivaDe(base)] || 1;
+    antesCamadas.deixada = ativa;   // a mesma camada, no lugar novo (ver reporCamadas)
+    novoPasso({ base: base, tipo: 'camadas', renumerar: true, camadas: antesCamadas });
+    storedCharacters[base].camadas = tintas;
+    gravarBloqueios(base, bl);
+    if (ativa > 1) storedCharacters[base].camadaAtiva = ativa;
+    else delete storedCharacters[base].camadaAtiva;
+    resetRotationBase();
+    guardarTrabalho();
+    return true;
+}
+
+// Fazer o que o alvo pede. Devolve true se fez alguma coisa.
+function aplicarAlvoDasCamadas(a, b) {
+    if (!a || a.desligado) return false;
+    if (a.tipo === 'mais') return acrescentarCamada();
+    if (a.tipo === 'apagar') return apagarCamadas(a.ns || [a.n]);
+    if (a.tipo === 'sobreimpressao') return alternarSobreimpressao();
+    // Um clique numa linha só a torna ativa (como no Illustrator); escolher as
+    // peças dela é no quadrado (pedido do Ângelo, 1/Dez).
+    if (a.tipo === 'linha') return escolherCamadaAtiva(a.n);
+    if (a.tipo === 'quadrado') return escolherPelaCamada(a.n);
+    if (a.tipo === 'cadeado') return alternarBloqueioDaCamada(a.n);
+    if (a.tipo === 'amostra') { abrirPaletaDaCamada(a.n, b); return true; }
+    return false;
+}
+
+function desenharCamadas() {
+    var b = getCamadasBounds();
+    if (!b) return;
+    var g = globalScale, i, L;
+    // Quantas das peças a passar (a selecção e, com a simetria, os espelhos
+    // dela) estão em cada camada, para os quadrados. A meio de um arrasto
+    // andam fora do tabuleiro, e os quadrados ficavam todos vazios: contam-se
+    // as que se arrastam e os espelhos levantados, como no pecasDoDesenho.
+    var pecas = !b.comSelecao ? [] : isDraggingSelection
+        ? dragOrigemIntacta.concat(dragEspelhosLevantados.map(function (l) { return l.peca; }))
+        : pecasParaPassar(), nela = {};
+    for (i = 0; i < pecas.length; i++) { var c = camadaDe(pecas[i]); nela[c] = (nela[c] || 0) + 1; }
+    // As camadas com peças na folha aberta: o quadrado de uma sem peças fica
+    // mais claro (não há nada a escolher).
+    var pecasNaCamada = {};
+    for (i = 0; i < placedObjects.length; i++) pecasNaCamada[camadaDe(placedObjects[i])] = true;
+    var sobre = pairaLivre() ? alvoNasCamadasEm(mouseX, mouseY, b, pecas) : null;
+    // A arrastar uma camada ou um quadrado junto à borda da lista (ou para lá
+    // dela), a lista rola sozinha, umas duas linhas por segundo (a 60 frames).
+    // Com o dedo parado depois do toque longo, ainda não (ver
+    // arrastoParadoDoToque): a borda fica dentro da lista, e ao levantar a
+    // camada mudava de sítio, ou as peças de camada.
+    var arrastoAtivo = (arrastoDeCamada && arrastoDeCamada.ativo && !arrastoParadoDoToque(arrastoDeCamada)) ||
+                       (arrastoDeQuadrado && arrastoDeQuadrado.ativo && !arrastoParadoDoToque(arrastoDeQuadrado));
+    if (arrastoAtivo && b.lista.maxRolagem > 0) {
+        var borda = PASSO_DAS_CAMADAS * g / 2;
+        if (mouseY < b.lista.y0 + borda) rolagemDasCamadas = Math.max(0, rolagemDasCamadas - 0.04);
+        else if (mouseY > b.lista.y1 - borda) rolagemDasCamadas = Math.min(b.lista.maxRolagem, rolagemDasCamadas + 0.04);
+    }
+    // As escolhidas com o Shift (ver camadasEscolhidas), além da ativa.
+    var varias = b.escolhidas.length > 1;
+    push();
+    rectMode(CORNERS);
+    fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(b.x0, b.y0, b.x1, b.y1, 6 * g);
+    textSize(b.corpo); textStyle(NORMAL); textAlign(LEFT, CENTER);
+    // As linhas só se vêem dentro da lista (as roladas para fora ficam cortadas).
+    drawingContext.save();
+    drawingContext.beginPath();
+    drawingContext.rect(b.x0, b.lista.y0, b.x1 - b.x0, b.lista.y1 - b.lista.y0);
+    drawingContext.clip();
+    for (i = 0; i < b.linhas.length; i++) {
+        L = b.linhas[i];
+        if (L.y1 <= b.lista.y0 || L.y0 >= b.lista.y1) continue;
+        var ativa = L.n === b.ativa, aqui = (sobre && sobre.n === L.n) ? sobre.tipo : null;
+        var escolhida = varias && b.escolhidas.indexOf(L.n) > -1;
+        // A ativa com o contorno verde da folha ativa; as outras escolhidas com
+        // o Shift, com um verde mais claro; outra, ao passar, com o cinzento dos
+        // botões.
+        // Com as bordas das pílulas (a 4 da caixa).
+        if (ativa) {
+            fill(255); stroke(0, 200, 0); strokeWeight(0.75);
+            rect(b.cabeca.x0, L.y0 + 2 * g, b.cabeca.x1, L.y1 - 2 * g, 4 * g);
+        } else if (escolhida) {
+            fill(aqui === 'linha' ? 245 : 255); stroke(150, 215, 150); strokeWeight(0.75);
+            rect(b.cabeca.x0, L.y0 + 2 * g, b.cabeca.x1, L.y1 - 2 * g, 4 * g);
+        } else if (aqui === 'linha') {
+            noStroke(); fill(235);
+            rect(b.cabeca.x0, L.y0 + 2 * g, b.cabeca.x1, L.y1 - 2 * g, 4 * g);
+        }
+        // O nome à esquerda; a amostra da tinta à direita, na coluna do «+»
+        // (ao passar, o contorno escurece: abre a escolha).
+        noStroke(); fill(ativa || escolhida ? color(0, 150, 0) : color(120));
+        text('Layer ' + L.n, b.xTexto, L.cy);
+        // Sem contorno (até 1/Dez tinha um, escuro e fino, que parecia uma
+        // sombra por dentro); ao passar, um contorno da própria tinta, que a
+        // faz parecer um pouco maior (pedido do Ângelo, 1/Dez; era escuro).
+        fill(L.rgb[0], L.rgb[1], L.rgb[2]);
+        if (aqui === 'amostra') { stroke(L.rgb[0], L.rgb[1], L.rgb[2]); strokeWeight(2.5 * g); } else noStroke();
+        rect(b.xDireita - 6 * g, L.cy - 6 * g, b.xDireita + 6 * g, L.cy + 6 * g, 3 * g);
+        // Numa bloqueada, o quadrado fica claro, como numa sem peças: as peças
+        // dela não se escolhem.
+        desenharQuadradoDaCamada(b.xSegunda, L.cy, nela[L.n] || 0, pecas.length, aqui === 'quadrado', g,
+                                 !pecasNaCamada[L.n] || L.bloqueada);
+        // O cadeado, à esquerda do quadrado, sempre à vista, como ele: fechado
+        // e escuro numa camada bloqueada; aberto e claro nas outras (os da
+        // Phosphor, os das guias). Ao passar, o sombreado por trás, como o lixo
+        // e o «+»; o ícone não muda de cor.
+        if (aqui === 'cadeado') { noStroke(); fill(222); rect(L.cadeado.x0, L.y0 + 4 * g, L.cadeado.x1, L.y1 - 4 * g, 3 * g); }
+        desenharIconeDasGuias(L.bloqueada ? 4 : 3, b.xTerceira, L.cy, L.bloqueada ? color(100) : color(190), g * 13 / 14);
+    }
+    drawingContext.restore();
+    // Com a lista a rolar, uma barra fina na margem direita diz onde se está e
+    // que há mais (como as do macOS, mas sempre à vista).
+    if (b.lista.maxRolagem > 0) {
+        var totalL = b.linhas.length, alturaL = b.lista.y1 - b.lista.y0;
+        var yb0 = b.lista.y0 + alturaL * (b.lista.rolagem / totalL), yb1 = yb0 + alturaL * (b.lista.vistas / totalL);
+        noStroke(); fill(210);
+        rect(b.x1 - 3.25 * g, yb0 + 1 * g, b.x1 - 1.25 * g, yb1 - 1 * g, 1 * g);
+    }
+    // Os traços finos entre a cabeça e a 1.ª camada e entre a última e o
+    // Overprint, a meio do vão: 4 da pílula e 4 do realce da linha (pedido do
+    // Ângelo, 1/Dez: sem eles, o vão parecia grande de mais; com eles, colados,
+    // parecia pequeno de mais).
+    var cab = b.cabeca, s = b.sobreimpressao;
+    stroke(232); strokeWeight(0.75);
+    line(cab.x0 + 2 * g, cab.y1 + 4 * g, cab.x1 - 2 * g, cab.y1 + 4 * g);
+    line(s.x0 + 2 * g, s.y0 - 4 * g, s.x1 - 2 * g, s.y0 - 4 * g);
+    // A pílula do Overprint, no fim (pedido do Ângelo, 1/Dez): o nome e o
+    // interruptor (ligado: verde com a bola à direita; desligado: cinzento com
+    // a bola à esquerda). Sem contorno: só, ao passar, o cinzento mais escuro,
+    // como as linhas das camadas (pedido dele, 1/Dez: «não devem ter outline.
+    // A única coisa que os dois devem ter é este cinza mais escuro no over»).
+    // A pílula inteira é o botão, no Free e no Letterpress (desde a noite de
+    // 1/Dez; até aí, no Letterpress ficava esbatida e sem efeito).
+    var podeS = !s.desligado, sobreS = podeS && !!sobre && sobre.tipo === 'sobreimpressao';
+    if (sobreS) { noStroke(); fill(235); rect(s.x0, s.y0, s.x1, s.y1, 4 * g); }
+    noStroke(); fill(!podeS ? 190 : (sobreS ? 80 : 120));
+    text('Overprint', b.xTexto, s.cy);
+    var pw = s.wInterruptor, ph = s.hInterruptor, px = s.xInterruptor, py = s.cy - ph / 2;
+    if (s.ligada) fill(0, 200, 0, podeS ? 255 : 90);
+    else fill(!podeS ? 228 : (sobreS ? 185 : 210));
+    rect(px, py, px + pw, py + ph, ph / 2);
+    fill(255);
+    var rb = ph - 4 * g;
+    ellipse(s.ligada ? px + pw - ph / 2 : px + ph / 2, s.cy, rb, rb);
+    // A pílula da cabeça, em cima: «Layers», o lixo e o «+». Como a do
+    // Overprint: sem contorno, e com o ponteiro em qualquer parte dela, o
+    // cinzento mais escuro, como as linhas das camadas (pedido do Ângelo,
+    // 1/Dez). O botão debaixo do ponteiro ganha um sombreado por trás, mais
+    // escuro, como os botões da barra de cima; os ícones não mudam de cor
+    // (pedido dele, 1/Dez: antes o «+» escurecia e o lixo ficava vermelho).
+    var naCabeca = !!sobre && (sobre.tipo === 'cabeca' || sobre.tipo === 'mais' || sobre.tipo === 'apagar');
+    if (naCabeca) { noStroke(); fill(235); rect(cab.x0, cab.y0, cab.x1, cab.y1, 4 * g); }
+    noStroke(); fill(120);
+    text('Layers', b.xTexto, cab.cy);
+    // O lixo, à esquerda do «+»: apaga a ativa e as escolhidas com o Shift (ver
+    // apagarCamadas); esbatido com uma camada só, ou com todas escolhidas.
+    var ap = b.apagar, podeAp = !ap.desligado, sobreAp = podeAp && !!sobre && sobre.tipo === 'apagar';
+    if (sobreAp) { noStroke(); fill(222); rect(ap.x0, ap.y0 + 2 * g, ap.x1, ap.y1 - 2 * g, 3 * g); }
+    var corAp = !podeAp ? color(205) : color(100);
+    var ax = (ap.x0 + ap.x1) / 2;
+    if (!desenharIconeDaPasta(toolIcons.limparAlfabeto, ax, cab.cy, 13 * g, corAp)) {
+        desenharIconeAccao('apagar', ax, cab.cy, corAp, color(249), podeAp, sobreAp, 13 * g);
+    }
+    // O «+»: ao passar, o sombreado por trás; com nove, esbatido. O plus da
+    // Phosphor, ou a cruz desenhada se ele não chegar.
+    var m = b.mais, pode = !m.desligado, sobreMais = pode && !!sobre && sobre.tipo === 'mais';
+    if (sobreMais) { noStroke(); fill(222); rect(m.x0, m.y0 + 2 * g, m.x1, m.y1 - 2 * g, 3 * g); }
+    var corMais = !pode ? color(205) : color(100);
+    var mx = (m.x0 + m.x1) / 2;
+    if (!desenharIconeDaPasta(toolIcons.mais, mx, cab.cy, 12 * g, corMais)) {
+        stroke(corMais); strokeWeight(1.3 * g); strokeCap(SQUARE);
+        line(mx - 4 * g, cab.cy, mx + 4 * g, cab.cy);
+        line(mx, cab.cy - 4 * g, mx, cab.cy + 4 * g);
+    }
+    // Uma camada a mudar de sítio (ver arrastoDeCamada): a linha dela fica
+    // esbatida, uma linha verde mostra onde ela vai ficar, e uma cópia dela
+    // (o nome e a amostra) segue o ponteiro, dentro da lista.
+    // O quadrado de uma camada a ser arrastado (ver arrastoDeQuadrado): a
+    // linha de destino ganha o contorno verde, e um quadrado verde segue o
+    // ponteiro, na coluna dos quadrados.
+    // Com o dedo parado depois do toque longo, o destino é a própria linha
+    // (ver arrastoParadoDoToque): sem contorno nem linha verde noutra, como
+    // ao levantar.
+    var arq = arrastoDeQuadrado;
+    if (arq && arq.ativo && b.linhas.length) {
+        var td = arrastoParadoDoToque(arq) ? arq.n : destinoDoArrastoDeCamada(b), Lt = b.linhas[td - 1];
+        // Numa bloqueada não entram peças: sem contorno, e largar lá não faz nada.
+        if (td !== arq.n && !Lt.bloqueada) {
+            noFill(); stroke(0, 200, 0); strokeWeight(1 * g);
+            rect(cab.x0, Math.max(b.lista.y0, Lt.y0 + 2 * g), cab.x1, Math.min(b.lista.y1, Lt.y1 - 2 * g), 4 * g);
+        }
+        noStroke(); fill(0, 200, 0);
+        rect(b.xSegunda - 6 * g, mouseY - 6 * g, b.xSegunda + 6 * g, mouseY + 6 * g, 3 * g);
+    }
+    var arr = arrastoDeCamada;
+    if (arr && arr.ativo && b.linhas[arr.n - 1]) {
+        var Ld = b.linhas[arr.n - 1], t = arrastoParadoDoToque(arr) ? arr.n : destinoDoArrastoDeCamada(b), passoL = PASSO_DAS_CAMADAS * g;
+        // A linha dela esbatida, se está à vista (cortada na lista).
+        if (Ld.y1 > b.lista.y0 && Ld.y0 < b.lista.y1) {
+            noStroke(); fill(249, 190);
+            rect(cab.x0, Math.max(b.lista.y0, Ld.y0 + 1 * g), cab.x1, Math.min(b.lista.y1, Ld.y1 - 1 * g), 4 * g);
+        }
+        if (t !== arr.n) {
+            var yl = (t > arr.n) ? b.linhas[t - 1].y1 : b.linhas[t - 1].y0;
+            yl = Math.max(b.lista.y0, Math.min(b.lista.y1, yl));
+            stroke(0, 200, 0); strokeWeight(2 * g); strokeCap(ROUND);
+            line(cab.x0 + 2 * g, yl, cab.x1 - 2 * g, yl);
+        }
+        var yc = Math.max(b.lista.y0 + passoL / 2, Math.min(b.lista.y1 - passoL / 2, mouseY));
+        fill(255, 235); stroke(0, 200, 0); strokeWeight(0.75);
+        rect(cab.x0, yc - passoL / 2 + 2 * g, cab.x1, yc + passoL / 2 - 2 * g, 4 * g);
+        noStroke(); fill(0, 150, 0);
+        text('Layer ' + arr.n, b.xTexto, yc);
+        fill(Ld.rgb[0], Ld.rgb[1], Ld.rgb[2]);
+        rect(b.xDireita - 6 * g, yc - 6 * g, b.xDireita + 6 * g, yc + 6 * g, 3 * g);
+    }
+    pop();
+}
+
+// O quadrado da selecção numa linha da caixa, centrado em (x, y), do tamanho
+// da amostra da tinta (12; era 8 até 1/Dez, pedido do Ângelo) e com os mesmos
+// cantos, sempre à vista (pedido dele, 1/Dez, como no Illustrator): cheio a
+// verde (o verde da selecção) se a selecção está toda nessa camada; vazio, com
+// um quadrado verde pequeno, se está lá uma parte; vazio nas outras, e mais
+// claro numa camada sem peças na folha aberta (`vazia`). Ao passar num que se
+// pode carregar, o contorno verde.
+function desenharQuadradoDaCamada(x, y, nela, total, sobre, g, vazia) {
+    var lado = 12 * g;
+    push();
+    rectMode(CENTER);
+    if (total > 0 && nela === total) {
+        noStroke(); fill(0, 200, 0);
+        rect(x, y, lado, lado, 3 * g);
+    } else {
+        var paira = sobre && !vazia;
+        fill(paira ? 235 : 255); stroke(paira ? color(0, 150, 0) : color(vazia && nela === 0 ? 215 : 160));
+        strokeWeight(paira ? 1.2 * g : 0.9 * g);
+        rect(x, y, lado - 1 * g, lado - 1 * g, 3 * g);
+        if (nela > 0) { noStroke(); fill(0, 200, 0); rect(x, y, lado * 0.42, lado * 0.42, 1 * g); }
+    }
+    pop();
+}
+
+// A dica da caixa, com a espera e o aspecto das dos controlos das versões.
+var dicaDasCamadas = { chave: null, desde: 0 };
+function textoDaDicaDasCamadas(a, b) {
+    if (!a) return null;
+    if (a.tipo === 'mais') return a.desligado ? (eCartaz(b.base) ? 'A poster' : 'A letter') + ' can have up to ' + MAX_CAMADAS + ' layers'
+                                              : 'Add a layer';
+    if (a.tipo === 'apagar') return a.desligado ? 'You need at least one layer' : 'Delete ' + nomesDasCamadas(a.ns || [a.n]);
+    // Com o Shift em baixo, uma linha diz o que o clique vai fazer (ver
+    // camadasEscolhidas): juntar a camada às escolhidas, ou tirá-la.
+    if (a.tipo === 'linha' && keyIsDown(SHIFT)) {
+        var dentro = b.escolhidas.indexOf(a.n) > -1;
+        if (dentro && b.escolhidas.length < 2) return null;
+        return dentro ? 'Remove Layer ' + a.n + ' from the selection' : 'Add Layer ' + a.n + ' to the selection';
+    }
+    if (a.tipo === 'sobreimpressao') return b.sobreimpressao.ligada ? 'Turn overprint off' : 'Turn overprint on';
+    // «colour», como o «Colour» da barra por baixo das folhas (desde 1/Dez).
+    if (a.tipo === 'amostra') return 'Change colour (' + b.linhas[a.n - 1].tinta + ')';
+    // O cadeado diz o que o clique vai fazer, como o das guias.
+    if (a.tipo === 'cadeado') return (a.bloqueada ? 'Unlock Layer ' : 'Lock Layer ') + a.n;
+    if (a.tipo === 'quadrado') {
+        if (a.bloqueada) return 'Layer ' + a.n + ' is locked';
+        return a.desligado ? null : (a.comSelecao ? 'Select Layer ' + a.n + ', or drag to another layer' : 'Select Layer ' + a.n);
+    }
+    if (a.tipo === 'linha' && !a.desligado) return a.bloqueada ? 'Layer ' + a.n + ' is locked' : 'Draw in Layer ' + a.n;
+    return null;
+}
+function desenharDicaDasCamadas() {
+    var b = getCamadasBounds();
+    var livre = !!b && pairaLivre() && !toque.ativo && !mouseIsPressed && !menuAberto && !interfaceBloqueada() && !ponteiroForaDaJanela;
+    var texto = livre ? textoDaDicaDasCamadas(alvoNasCamadasEm(mouseX, mouseY, b), b) : null;
+    if (texto !== dicaDasCamadas.chave) { dicaDasCamadas.chave = texto; dicaDasCamadas.desde = millis(); }
+    if (!texto || millis() - dicaDasCamadas.desde < ATRASO_DICA_PECA) return;
+    // Por cima do ponteiro; junto à barra de cima (a caixa está lá desde 1/Dez)
+    // não há lá espaço, e passa para baixo, como a dos controlos das versões.
+    var g = globalScale, yDica = mouseY - 24 * g;
+    if (yDica < topBarHeight + 16 * g) yDica = mouseY + 28 * g;
+    desenharCaixaDeDica(texto, mouseX, yDica, sidebarWidth);
+}
+
+// Com um módulo na mão e a camada ativa bloqueada, nada pousa (ver
+// attemptSetTile) e o fantasma fica vermelho em toda a folha: esta dica, junto
+// ao ponteiro (ou ao dedo, enquanto arrasta o fantasma), diz porquê, com a
+// espera das outras. Só dentro da folha aberta, onde o fantasma se vê.
+var dicaDaCamadaBloqueada = { chave: null, desde: 0 };
+function desenharDicaDaCamadaBloqueada() {
+    var texto = null;
+    if (selectedModule >= 0 && !telaPorEscolher && !menuAberto && !showShortcutsModal && !interfaceBloqueada() &&
+        !ponteiroForaDaJanela && !keyIsDown(32) && mouseX > sidebarWidth && mouseY > topBarHeight &&
+        (toque.ativo ? (toque.zona === 'tela' && !toque.gesto) : pairaLivre()) &&
+        !sobreFaixaPreview() && !sobreBarraDeToque() && !sobreNotasDoCanto(mouseX, mouseY) &&
+        naFolhaAberta(mouseX, mouseY) && !sobreControlosDasFolhas(mouseX, mouseY)) {
+        var n = camadaAtivaDe(currentChar);
+        if (camadaBloqueada(n)) texto = 'Layer ' + n + ' is locked';
+    }
+    if (texto !== dicaDaCamadaBloqueada.chave) { dicaDaCamadaBloqueada.chave = texto; dicaDaCamadaBloqueada.desde = millis(); }
+    if (!texto || millis() - dicaDaCamadaBloqueada.desde < ATRASO_DICA_PECA) return;
+    var g = globalScale, yDica = mouseY - 24 * g;
+    if (yDica < topBarHeight + 16 * g) yDica = mouseY + 28 * g;
+    desenharCaixaDeDica(texto, mouseX, yDica, sidebarWidth);
+}
+
+// A escolha da tinta da camada n: as 18 da paleta numa grelha de 6 × 3, pela
+// ordem dela, à esquerda da caixa das camadas e centrada na linha, sem sair da
+// janela (tem pouco mais de 100 px de altura, 130 no toque: cabe em janelas
+// baixas e no tablet). Em HTML, como os menus do Export e do botão direito, e
+// com o mesmo comportamento: um clique fora fecha-a sem passar para a
+// prancheta, o Escape fecha-a, e o rato em cima dela não acende nada por baixo
+// (ver criarMenu e o draw). A tinta da camada tem o anel verde; o nome de cada uma
+// aparece numa dica por cima dela, com o rato (no toque não: no iPad, mostrar
+// alguma coisa ao passar fazia pedir dois toques). Um clique numa tinta muda
+// logo a camada inteira, em todas as versões (mudarTintaDaCamada), e fecha.
+var camadaDaPaletaAberta = 0;   // a camada da escolha da tinta aberta (com menuDeQuem === 'cores')
+function abrirPaletaDaCamada(n, b) {
+    var base = b.base, atual = camadasDe(base)[n - 1], L = b.linhas[n - 1];
+    var lado = ecraTatil ? 30 : 24, vao = ecraTatil ? 6 : 5, colunas = 6;
+    fecharMenu();
+    var m = document.createElement('div');
+    m.id = 'pragmatipo-menu';
+    // Sem sombra por fora (pedido do Ângelo, 1/Dez): só o contorno fino.
+    estilo(m, {
+        'position': 'fixed', 'top': '0px', 'left': '0px',
+        'background': '#fff', 'border': '0.75px solid #ddd',
+        'border-radius': '8px', 'padding': '8px', 'box-sizing': 'border-box',
+        'box-shadow': 'none', 'z-index': '2147482000',
+        'display': 'grid', 'grid-template-columns': 'repeat(' + colunas + ', ' + lado + 'px)', 'gap': vao + 'px'
+    });
+    // A dica, no aspecto das da ferramenta (caixa escura, texto branco).
+    var dica = document.createElement('div');
+    estilo(dica, {
+        'position': 'absolute', 'display': 'none', 'left': '0px', 'top': '0px',
+        'background': 'rgba(30,30,30,0.9)', 'color': '#fff', 'font': '400 10px ' + PILHA_DE_FONTES,
+        'padding': '4px 8px', 'border-radius': '4px', 'white-space': 'nowrap', 'pointer-events': 'none'
+    });
+    PALETA_DAS_CAMADAS.forEach(function (t) {
+        var a = document.createElement('div');
+        // Sem sombra por dentro (até 1/Dez havia um contorno escuro e fino). A
+        // da camada com o anel verde; ao passar, um contorno da própria tinta,
+        // que a faz parecer um pouco maior, como nas amostras da caixa (pedido
+        // do Ângelo, 1/Dez); na da camada, por dentro do anel verde.
+        var anel = (t.nome === atual) ? '0 0 0 2px #fff, 0 0 0 3.5px #00c800' : 'none';
+        var anelAoPassar = (t.nome === atual) ? '0 0 0 2px ' + t.cor + ', 0 0 0 3.5px #fff, 0 0 0 5px #00c800'
+                                              : '0 0 0 2px ' + t.cor;
+        estilo(a, {
+            'width': lado + 'px', 'height': lado + 'px', 'border-radius': '5px', 'background': t.cor, 'cursor': 'pointer',
+            'box-shadow': anel
+        });
+        a.addEventListener('pointerenter', function (e) {
+            if (e.pointerType && e.pointerType !== 'mouse') return;
+            estilo(a, { 'box-shadow': anelAoPassar });
+            dica.textContent = t.nome;
+            estilo(dica, { 'display': 'block' });
+            var x = a.offsetLeft + lado / 2 - dica.offsetWidth / 2;
+            x = Math.max(2, Math.min(x, m.clientWidth - dica.offsetWidth - 2));
+            estilo(dica, { 'left': Math.round(x) + 'px', 'top': Math.round(a.offsetTop - dica.offsetHeight - 5) + 'px' });
+        });
+        a.addEventListener('pointerleave', function () { estilo(a, { 'box-shadow': anel }); estilo(dica, { 'display': 'none' }); });
+        a.addEventListener('click', function () { fecharMenu(); mudarTintaDaCamada(base, n, t.nome); });
+        m.appendChild(a);
+    });
+    m.appendChild(dica);
+    // Como no criarMenu: o p5 não vê o carregar do rato nela (fechava-a antes
+    // de o clique chegar à tinta), e o botão direito não abre o do browser.
+    m.addEventListener('mousedown', function (e) { e.stopPropagation(); e.preventDefault(); });
+    m.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    document.body.appendChild(m);
+    menuAberto = m;
+    menuDeQuem = 'cores';
+    camadaDaPaletaAberta = n;
+    // O canvas ocupa a janela a partir do canto (forceCanvasLayout): as
+    // contas da caixa servem para a janela.
+    var r = m.getBoundingClientRect();
+    var esquerda = Math.max(6, b.x0 - 8 * globalScale - r.width);
+    var topo = Math.max(6, Math.min(L.cy - r.height / 2, window.innerHeight - r.height - 6));
+    estilo(m, { 'left': Math.round(esquerda) + 'px', 'top': Math.round(topo) + 'px' });
+}
+
+// A lista aberta (ver caixaDaListaAberta): a caixa e as linhas. O texto é o
+// das outras notas (11, normal, cinzento 120). Ao passar por uma linha, o
+// contorno da miniatura fica no verde fino dos botões das folhas e abraça a
+// linha toda, com o número e a quantidade (pedido do Ângelo, 7/Dez; começou por
+// ser só a miniatura), e as peças dela na folha também ficam contornadas (ver
+// desenharContornosDaFolha).
 function desenharListaImpressao() {
     var b = getListaImpressaoBounds();
     if (!b) return;
-    var g = globalScale;
-    // O texto é o da contagem (11, normal, cinzento 120) — as duas são notas
-    // do mesmo canto —, sem verde. O realce é o dos botões da barra (235) e só
-    // com o ponteiro na cabeça, que é o botão: as linhas não fazem nada.
-    // Fechada, a caixa é só a cabeça e realça-se inteira; aberta, só a faixa
-    // da cabeça, por dentro, como o realce das setas de rodar.
-    var sobreCabeca = pairaLivre() && mouseX > b.x0 && mouseX < b.x1 && mouseY > b.cabY0 && mouseY < b.y1;
+    var g = globalScale, apontada = linhaApontadaNaLista();
     push();
     rectMode(CORNERS);
-    fill(sobreCabeca && !b.aberta ? 235 : 249); stroke(238); strokeWeight(0.75);
+    fill(249); stroke(238); strokeWeight(0.75);
     rect(b.x0, b.y0, b.x1, b.y1, 6 * g);
-    if (sobreCabeca && b.aberta) {
-        noStroke(); fill(235);
-        rect(b.x0 + 3 * g, b.cabY0 + 3 * g, b.x1 - 3 * g, b.y1 - 3 * g, 5 * g);
-    }
-
-    var cy = (b.cabY0 + b.y1) / 2;
-    noStroke(); fill(120);
-    textSize(11 * g); textStyle(NORMAL); textAlign(LEFT, CENTER);
-    text('Print list', b.textoX, cy);
-    // Seta a traço, como a dos menus: para cima fechada (a lista abre para
-    // cima), para baixo aberta.
-    var sx = b.x1 - 12 * g, d = 3.2 * g, s = listaImpressaoAberta ? 1 : -1;
-    stroke(120); strokeWeight(1.2 * g); noFill();
-    line(sx - d, cy - s * d / 2, sx, cy + s * d / 2);
-    line(sx, cy + s * d / 2, sx + d, cy - s * d / 2);
-
-    if (b.aberta) {
-        var mini = b.mini;
-        // A miniatura da paleta: a mesma caixa e a mesma imagem (modules, o
-        // tema à vista, Fill ou Dot), na proporção do módulo, mas sem o verde
-        // de escolhida nem o realce — aqui não se escolhe nada. SVG grandes
-        // reduzidos a 24 px: sem escada (o pop repõe).
-        drawingContext.imageSmoothingQuality = 'high';
-        rectMode(CENTER); imageMode(CENTER);
-        textSize(b.corpo);
-        for (var i = 0; i < b.celulas.length; i++) {
-            var c = b.celulas[i];
-            if (c.mais) {
-                noStroke(); fill(120); textAlign(LEFT, CENTER);
-                text('+ ' + c.mais + ' more', c.textoX, c.y);
-                continue;
-            }
-            fill(249); stroke(238); strokeWeight(0.75);
-            rect(c.miniX, c.y, mini, mini, 6 * g);
-            var dm = getModuleDims(c.tipo), maxD = max(dm.len, dm.wid);
-            if (modules[c.tipo]) image(modules[c.tipo], c.miniX, c.y, (dm.len / maxD) * (mini - 10 * g), (dm.wid / maxD) * (mini - 10 * g));
+    // A miniatura da paleta: a mesma caixa e a mesma imagem (modules, o tema à
+    // vista, Fill ou Dot), na proporção do módulo, mas sem o fundo verde de
+    // escolhida — aqui não se escolhe nada. SVG grandes reduzidos a 24 px:
+    // sem escada (o pop repõe).
+    var mini = b.mini;
+    drawingContext.imageSmoothingQuality = 'high';
+    rectMode(CENTER); imageMode(CENTER);
+    textSize(b.corpo); textStyle(NORMAL);
+    for (var i = 0; i < b.celulas.length; i++) {
+        var c = b.celulas[i];
+        if (c.mais) {
             noStroke(); fill(120); textAlign(LEFT, CENTER);
-            text(etiquetaDoModulo(c.tipo), c.textoX, c.y);
-            textAlign(RIGHT, CENTER);
-            text('× ' + c.n, c.qtX, c.y);
+            text('+ ' + c.mais + ' more', c.textoX, c.y);
+            continue;
         }
+        var nela = !!apontada && apontada.tipo === c.tipo;
+        fill(249); strokeWeight(0.75);
+        if (nela) { stroke(0, 200, 0); rect(c.linhaX, c.y, c.linhaW, mini, 6 * g); }
+        else { stroke(238); rect(c.miniX, c.y, mini, mini, 6 * g); }
+        var dm = getModuleDims(c.tipo), maxD = max(dm.len, dm.wid);
+        if (modules[c.tipo]) image(modules[c.tipo], c.miniX, c.y, (dm.len / maxD) * (mini - 10 * g), (dm.wid / maxD) * (mini - 10 * g));
+        noStroke(); fill(nela ? 40 : 120); textAlign(LEFT, CENTER);
+        text(etiquetaDoModulo(c.tipo), c.textoX, c.y);
+        textAlign(RIGHT, CENTER);
+        text('× ' + c.n, c.qtX, c.y);
     }
     pop();
 }
@@ -7144,8 +12323,10 @@ function desenharReguaReferencia() {
 }
 
 function selecionarTudo() {
-    if (placedObjects.length === 0) return false;
-    selectedObjects = placedObjects.slice();
+    // Sem as das camadas bloqueadas, como o Select All do Illustrator.
+    var livres = semBloqueadas(placedObjects);
+    if (livres.length === 0) return false;
+    selectedObjects = livres;
     selectedModule = -2;      // ferramenta Mover, para se poder logo agir
     resetRotationBase();
     return true;
@@ -7159,10 +12340,14 @@ var previewText = '';
 var previewSpacing = 1;      // células entre letras
 var btnPreview = { x: 0, y: 0, w: 100, h: 34, visivel: false };
 
-// Extensão horizontal e vertical de uma letra, em células
-function limitesDaLetra(char) {
-    var objs = (char === currentChar) ? placedObjects
-             : (storedCharacters[char] ? storedCharacters[char].objects : []);
+// Extensão horizontal e vertical de uma letra, em células. A letra é a
+// versão LIGADA dela (a que a palavra mostra); limitesDaTela mede uma
+// prancheta qualquer pela chave exacta.
+function limitesDaLetra(char) { return limitesDaTela(telaLigada(char)); }
+
+function limitesDaTela(k) {
+    // A aberta como está agora, também a meio de um arrasto (ver pecasAoVivo).
+    var objs = (k === currentChar) ? pecasAoVivo() : objectosDaTela(k);
     if (!objs || objs.length === 0) return null;
 
     var minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
@@ -7238,13 +12423,23 @@ function previewInputTemFoco() {
     return !!previewInput && document.activeElement === previewInput;
 }
 
+// Um clique do rato no canvas tira o cursor da caixa da palavra, como em qualquer
+// página. Na prancheta, o browser não o fazia, por causa do return false do
+// mousePressed: com a Preview word aberta, clicava-se numa peça e o Delete, o R
+// ou o Cmd+Z iam para a palavra. No toque, só ao abrir uma letra por uma das
+// vistas: fechar o teclado do tablet com o dedo em baixo podia mexer a página.
+function largarCaixaDaPalavra() {
+    if (previewInputTemFoco()) previewInput.blur();
+}
+
 // Posiciona e estiliza por JS — o Cargo esvazia CSS de <style>, como já vimos.
 function posicionarCampoPreview() {
     var el = garantirCampoPreview();
     // Com a avaliação aberta por cima (desde a v2 pode abrir com a faixa
-    // aberta), o campo fica escondido: o Tab não o alcança, e o que se escreve
-    // vai para a janela, e não para a palavra por trás dela. Volta ao fechar.
-    if (!showWordPreview || avaliacaoAberta) {
+    // aberta) ou a página dos projectos, o campo fica escondido: o Tab não o
+    // alcança, e o que se escreve vai para o que está por cima, e não para a
+    // palavra por trás. Volta ao fechar.
+    if (!showWordPreview || interfaceBloqueada()) {
         el.style.setProperty('display', 'none', 'important');
         return;
     }
@@ -7277,12 +12472,77 @@ function posicionarCampoPreview() {
     for (var k in estilos) el.style.setProperty(k, estilos[k], 'important');
 }
 
+// Os píxeis por quadrícula da Preview word e da Preview alphabet: um número
+// inteiro de píxeis do ecrã, com as letras a começar também num píxel
+// (noPixelDoEcra). Com partes de píxel, a borda de cada módulo ficava esbatida e,
+// entre dois encostados, via-se uma linha clara; na folha não, porque o zoom
+// acaba sempre num inteiro (ver acabarZoom) e, a meio dele, as bordas vão para o
+// píxel mais perto (ver desenharImagemDaPeca). (Decisão do Ângelo, 8/Dez:
+// «corrige isto».) Dá o maior que cabe
+// em `esc`, e as letras ficam um pouco mais pequenas; ou o seguinte, se `cabe`
+// disser que a vista tem margem para ele. Com menos de 3 píxeis por quadrícula
+// (uma palavra muito comprida, uma janela minúscula) as letras perdiam tamanho
+// de mais: aí fica `esc`.
+function escalaSemLinhas(esc, cabe) {
+    var px = pixelDensity(), n = Math.floor(esc * px + 0.001);
+    if (n < 3) return esc;
+    if (cabe && cabe((n + 1) / px)) n++;
+    return n / px;
+}
+function noPixelDoEcra(v) { return Math.round(v * pixelDensity()) / pixelDensity(); }
+function emPixelInteiro(v) { return Math.abs(v - noPixelDoEcra(v)) < 0.0005; }
+
+// Onde fica a palavra na faixa: uma só conta para o desenho e os cliques. Null
+// sem nenhuma letra desenhada na palavra.
+function geometriaDaPalavra() {
+    var comp = composicaoDoTexto(previewText);
+    if (!comp) return null;
+    var b = getPreviewBounds(), areaW = b.w - 20 * globalScale * 2;
+    var areaTop = b.y + b.barraH, areaH = b.h - b.barraH;
+    var maxima = 26 * globalScale, folga = 20 * globalScale;
+    var esc = min(areaW / comp.larg, (areaH - 24 * globalScale) / (comp.alt + 1));
+    // A escala seguinte, se deixar pelo menos 10 px de cada lado da palavra.
+    esc = escalaSemLinhas(min(esc, maxima), function (e) {
+        return e <= maxima && comp.larg * e <= areaW + folga && comp.alt * e <= areaH - folga;
+    });
+    return { comp: comp, esc: esc, areaTop: areaTop, areaH: areaH,
+             x0: noPixelDoEcra(b.x + b.w / 2 - comp.larg * esc / 2),
+             y0: noPixelDoEcra(areaTop + (areaH - comp.alt * esc) / 2) - comp.topo * esc };
+}
+
+// A letra da palavra debaixo do ponto (o lugar dela em comp.pecas), ou −1: a
+// largura da letra, com a margem do realce verde, a toda a altura da área.
+function letraDaPalavraEm(geo, x, y) {
+    if (!geo || y <= geo.areaTop || y >= geo.areaTop + geo.areaH) return -1;
+    var mg = 3 * globalScale;
+    for (var i = 0; i < geo.comp.pecas.length; i++) {
+        var pc = geo.comp.pecas[i], x1 = geo.x0 + (pc.L.minX + pc.x) * geo.esc;
+        if (x >= x1 - mg && x <= x1 + pc.L.larg * geo.esc + mg) return i;
+    }
+    return -1;
+}
+
+// Um clique na palavra: o 2.º seguido na mesma letra abre-a na prancheta, como
+// na Preview alphabet (pedido do Ângelo, 7/Dez: «também na palavra»; até aí, um
+// clique na palavra não fazia nada). A faixa fica aberta, para se ver a palavra
+// enquanto se corrige a letra.
+function cliqueNaPalavra(x, y, evento) {
+    var geo = geometriaDaPalavra(), i = letraDaPalavraEm(geo, x, y);
+    if (i < 0) return;
+    suppressDrawUntilRelease = true;   // arrastar daqui para cima não pinta na letra aberta
+    if (!segundoCliqueNaLetra('palavra ' + i, evento)) return;
+    if (showAlphabetPreview) fecharPreviewAlfabeto();   // como na lista lateral
+    largarCaixaDaPalavra();     // as teclas passam a ser da prancheta
+    abrirLetraDaPreview(geo.comp.pecas[i].char);
+}
+
 function drawWordPreview() {
     posicionarCampoPreview();
     if (!showWordPreview) return;
 
     var b = getPreviewBounds();
     var padX = 20 * globalScale;
+    var geo = geometriaDaPalavra();
 
     push();
     // Faixa opaca no fundo — sem escurecer o resto, porque o resto continua a
@@ -7299,11 +12559,19 @@ function drawWordPreview() {
     var infoX = b.x + padX + min(380 * globalScale, b.w * 0.45) + 18 * globalScale;
     fill(150); textAlign(LEFT, CENTER); textSize(10 * globalScale); textStyle(NORMAL);
     text('spacing ' + previewSpacing + '  (\u2190 \u2192)', infoX, b.y + b.barraH / 2);
+    var fecharX = b.x + b.w - 24 * globalScale;
+    var fecharY = b.y + b.barraH / 2;
+    // Como abrir uma letra, com o texto da Preview alphabet: só com uma palavra
+    // à vista, e se couber antes do ✕. O 12 é o maior espaçamento: com dois
+    // algarismos, a linha não anda.
+    if (geo) {
+        var dica = dicaDeAbrirLetra();
+        var dicaX = infoX + textWidth('spacing 12  (\u2190 \u2192)') + 18 * globalScale;
+        if (dicaX + textWidth(dica) < fecharX - 20 * globalScale) text(dica, dicaX, b.y + b.barraH / 2);
+    }
 
     // Botão fechar
     rectMode(CENTER);
-    var fecharX = b.x + b.w - 24 * globalScale;
-    var fecharY = b.y + b.barraH / 2;
     var sobreFechar = dist(mouseX, mouseY, fecharX, fecharY) < 15 * globalScale;
     noStroke();
     fill(sobreFechar ? color(255, 100, 100) : color(238));
@@ -7314,10 +12582,8 @@ function drawWordPreview() {
     // --- ÁREA DA PALAVRA ---
     var areaTop = b.y + b.barraH;
     var areaH = b.h - b.barraH;
-    var areaW = b.w - padX * 2;
 
-    var comp = composicaoDoTexto(previewText);
-    if (!comp) {
+    if (!geo) {
         fill(190); textAlign(CENTER, CENTER); textSize(11.5 * globalScale);
         text(previewText.length ? 'None of those letters are drawn yet'
                                 : 'Draw some letters, then type them above',
@@ -7326,12 +12592,7 @@ function drawWordPreview() {
         return;
     }
 
-    var esc = min(areaW / comp.larg, (areaH - 24 * globalScale) / (comp.alt + 1));
-    esc = min(esc, 26 * globalScale);
-
-    var totalW = comp.larg * esc;
-    var x0 = b.x + b.w / 2 - totalW / 2;
-    var y0 = areaTop + (areaH - comp.alt * esc) / 2 - comp.topo * esc;
+    var comp = geo.comp, esc = geo.esc, x0 = geo.x0, y0 = geo.y0;
 
     drawingContext.save();
     drawingContext.beginPath();
@@ -7348,8 +12609,10 @@ function drawWordPreview() {
 
     // A letra que se está a editar leva um realce por trás. Pintar os módulos
     // de verde não servia: tint() multiplica, e arte preta tingida fica preta.
+    // Só quando o que a palavra mostra dessa letra é a versão em que se está:
+    // editar uma versão desligada não mexe na palavra.
     for (var q = 0; q < comp.pecas.length; q++) {
-        if (comp.pecas[q].char !== currentChar) continue;
+        if (telaLigada(comp.pecas[q].char) !== currentChar) continue;
         var pq = comp.pecas[q], mg = 3 * globalScale;
         noStroke(); fill(0, 200, 0, 22); rectMode(CORNER);
         rect(x0 + (pq.L.minX + pq.x) * esc - mg, y0 + pq.L.minY * esc - mg,
@@ -7357,28 +12620,14 @@ function drawWordPreview() {
              3 * globalScale);
     }
 
-    imageMode(CENTER);
+    // As peças de cada letra como na folha dela (pedido do Ângelo, 6/Dez: «pode
+    // mostrar as cores e os modos»): o tema à vista e, com a cor ligada na
+    // versão ligada, a tinta de cada camada e o Overprint. A quadrícula 100 da
+    // letra fica em x0 + (pc.x + GRID_CX) · esc: as peças caem nos mesmos
+    // píxeis de antes, x0 + (o.x + pc.x) · esc. Até aqui saíam sem as tintas.
     for (var p = 0; p < comp.pecas.length; p++) {
         var pc = comp.pecas[p];
-        for (var k = 0; k < pc.L.objs.length; k++) {
-            var o = pc.L.objs[k];
-            var dims = getModuleDims(o.type);
-            var cx = x0 + (o.x + pc.x) * esc + esc / 2;
-            var cy = y0 + o.y * esc + esc / 2;
-            var offX = (dims.len - 1) * (esc / 2);
-            var offY = (dims.wid - 1) * (esc / 2);
-
-            push();
-            translate(cx, cy);
-            rotate(o.rot * 90);
-            if (modules[o.type] && modules[o.type].width > 1) {
-                image(modules[o.type], offX, offY, dims.len * esc, dims.wid * esc);
-            } else {
-                fill(0); noStroke(); rectMode(CENTER);
-                rect(offX, offY, dims.len * esc, dims.wid * esc);
-            }
-            pop();
-        }
+        desenharPecasForaDaFolha(pc.L.objs, telaLigada(pc.char), x0 + (pc.x + GRID_CX) * esc, y0 + GRID_CY * esc, esc);
     }
     drawingContext.restore();
     pop();
@@ -7398,7 +12647,7 @@ function abrirPreview() {
     if (previewText.length === 0) {
         var desenhadas = '';
         for (var i = 0; i < characters.length && desenhadas.length < 8; i++) {
-            if (!isGridEmpty(characters[i])) desenhadas += characters[i];
+            if (objectosDaTela(telaLigada(characters[i]), true).length > 0) desenhadas += characters[i];
         }
         previewText = desenhadas;
     }
@@ -7413,64 +12662,382 @@ function fecharPreview() {
     if (previewInput) { previewInput.blur(); posicionarCampoPreview(); }
 }
 
+// --- PREVIEW ALPHABET ---------------------------------------------------------
+// Fase 2 das versões (decisão do Ângelo, 1/Dez): as 36 letras e números lado a
+// lado, cada um na versão LIGADA (a da lista lateral e da Preview word), no
+// lugar das folhas. A barra de cima e a lista lateral ficam
+// como estão. Ao contrário da faixa da Preview word, tapa a prancheta: nada se
+// pinta, apaga ou escolhe por baixo dela, e as teclas que mexem na selecção ou
+// no desenho esperam que feche. Na barra de cima param, a cinzento, as
+// ferramentas, os módulos e os controlos da folha (decisão do Ângelo, 8/Dez:
+// «podes fazer então disabled de todas as ferramentas»): agiam na folha tapada, e
+// uma letra podia rodar, ou desfazer-se, sem se dar por isso. Também o Undo e o
+// Redo, e com eles o Cmd+Z, que até aí funcionavam aqui. Continuam o Fill / Dot,
+// que muda as letras que aqui se vêem, o Export e o Projects, com os atalhos
+// deles (Shift + S, O, E, A e Z: ver atalhosDosFicheiros).
+// Com a Preview word aberta, a faixa fica em baixo e as letras por cima dela.
+// Um duplo clique numa letra (no toque, dois toques seguidos) abre-a e fecha a
+// vista; um clique só não faz nada (pedido do Ângelo, 7/Dez: «acho que é melhor
+// ser um duplo clique»; até aí bastava um).
+var showAlphabetPreview = false;
+var btnPreviewAlfabeto = { x: 0, y: 0, w: 100, h: 30, visivel: false };
+// Os píxeis por quadrícula com que as letras se viram no último frame: a
+// resolução dos módulos acompanha-os (ver resolucaoParaOZoom).
+var escalaDoAlfabeto = 0;
+// A letra do último clique e a do anterior ({ c, t }), na Preview alphabet e na
+// Preview word, para saber se o clique é o 2.º seguido na mesma letra.
+var letraDoUltimoClique = null, letraDoCliqueAnterior = null;
+var DURACAO_DUPLO_TOQUE = 500;   // ms entre os dois toques
+
+// Este clique é o 2.º seguido na mesma letra? `chave`: a letra, ou o lugar dela
+// na palavra. Com o rato, quem diz que é o 2.º é o browser (o detail do evento,
+// com a velocidade que a pessoa escolheu no sistema); no toque, é o tempo (um
+// toque adiado chega sem evento, e o detail de um toque é sempre 0).
+function segundoCliqueNaLetra(chave, evento) {
+    var anterior = letraDoCliqueAnterior, agora = Date.now();
+    var segundo = !!anterior && anterior.c === chave &&
+                  (evento && !eToque(evento) ? evento.detail > 1 : agora - anterior.t < DURACAO_DUPLO_TOQUE);
+    if (!segundo) letraDoUltimoClique = { c: chave, t: agora };
+    return segundo;
+}
+
+// Abre a letra que uma das duas vistas mostra, como um clique na lista lateral.
+// Se ela já está aberta noutra versão, passa para a ligada, que é a que a vista
+// mostra (na lista, o clique na letra aberta não faz nada): conta como uma troca
+// de versão, e a folha fica onde estava a outra, à vista.
+function abrirLetraDaPreview(c) {
+    // Num projecto acabado de abrir, ainda sem nada escolhido, a tela que está
+    // na memória pode ser outra versão desta letra (aquela em que se estava), e
+    // o escolherTela reabria essa.
+    if (telaPorEscolher && letraDaTela(currentChar) === c) loadCharacter(telaLigada(c));
+    if (telaPorEscolher || letraDaTela(currentChar) !== c) { escolherTela(c); return; }
+    var pan = panX;
+    if (ativarVersao(telaLigada(c))) { panX = pan; calculateLayout(); }
+}
+
+function dicaDeAbrirLetra() {
+    return dicaDeToque() ? 'Double-tap a letter to open it' : 'Double-click a letter to open it';
+}
+
+// Um 3.º clique seguido, depois do duplo clique que abriu uma letra, cai na
+// prancheta, já à vista: não pousa, não apaga e não escolhe (ver o mousePressed).
+// O mesmo para o 2.º clique de um duplo clique que fecha uma das vistas (no ✕)
+// ou o Guide (no ✕ ou fora dele), que pousava um módulo na folha que estava por
+// baixo (revisão de 7/Dez).
+var ultimoCliqueAbriuLetra = false, cliqueAnteriorAbriuLetra = false;
+function fechouUmaVista(x, y) {
+    ultimoCliqueAbriuLetra = true;
+    if (toque.ativo) toque.versaoEm = { t: Date.now(), x: x, y: y };   // no toque (ver iniciarToque)
+}
+
+// A área da vista: a das folhas, por baixo da barra de cima e à direita da
+// lista, até ao fundo (ou até à faixa da Preview word). `barraH`: a barra do
+// título, em cima, da altura da barra da faixa.
+function getAlfabetoBounds() {
+    var fundo = showWordPreview ? getPreviewBounds().y : height;
+    return { x: sidebarWidth, y: topBarHeight, w: width - sidebarWidth,
+             h: Math.max(0, fundo - topBarHeight), barraH: 44 * globalScale };
+}
+
+function sobreAlfabetoEm(x, y) {
+    if (!showAlphabetPreview) return false;
+    var b = getAlfabetoBounds();
+    return x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h;
+}
+
+// O botão de fechar, na ponta direita da barra do título, como o da faixa.
+function fecharDoAlfabeto(b) {
+    return { x: b.x + b.w - 24 * globalScale, y: b.y + b.barraH / 2, r: 15 * globalScale };
+}
+
+// A margem de segurança do recorte da Preview alphabet (pedido do Ângelo,
+// 6/Dez: «a folha recortada com uma margem de segurança como fazemos no
+// preview word»), de cada lado, em fracção da altura das letras: na faixa da
+// Preview word, os 24 px e a quadrícula a mais com que a palavra se encaixa na
+// altura (drawWordPreview) deixam-lhe 10 a 12 % da altura das letras em cima e
+// em baixo. Aqui em quadrículas inteiras, a mesma nos quatro lados e nunca
+// menos de uma: as folhas do alfabeto crescem e encolhem com a janela, e uma
+// margem em píxeis seria uma parte diferente da letra em cada janela.
+var MARGEM_DO_ALFABETO = 0.1;
+// O máximo de píxeis por quadrícula, à escala 1, o mesmo da Preview word
+// (drawWordPreview): com pouco desenhado, o recorte é pequeno, e as letras
+// passavam do degrau mais alto a que os módulos são pintados (ver
+// RESOLUCOES_MODULO e resolucaoParaOZoom).
+var ESCALA_MAXIMA_DO_ALFABETO = 26;
+
+// Onde fica cada letra. Todas à mesma escala e no mesmo recorte (desde 6/Dez;
+// até aí, a folha inteira do alfabeto, alargada às peças que tivessem ficado
+// fora dela): a caixa que as peças das versões ligadas ocupam, todas juntas
+// (caixaDasPecas), com a margem de segurança à volta (MARGEM_DO_ALFABETO).
+// Cada letra fica no sítio da folha em que foi desenhada, dentro do recorte
+// comum, por isso a linha de base e as alturas batem de letra para letra. Sem
+// nenhuma letra desenhada, o recorte é a folha do alfabeto (F1, F2 ou F3, ao
+// alto ou deitada), sem margem, como até aqui. As letras numa grelha e os números a
+// seguir, a começar numa linha nova; o número de colunas é o que deixa os
+// recortes maiores na área que há.
+function geometriaDoAlfabeto() {
+    var b = getAlfabetoBounds(), g = globalScale;
+    var itens = [], nLetras = 0, nNumeros = 0, m = null;
+    for (var i = 0; i < characters.length; i++) {
+        var c = characters[i], k = telaLigada(c), objs = objectosDaTela(k);
+        if (objs.length) {
+            var cl = caixaDasPecas(objs);   // um objecto novo: pode ficar como o recorte
+            if (!m) m = cl;
+            else {
+                m.minX = Math.min(m.minX, cl.minX); m.maxX = Math.max(m.maxX, cl.maxX);
+                m.minY = Math.min(m.minY, cl.minY); m.maxY = Math.max(m.maxY, cl.maxY);
+            }
+        }
+        var numero = /[0-9]/.test(c);
+        if (numero) nNumeros++; else nLetras++;
+        itens.push({ c: c, k: k, objs: objs, numero: numero });
+    }
+    if (m) {
+        var margem = Math.max(1, Math.round((m.maxY - m.minY) * MARGEM_DO_ALFABETO));
+        m.minX -= margem; m.maxX += margem;
+        m.minY -= margem; m.maxY += margem;
+    } else {
+        var fa = formatoDoAlfabeto(), folha = dimensoesDaFolha(fa.idx, fa.landscape);
+        var inicioX = GRID_CX - Math.floor(folha.w / 2), inicioY = GRID_CY - Math.floor(folha.h / 2);
+        m = { minX: inicioX, maxX: inicioX + folha.w, minY: inicioY, maxY: inicioY + folha.h };
+    }
+    var mw = m.maxX - m.minX, mh = m.maxY - m.minY;
+    var pad = 20 * g, gapX = 12 * g, gapY = 6 * g, rotulo = 20 * g, separa = 12 * g;
+    var topo = b.y + b.barraH + pad, baixo = b.y + b.h - pad;
+    var areaW = b.w - 2 * pad, areaH = baixo - topo;
+    var melhor = null;
+    for (var cols = 1; cols <= itens.length; cols++) {
+        var lL = Math.ceil(nLetras / cols), lN = Math.ceil(nNumeros / cols), linhas = lL + lN;
+        var sep = (lL && lN) ? separa : 0;
+        var e = Math.min((areaW - (cols - 1) * gapX) / (cols * mw),
+                         (areaH - sep - linhas * rotulo - (linhas - 1) * gapY) / (linhas * mh));
+        if (!melhor || e > melhor.esc) melhor = { cols: cols, lL: lL, linhas: linhas, sep: sep, esc: e };
+    }
+    // Numa janela minúscula não cabe: fica meio píxel por quadrícula, cortado à
+    // área. Com pouco desenhado, o tecto da Preview word: a grelha fica com as
+    // colunas que a deixavam maior, mais pequena e ao centro da área.
+    var esc = escalaSemLinhas(Math.min(Math.max(0.5, melhor.esc), ESCALA_MAXIMA_DO_ALFABETO * g));
+    var cw = mw * esc, ch = mh * esc;
+    var totalW = melhor.cols * cw + (melhor.cols - 1) * gapX;
+    var totalH = melhor.linhas * (ch + rotulo) + (melhor.linhas - 1) * gapY + melhor.sep;
+    var x0 = b.x + (b.w - totalW) / 2;
+    var y0 = topo + Math.max(0, (areaH - totalH) / 2);
+    var iL = 0, iN = 0;
+    for (var j = 0; j < itens.length; j++) {
+        var it = itens[j], n = it.numero ? iN++ : iL++;
+        var col = n % melhor.cols, lin = Math.floor(n / melhor.cols) + (it.numero ? melhor.lL : 0);
+        it.x = noPixelDoEcra(x0 + col * (cw + gapX));
+        it.y = noPixelDoEcra(y0 + lin * (ch + rotulo + gapY) + (it.numero ? melhor.sep : 0));
+        it.w = cw; it.h = ch;
+    }
+    return { b: b, itens: itens, m: m, esc: esc, rotulo: rotulo };
+}
+
+// A letra debaixo do ponto (o recorte dela ou o nome por baixo), ou null. Só na
+// parte que se vê, por baixo da barra do título.
+function letraDoAlfabetoEm(geo, x, y) {
+    var b = geo.b;
+    if (x <= b.x || x >= b.x + b.w || y <= b.y + b.barraH || y >= b.y + b.h) return null;
+    for (var i = 0; i < geo.itens.length; i++) {
+        var it = geo.itens[i];
+        if (x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h + geo.rotulo) return it;
+    }
+    return null;
+}
+
+function desenharPreviewAlfabeto() {
+    var geo = geometriaDoAlfabeto(), b = geo.b, g = globalScale;
+    escalaDoAlfabeto = geo.esc;
+    var paira = pairaLivre() && !showShortcutsModal;
+    push();
+    // --- BARRA DO TÍTULO: o nome da vista, como abrir uma letra e o fechar.
+    rectMode(CORNER); noStroke(); fill(249);
+    rect(b.x, b.y, b.w, b.barraH);
+    stroke(238); strokeWeight(0.75);
+    line(b.x, b.y + b.barraH, b.x + b.w, b.y + b.barraH);
+    noStroke();
+    var padX = 20 * g, meioY = b.y + b.barraH / 2;
+    textAlign(LEFT, CENTER); textSize(9.5 * g); textStyle(BOLD); fill(120);
+    text('Preview alphabet', b.x + padX, meioY);
+    var larguraTitulo = textWidth('Preview alphabet');
+    textStyle(NORMAL); textSize(10 * g); fill(150);
+    text(dicaDeAbrirLetra(), b.x + padX + larguraTitulo + 14 * g, meioY);
+    var f = fecharDoAlfabeto(b);
+    var sobreFechar = paira && dist(mouseX, mouseY, f.x, f.y) < f.r;
+    fill(sobreFechar ? color(255, 100, 100) : color(238));
+    circle(f.x, f.y, 24 * g);
+    fill(sobreFechar ? 255 : 150); textAlign(CENTER, CENTER); textSize(12 * g);
+    text('✕', f.x, f.y + 1 * g);
+
+    // --- AS LETRAS: cada uma no recorte comum, em branco, com o nome por baixo.
+    var sobre = paira ? letraDoAlfabetoEm(geo, mouseX, mouseY) : null;
+    var aberta = telaPorEscolher ? null : letraDaTela(currentChar);
+    drawingContext.save();
+    drawingContext.beginPath();
+    drawingContext.rect(b.x, b.y + b.barraH, b.w, b.h - b.barraH);
+    drawingContext.clip();
+    for (var i = 0; i < geo.itens.length; i++) {
+        var it = geo.itens[i], esta = it.c === aberta, sobreEsta = sobre === it;
+        rectMode(CORNER); fill(255); strokeWeight(0.75);
+        stroke(esta ? [0, 200, 0] : (sobreEsta ? 190 : 238));
+        rect(it.x, it.y, it.w, it.h);
+        if (it.objs.length) {
+            // As peças como na folha (o tema, a cor e o Overprint dela), com a
+            // quadrícula 100 no sítio certo deste recorte.
+            desenharPecasForaDaFolha(it.objs, it.k,
+                                     it.x - (geo.m.minX - GRID_CX) * geo.esc,
+                                     it.y - (geo.m.minY - GRID_CY) * geo.esc, geo.esc);
+        }
+        noStroke(); textAlign(CENTER, CENTER); textSize(9.5 * g); textStyle(BOLD);
+        fill(esta ? 0 : (sobreEsta ? 80 : (it.objs.length ? 150 : 205)));
+        text(nomeParaMostrar(it.k), it.x + it.w / 2, it.y + it.h + geo.rotulo / 2);
+        textStyle(NORMAL);
+    }
+    drawingContext.restore();
+    pop();
+}
+
+// Um clique (ou um toque, ao levantar) na vista: o ✕ fecha-a; o 2.º seguido na
+// mesma letra abre-a (ver segundoCliqueNaLetra e abrirLetraDaPreview), e a vista
+// fecha.
+function cliqueNoAlfabeto(x, y, evento) {
+    var geo = geometriaDoAlfabeto(), f = fecharDoAlfabeto(geo.b);
+    if (dist(x, y, f.x, f.y) < f.r) {
+        fecharPreviewAlfabeto();
+        cliqueFechouSobreposicao = true;
+        fechouUmaVista(x, y);
+        return;
+    }
+    var it = letraDoAlfabetoEm(geo, x, y);
+    if (!it) return;
+    if (!segundoCliqueNaLetra(it.c, evento)) return;
+    fecharPreviewAlfabeto();
+    largarCaixaDaPalavra();     // com a Preview word também aberta
+    abrirLetraDaPreview(it.c);
+    ultimoCliqueAbriuLetra = true;
+    // No toque, um 3.º toque seguido, no mesmo sítio, também não faz nada na
+    // prancheta (ver iniciarToque).
+    if (toque.ativo) toque.versaoEm = { t: Date.now(), x: x, y: y };
+}
+
+function abrirPreviewAlfabeto() {
+    acoes.previewAlfabeto = (acoes.previewAlfabeto || 0) + 1;
+    showAlphabetPreview = true;
+}
+
+function fecharPreviewAlfabeto() {
+    showAlphabetPreview = false;
+}
+
 // --- GUARDAR AUTOMATICAMENTE -----------------------------------------------
 // A app vive só em memória: um crash, uma bateria a acabar ou um separador
 // fechado por engano apagavam o alfabeto inteiro. Isto guarda o trabalho no
 // browser e devolve-o na visita seguinte.
 //
-// Guarda apenas os desenhos, não o histórico de undo — são 15 cópias por letra
-// e estoirariam o limite de espaço do browser sem grande proveito.
+// Guarda apenas os desenhos, não o histórico do Cmd+Z — até 100 passos por
+// letra e por cartaz desde 3/Dez (eram 15 por versão), cada um com cópias do
+// desenho, que estoirariam o limite de espaço do browser sem grande proveito.
+// Depois de recarregar não há Cmd+Z (decisão do Ângelo, 1/Dez).
 // --- GUIAS TIPOGRÁFICAS ENTRE VISITAS ---
 // Numa chave própria, e não dentro do autosave do trabalho: o autosave é
 // apagado quando o alfabeto fica vazio, e as guias não têm de morrer com ele.
 // Quem as arrastou para o sítio certo espera encontrá-las lá na visita
-// seguinte, mesmo tendo entretanto limpado tudo o que desenhou.
+// seguinte, mesmo tendo entretanto limpado tudo o que desenhou. Vão também o
+// estar à vista (ligadas) e o bloqueio (bloqueadas, desde 28/Nov, com o
+// controlo Guides): os registos de antes não o têm, e ficam desbloqueadas.
+// Cada projecto tem as suas (desde 7/Dez), e também vão no ficheiro dele.
 var CHAVE_GUIAS = 'pragmatipo-guias';
 
+// Na demonstração ficam só em memória (ver gravarChave): quem entrasse a
+// seguir neste browser começava com as guias como a demo as deixou.
 function guardarGuias() {
     if (MODO_CONSULTA) return;
+    gravarNoProjecto(CHAVE_GUIAS, JSON.stringify(descreverGuias()));
+}
+
+function descreverGuias() {
+    return { ligadas: showGuides, bloqueadas: guiasBloqueadas, y: guidesY, x: guidesX };
+}
+
+// Na consulta, que não tem projectos, as deste browser, como sempre: as do
+// projecto que vem de antes deles, que ficou com os nomes antigos das chaves.
+function recuperarGuias() {
     try {
-        localStorage.setItem(CHAVE_GUIAS, JSON.stringify({
-            ligadas: showGuides, y: guidesY, x: guidesX
-        }));
+        aplicarGuias(JSON.parse((MODO_CONSULTA ? localStorage.getItem(CHAVE_GUIAS) : lerDoProjecto(CHAVE_GUIAS)) || 'null'));
     } catch (e) {}
 }
 
-function recuperarGuias() {
-    try {
-        var d = JSON.parse(localStorage.getItem(CHAVE_GUIAS) || 'null');
-        if (!d) return;
+// Um registo de guias, do browser ou de um ficheiro. Chave a chave, e só
+// números: um registo estragado não pode pôr uma guia a undefined e levar o
+// desenho todo atrás. `soPosicoes`: na consulta, o estar à vista e o bloqueio
+// são de quem está a ver.
+function aplicarGuias(d, soPosicoes) {
+    if (!d || typeof d !== 'object') return;
+    function numero(n) { return typeof n === 'number' && isFinite(n); }
+    if (!soPosicoes) {
         if (typeof d.ligadas === 'boolean') showGuides = d.ligadas;
-        // Chave a chave, e só números: um registo estragado não pode pôr uma
-        // guia a undefined e levar o desenho todo atrás.
-        for (var k in guidesY) if (d.y && typeof d.y[k] === 'number') guidesY[k] = d.y[k];
-        for (var k in guidesX) if (d.x && typeof d.x[k] === 'number') guidesX[k] = d.x[k];
-    } catch (e) {}
+        if (typeof d.bloqueadas === 'boolean') guiasBloqueadas = d.bloqueadas;
+    }
+    for (var ky in guidesY) if (d.y && numero(d.y[ky])) guidesY[ky] = d.y[ky];
+    for (var kx in guidesX) if (d.x && numero(d.x[kx])) guidesX[kx] = d.x[kx];
 }
 
 var CHAVE_AUTOSAVE = 'pragmatipo-trabalho';
 var ultimaAssinatura = '';
+var ultimaAssinaturaFolha = '';   // a do que vai para a folha (ver assinaturaDaFolha)
+// O que o último registo gravado tem de desenho, e desde quando (o `quando` do
+// registo): abrir outra letra ou só olhar regrava-o sem mudar o «edited» do
+// cartão do projecto (ver guardarTrabalho e mostrarProjectos).
+var conteudoGuardado = '', quandoGuardado = 0;
 var avisoRecuperado = 0;   // frames que falta mostrar a nota de recuperação
+var recuperouAlgoQueSeVe = false;   // o recuperarTrabalho devolveu desenho, versões, cartazes, cor…: só então a nota
+// O texto da nota de recuperação. Na demonstração há outra nota, fixa (ver
+// desenharNotaDaDemo); até 2/Dez era esta, com o aviso de que nada fica
+// guardado nem sai (ver entrarEmDemo).
+var textoDoAvisoRecuperado = 'Work recovered from your last session';
 var autosaveOK = true;     // falso se o browser não deixar guardar (janela privada, espaço cheio)
 
 // Impressão digital do estado: deteta peças acrescentadas, apagadas, movidas
-// ou rodadas. Só o tipo, o sítio e a rotação: os grupos gravam-se à parte, e
-// agrupar não é trabalho para a sessão (ver depoisDeMudarGrupos).
-function assinaturaDoTrabalho() {
+// ou rodadas. O tipo, o sítio e a rotação; os grupos gravam-se à parte, e
+// agrupar não é trabalho para a sessão (ver depoisDeMudarGrupos). Há duas:
+// - a de GRAVAR (assinaturaDoTrabalho): todas as telas pela chave, e cada
+//   peça leva também a camada: um Flip, uma rotação ou um movimento que só
+//   troca de lugar peças iguais de camadas diferentes muda as cores e mais
+//   nada, e sem ela o tique não o gravava (ao recarregar, voltavam as cores de
+//   antes);
+// - a da FOLHA (assinaturaDaFolha), que decide se o trabalho da sessão mudou:
+//   as mesmas telas, mas sem a camada (passar peças de camada não é trabalho
+//   para a sessão, e o registarActividade não corre: ver verificarAutosave e
+//   depoisDeMudarCamadas) e pelo id de cada versão (idDaVersao), por ordem
+//   dele, e não pela chave (fase 4, 2/Dez). Um «+», ou apagar uma versão
+//   vazia, mudam as chaves das que estão à direita sem mudar o desenho de
+//   nenhuma: pela chave, passavam por trabalho e abriam a sessão. Até à fase
+//   4 era a das telas da versão 1, as únicas que iam para a folha.
+function assinaturaDoTrabalho() { return assinaturaDasTelas(false); }
+function assinaturaDaFolha() { return assinaturaDasTelas(true); }
+
+function assinaturaDasTelas(daFolha) {
     // O formato que conta é o do alfabeto, e o de cada cartaz vai com ele mais
     // abaixo. Usar o da folha aberta fazia de cada troca entre cartazes de
     // formatos diferentes uma mudança no trabalho — e o registarActividade,
     // que corre a cada mudança, abria uma sessão de desenho a quem só olhou.
     var fa = formatoDoAlfabeto();
-    var s = fa.idx + (fa.landscape ? 'L' : 'P');
+    var partes = [];
     // Os cartazes entram na assinatura, senão desenhar neles nunca disparava o
-    // autosave. Ficam fora das contagens do alfabeto, mas não fora da gravação.
-    // A lista em si (criar, apagar, mudar o nome de um cartaz vazio) não entra:
-    // isso grava-se directamente, sem passar por aqui.
-    var telas = listaDeTelas();
+    // autosave. A lista em si (criar, apagar, mudar o nome de um cartaz vazio)
+    // não entra: isso grava-se directamente, sem passar por aqui.
+    // As versões de cada letra também entram (todasAsTelas), senão desenhar
+    // na A.2 nunca era gravado. Criar uma versão vazia, abrir outra ou ligar
+    // outra não entram: não são desenho, e gravam-se à mão.
+    var telas = todasAsTelas();
     for (var i = 0; i < telas.length; i++) {
         var c = telas[i];
-        var objs = (c === currentChar) ? placedObjects
+        // A tela aberta pelo pecasDoDesenho, como o contarTrabalho: a meio de
+        // um arrasto, as peças arrastadas (e os espelhos delas) andam fora do
+        // tabuleiro, e a assinatura parecia mudar sem trabalho nenhum — ao
+        // fechar a página nesse instante, o recontar do pagehide abria uma
+        // sessão (ou mexia no fim dela) sem uma peça pousada.
+        var objs = (c === currentChar) ? pecasDoDesenho()
                  : (storedCharacters[c] ? storedCharacters[c].objects : []);
         if (!objs || objs.length === 0) continue;
         // Peça a peça, e por ordem: a ordem da lista não conta (um clique numa
@@ -7481,18 +13048,21 @@ function assinaturaDoTrabalho() {
         // (meia volta, no mesmo segundo, de um módulo de 2×2 de lado).
         var pecas = new Array(objs.length);
         for (var k = 0; k < objs.length; k++) {
-            pecas[k] = objs[k].type + ',' + objs[k].x + ',' + objs[k].y + ',' + objs[k].rot;
+            pecas[k] = objs[k].type + ',' + objs[k].x + ',' + objs[k].y + ',' + objs[k].rot +
+                       (daFolha ? '' : ',' + camadaDe(objs[k]));
         }
         pecas.sort();
         // O ':' separa a chave da contagem: sem ele, '@CARTAZ' com 21 peças e
         // '@CARTAZ2' com 1 davam o mesmo texto.
-        s += '|' + c + ':' + objs.length + ',' + pecas.join(';');
+        var parte = (daFolha ? idDaVersao(c) : c) + ':' + objs.length + ',' + pecas.join(';');
         if (eCartaz(c)) {
             var f = formatoDoCartaz(c);
-            s += ',' + f.idx + (f.landscape ? 'L' : 'P');
+            parte += ',' + f.idx + (f.landscape ? 'L' : 'P');
         }
+        partes.push(parte);
     }
-    return s;
+    if (daFolha) partes.sort();
+    return fa.idx + (fa.landscape ? 'L' : 'P') + partes.map(function (p) { return '|' + p; }).join('');
 }
 
 // Nome e formato de cada cartaz, pela ordem da lista — vazios incluídos.
@@ -7506,11 +13076,30 @@ function descreverCartazes() {
     });
 }
 
-function guardarTrabalho() {
-    if (MODO_CONSULTA) return;
+// Este projecto mudou noutro separador (ou noutra página, de que se voltou com o
+// Recuar) desde a última vez que este o leu ou o gravou.
+function gravadoNoutroSeparador() {
+    var ix = lerProjectos(), id = projectoAberto.id;
+    // Apagado lá. Se falta na lista sem ter sido apagado, foi o browser que
+    // perdeu tudo (os dados do site limpos com a página aberta): o desenho que
+    // resta é o da memória, e volta a gravar-se.
+    if (!entradaDoProjecto(id, ix)) return ix.apagados.indexOf(id) > -1;
+    var r = jsonDoProjecto(CHAVE_AUTOSAVE);
+    if (!r) return conteudoGuardado !== '';   // esvaziado lá
+    // Diferente, e não mais recente: com o relógio do computador acertado para
+    // trás, o último a gravar podia ficar com uma hora mais antiga.
+    return typeof r.quando === 'number' && r.quando !== quandoGuardado;
+}
+
+// `soMedir`: ao abrir um projecto, fica-se só a saber o que ele tem gravado
+// (conteudoGuardado), sem gravar nada (ver carregarProjecto).
+function guardarTrabalho(soMedir) {
+    // Sem um projecto aberto não há onde gravar (o portão, a página dos
+    // projectos). Na demonstração fica só em memória (ver gravarChave).
+    if (MODO_CONSULTA || !projectoAberto) return;
     try {
         var chars = {};
-        var telas = listaDeTelas();
+        var telas = todasAsTelas();
         for (var i = 0; i < telas.length; i++) {
             var c = telas[i];
             var objs = (c === currentChar) ? placedObjects
@@ -7518,46 +13107,156 @@ function guardarTrabalho() {
             if (objs && objs.length > 0) chars[c] = objs;
         }
         var cartazes = descreverCartazes();
+        // As versões 2–9 que existem, vazias incluídas (o chars só leva telas
+        // com peças, e uma versão criada é uma decisão, como um cartaz), e a
+        // ligada de cada letra e de cada cartaz, quando não é a versão 1.
+        var versoes = [], ligadas = {}, bases = characters.concat(listaDeCartazes());
+        for (var j = 0; j < bases.length; j++) {
+            var vs = versoesDaLetra(bases[j]);
+            for (var n = 1; n < vs.length; n++) versoes.push(vs[n]);
+            var lig = telaLigada(bases[j]);
+            if (lig !== bases[j]) ligadas[bases[j]] = lig;
+        }
+        // As folhas com a cor ligada (as chaves) e as camadas de cada letra e de
+        // cada cartaz — as tintas, e a ativa quando não é a 1 —, só onde a
+        // pessoa mexeu (desde 30/Nov). A camada de cada peça vai na própria
+        // peça (`camada`), no chars, como os grupos.
+        var corLigada = [], camadas = {}, camadasAtivas = {}, sobreimpressao = [], camadasBloqueadas = {};
+        for (var t = 0; t < telas.length; t++) if (corLigadaNaFolha(telas[t])) corLigada.push(telas[t]);
+        for (var jb = 0; jb < bases.length; jb++) {
+            var eb = storedCharacters[bases[jb]];
+            if (eb && Array.isArray(eb.camadas)) camadas[bases[jb]] = camadasDe(bases[jb]);
+            if (camadaAtivaDe(bases[jb]) > 1) camadasAtivas[bases[jb]] = camadaAtivaDe(bases[jb]);
+            if (sobreimpressaoDe(bases[jb])) sobreimpressao.push(bases[jb]);   // o Overprint ligado
+            // Os cadeados, só das letras (e dos cartazes) com algum fechado.
+            var blb = bloqueiosDe(bases[jb]);
+            if (blb.indexOf(true) > -1) camadasBloqueadas[bases[jb]] = blb;
+        }
+        var semCor = corLigada.length === 0 && Object.keys(camadas).length === 0 &&
+                     Object.keys(camadasAtivas).length === 0 && sobreimpressao.length === 0 &&
+                     Object.keys(camadasBloqueadas).length === 0;
+        // Os números fixos das versões (fase 4, 2/Dez), que o recuperarTrabalho
+        // não tem onde ir buscar (recria as entradas de raiz): `numeros`, o de
+        // cada versão, pela chave, nas letras e nos cartazes com mais de uma ou
+        // com uma que não é a número 1 (as outras são todas a 1); `ultimos`, o
+        // maior número já dado, quando passa do maior das que existem (apagada
+        // a A.3, a seguinte continua a ser a A.4 depois de recarregar);
+        // `copias`, de que versão foi copiada cada cópia. Um script antigo
+        // ignora-os e numera pela posição, como antes.
+        var numeros = {}, ultimos = {}, copias = {};
+        for (var jn = 0; jn < bases.length; jn++) {
+            var vsn = versoesDaLetra(bases[jn]), maiorVivo = maiorNumeroVivo(bases[jn]);
+            if (vsn.length > 1 || numeroDaVersao(bases[jn]) !== 1) {
+                vsn.forEach(function (kn) { numeros[kn] = numeroDaVersao(kn); });
+            }
+            var ultN = storedCharacters[bases[jn]] && storedCharacters[bases[jn]].ultimoNumero;
+            if (numeroValido(ultN) && ultN > maiorVivo) ultimos[bases[jn]] = ultN;
+            vsn.forEach(function (kn) {
+                if (storedCharacters[kn] && numeroValido(storedCharacters[kn].copiaDe)) copias[kn] = storedCharacters[kn].copiaDe;
+            });
+        }
         // Tudo vazio e só o cartaz de origem, sem nome: apaga o registo em vez
         // de guardar um vazio, para não ressuscitar trabalho que a pessoa
         // apagou de propósito. Cartazes criados ou com nome guardam-se, mesmo
-        // vazios — perdê-los ao recarregar seria perder uma decisão.
+        // vazios — perdê-los ao recarregar seria perder uma decisão. O mesmo
+        // para as versões, e para a cor e as camadas. E para os números: com a
+        // A.2 apagada e tudo vazio, o registo fica (com o `ultimos`), senão a
+        // versão seguinte voltava a ser a A.2, que já tem linhas na folha. E para
+        // a folha: um projecto vazio em F3 reabria em F1 (revisão de 7/Dez).
         var soOCartazDeOrigem = cartazes.length === 1 && cartazes[0].k === CHAVE_CARTAZ && !cartazes[0].nome;
-        if (Object.keys(chars).length === 0 && soOCartazDeOrigem) {
-            localStorage.removeItem(CHAVE_AUTOSAVE);
+        // Nada que se veja: o registo só fica pelo `ultimos` ou pela folha. Ao
+        // recarregar, voltam, mas sem a nota «Work recovered», que não teria
+        // nada à vista para explicar (ver recuperarTrabalho; revisão de 2/Dez).
+        var nadaQueSeVeja = Object.keys(chars).length === 0 && soOCartazDeOrigem && versoes.length === 0 && semCor &&
+                            Object.keys(numeros).length === 0;
+        var fa = formatoDoAlfabeto();
+        if (nadaQueSeVeja && Object.keys(ultimos).length === 0 && fa.idx === 0 && !fa.landscape && cartazes[0].formato === null) {
+            if (!soMedir && conteudoGuardado === '' && gravadoNoutroSeparador()) return;
+            conteudoGuardado = '';
+            if (soMedir) return;
+            tirarDoProjecto(CHAVE_AUTOSAVE);
+            ultimaAssinatura = '';   // como no fim desta função
             return;
         }
-        var fa = formatoDoAlfabeto();
-        localStorage.setItem(CHAVE_AUTOSAVE, JSON.stringify({
-            v: 2,
-            quando: Date.now(),
+        var conteudo = JSON.stringify([fa.idx, fa.landscape, cartazes, versoes, ligadas, numeros, ultimos, copias, corLigada,
+                                       camadas, camadasAtivas, sobreimpressao, camadasBloqueadas, letraReferencia, chars]);
+        if (soMedir) { conteudoGuardado = conteudo; return; }
+        if (conteudo === conteudoGuardado && gravadoNoutroSeparador()) return;
+        if (conteudo !== conteudoGuardado || !quandoGuardado) { conteudoGuardado = conteudo; quandoGuardado = Date.now(); }
+        // O gravarNoProjecto trata do autosaveOK: se o browser não deixar
+        // guardar, o trabalho fica só em memória e o aviso ao sair faz falta.
+        gravarNoProjecto(CHAVE_AUTOSAVE, JSON.stringify({
+            v: 3,
+            quando: quandoGuardado,        // a última mudança no desenho (ver quandoGuardado)
             artboard: fa.idx,              // o formato do ALFABETO, como no v1
             landscape: fa.landscape,
-            letra: currentChar,
-            letraAntesDoCartaz: charAntesDoCartaz,
+            // `letra` leva sempre a letra ('B', não 'B.2'; '@CARTAZ', não
+            // '@CARTAZ.2'): um script antigo que leia este registo reabre na
+            // letra (ou no cartaz) certo. A versão vai em `tela`. As versões
+            // dos cartazes vão nas mesmas `versoes` e `ligadas` das letras: um
+            // script antigo não as reconhece e fica só com a versão 1.
+            letra: letraDaTela(currentChar),
+            tela: currentChar,
+            letraAntesDoCartaz: letraDaTela(charAntesDoCartaz),
+            telaAntesDoCartaz: charAntesDoCartaz,
             cartazAtual: cartazAtual,
             cartazes: cartazes,
+            versoes: versoes,
+            ligadas: ligadas,
+            numeros: numeros,     // desde 2/Dez (fase 4): ver acima
+            ultimos: ultimos,
+            copias: copias,
+            soNumeros: nadaQueSeVeja,   // só o `ultimos` ou a folha, e nada à vista (ver acima)
+            // Um script antigo não as conhece: abre tudo sem cor, como era.
+            corLigada: corLigada,
+            camadas: camadas,
+            camadasAtivas: camadasAtivas,
+            sobreimpressao: sobreimpressao,
+            camadasBloqueadas: camadasBloqueadas,   // desde a noite de 1/Dez
             ref: letraReferencia,
             participante: participante ? participante.id : null,
             coorte: participante ? participante.coorte : null,
             chars: chars
         }));
-        autosaveOK = true;
+        porNoIndiceSeFaltar();   // apagado noutro separador, com ele aberto neste
+        // O browser fica com o trabalho de agora, que pode não ser o do último
+        // tique: um gesto que grava logo (a tinta, o cadeado ou a camada ativa
+        // de uma camada, o lixo da folha, um Cmd+Z…). O tique seguinte grava
+        // outra vez, mesmo que, até lá, o desenho volte ao do último tique: sem
+        // isto, ficava gravado o do meio, e ao recarregar perdia-se a peça
+        // tirada e reposta no mesmo sítio, ou voltava a pousada e tirada
+        // (verificação de 6/Dez). Quem grava e põe a assinatura (o tique, os
+        // blocos pendentes, o fecho) põe-na depois de gravar. A sessão continua
+        // a contar só quando muda o que vai para a folha (a
+        // ultimaAssinaturaFolha fica): como o tique já não pára na assinatura
+        // do trabalho, também vê a folha mudada quando as versões mudaram de
+        // chave e o desenho, pela chave, voltou ao do último tique.
+        ultimaAssinatura = '';
     } catch (e) {
-        // Espaço esgotado ou localStorage bloqueado (janela privada). Deixa de
-        // haver rede de segurança, por isso o aviso ao sair volta a fazer falta.
+        // Só um desenho que não se consiga descrever (o browser que não deixa
+        // guardar é tratado no gravarChave). Deixa de haver rede de segurança,
+        // por isso o aviso ao sair volta a fazer falta.
         autosaveOK = false;
     }
 }
 
 function recuperarTrabalho() {
+    recuperouAlgoQueSeVe = false;
     if (MODO_CONSULTA) return false;
     try {
-        var bruto = localStorage.getItem(CHAVE_AUTOSAVE);
+        var bruto = lerDoProjecto(CHAVE_AUTOSAVE);
         if (!bruto) return false;
         var d = JSON.parse(bruto);
         var temCartazes = !!(d && Array.isArray(d.cartazes) && d.cartazes.length);
-        if (!d || !d.chars || (Object.keys(d.chars).length === 0 && !temCartazes)) return false;
+        var temVersoes = !!(d && Array.isArray(d.versoes) && d.versoes.some(chaveDeVersaoValida));
+        if (!d || !d.chars || (Object.keys(d.chars).length === 0 && !temCartazes && !temVersoes)) return false;
+        // Um registo que só ficou pelo maior número dado nalguma letra (tudo
+        // vazio depois de apagar as versões a mais) ou pela folha escolhida
+        // (`soNumeros`, ver guardarTrabalho) devolve-se na mesma, para a versão
+        // seguinte não repetir o número e a folha ser a mesma, mas sem a nota
+        // «Work recovered» (ver o setup).
+        // Os registos de antes não o têm: com eles, a nota aparece, como antes.
+        recuperouAlgoQueSeVe = d.soNumeros !== true;
 
         // Os cartazes. Um registo v2 traz a lista (os vazios incluídos), com o
         // nome e o formato de cada um, e é ela que manda: o '@CARTAZ' que o
@@ -7566,7 +13265,7 @@ function recuperarTrabalho() {
         if (temCartazes) {
             var validos = d.cartazes.filter(function (c) { return c && chaveDeCartazValida(c.k); });
             if (validos.length) {
-                listaDeCartazes().forEach(function (k) { delete storedCharacters[k]; });
+                telasDosCartazes().forEach(function (k) { delete storedCharacters[k]; });
                 validos.forEach(function (c) {
                     var e = { objects: [], history: [], redoHistory: [] };
                     if (c.formato === 0 || c.formato === 1 || c.formato === 2) {
@@ -7579,28 +13278,101 @@ function recuperarTrabalho() {
             }
         }
 
+        // As versões 2–9: as declaradas (vazias incluídas) e as que só vierem
+        // nas peças. Só chaves válidas; as entradas nascem antes de receberem
+        // as peças, porque o ciclo seguinte só enche telas que já existem. As
+        // de um cartaz só se o cartaz existir (a lista acima manda); as letras
+        // existem sempre.
+        var declaradas = Array.isArray(d.versoes) ? d.versoes.slice() : [];
+        for (var cv in d.chars) declaradas.push(cv);
+        declaradas.forEach(function (k) {
+            if (chaveDeVersaoValida(k) && !temTela(k) && temTela(letraDaTela(k))) {
+                storedCharacters[k] = { objects: [], history: [], redoHistory: [] };
+            }
+        });
+
         for (var c in d.chars) {
-            if (storedCharacters[c] && Array.isArray(d.chars[c])) storedCharacters[c].objects = d.chars[c];
+            if (temTela(c) && Array.isArray(d.chars[c])) storedCharacters[c].objects = d.chars[c];
         }
+        // A versão ligada de cada letra e de cada cartaz: só se for dele e existir.
+        if (d.ligadas && typeof d.ligadas === 'object') {
+            for (var cl in d.ligadas) {
+                var kl = d.ligadas[cl];
+                if (eBaseDeVersoes(cl) && temTela(cl) && chaveDeVersaoValida(kl) && letraDaTela(kl) === cl && temTela(kl)) {
+                    storedCharacters[cl].ligada = kl;
+                }
+            }
+        }
+        // Os números fixos das versões (registos desde a fase 4, 2/Dez), depois
+        // de os cartazes e as versões terem sido recriados: o de cada versão,
+        // o maior já dado em cada letra e cartaz, e de onde veio cada cópia. Só
+        // de telas que existem; o que vier estragado fica por numerar, e o
+        // numerarVersoes, mais abaixo, trata dele (e dos registos de antes, que
+        // não os têm: 1…n pela ordem).
+        var podeTerNumero = function (kx) { return (eBaseDeVersoes(kx) || chaveDeVersaoValida(kx)) && temTela(kx); };
+        if (d.numeros && typeof d.numeros === 'object') {
+            for (var kn in d.numeros) if (podeTerNumero(kn) && numeroValido(d.numeros[kn])) storedCharacters[kn].numero = d.numeros[kn];
+        }
+        if (d.ultimos && typeof d.ultimos === 'object') {
+            for (var ku in d.ultimos) {
+                if (eBaseDeVersoes(ku) && temTela(ku) && numeroValido(d.ultimos[ku])) storedCharacters[ku].ultimoNumero = d.ultimos[ku];
+            }
+        }
+        if (d.copias && typeof d.copias === 'object') {
+            for (var kcp in d.copias) if (podeTerNumero(kcp) && numeroValido(d.copias[kcp])) storedCharacters[kcp].copiaDe = d.copias[kcp];
+        }
+        // A cor ligada de cada folha e as camadas de cada letra e de cada
+        // cartaz (registos desde 30/Nov; os de antes não as têm e abrem como
+        // sempre: a cor desligada, tudo na camada 1). Só de telas que existem,
+        // e arrumadas a seguir (arrumarCamadas): o que vier estragado fica
+        // como de omissão, e uma peça numa camada que a letra não tem vai para a 1.
+        if (Array.isArray(d.corLigada)) {
+            d.corLigada.forEach(function (kc) { if (temTela(kc)) storedCharacters[kc].corLigada = true; });
+        }
+        if (d.camadas && typeof d.camadas === 'object') {
+            for (var cc in d.camadas) {
+                if (eBaseDeVersoes(cc) && temTela(cc) && Array.isArray(d.camadas[cc])) storedCharacters[cc].camadas = d.camadas[cc].slice();
+            }
+        }
+        if (d.camadasAtivas && typeof d.camadasAtivas === 'object') {
+            for (var ca in d.camadasAtivas) {
+                if (eBaseDeVersoes(ca) && temTela(ca)) storedCharacters[ca].camadaAtiva = d.camadasAtivas[ca];
+            }
+        }
+        // O Overprint: as letras e os cartazes que o tinham ligado.
+        if (Array.isArray(d.sobreimpressao)) {
+            d.sobreimpressao.forEach(function (kb) { if (eBaseDeVersoes(kb) && temTela(kb)) storedCharacters[kb].sobreimpressao = true; });
+        }
+        // Os cadeados das camadas (registos desde a noite de 1/Dez).
+        if (d.camadasBloqueadas && typeof d.camadasBloqueadas === 'object') {
+            for (var cbq in d.camadasBloqueadas) {
+                if (eBaseDeVersoes(cbq) && temTela(cbq) && Array.isArray(d.camadasBloqueadas[cbq])) storedCharacters[cbq].camadasBloqueadas = d.camadasBloqueadas[cbq].slice();
+            }
+        }
+        characters.concat(listaDeCartazes()).forEach(arrumarCamadas);
+        characters.concat(listaDeCartazes()).forEach(function (b) { numerarVersoes(b); });
         // O formato gravado é sempre o do alfabeto.
         if (typeof d.artboard === 'number') currentArtboardIdx = d.artboard;
         if (typeof d.landscape === 'boolean') isLandscape = d.landscape;
         formatoAlfabeto = { idx: currentArtboardIdx, landscape: isLandscape };
-        letraReferencia = (d.ref && storedCharacters[d.ref] && !eCartaz(d.ref)) ? d.ref : null;
+        // A referência é sempre uma das 36 letras (nunca uma versão nem um cartaz).
+        letraReferencia = eLetraDoAlfabeto(d.ref) ? d.ref : null;
 
-        var letra = (d.letra && storedCharacters[d.letra]) ? d.letra : 'A';
+        // A tela aberta: a versão (`tela`, desde o registo v3), senão a letra.
+        var letra = temTela(d.tela) ? d.tela : temTela(d.letra) ? d.letra : 'A';
 
         // O modo é DERIVADO da tela que foi gravada, nunca guardado à parte.
         // Guardado à parte podiam divergir — e divergiam: ao gravar em modo
         // cartaz, a tela voltava com o cartaz mas a barra dizia "Alphabet".
         // Assim é impossível estarem em desacordo.
         modoCartaz = eCartaz(letra);
-        charAntesDoCartaz = (d.letraAntesDoCartaz && storedCharacters[d.letraAntesDoCartaz]
-                             && !eCartaz(d.letraAntesDoCartaz))
-                          ? d.letraAntesDoCartaz : 'A';
+        var antes = temTela(d.telaAntesDoCartaz) ? d.telaAntesDoCartaz : d.letraAntesDoCartaz;
+        charAntesDoCartaz = (temTela(antes) && !eCartaz(antes)) ? antes : 'A';
+        // O cartaz a que se volta pode ser uma versão; se já não existir, o
+        // primeiro, na versão ligada.
         cartazAtual = modoCartaz ? letra
-                    : (eCartaz(d.cartazAtual) && storedCharacters[d.cartazAtual]) ? d.cartazAtual
-                    : listaDeCartazes()[0];
+                    : (eCartaz(d.cartazAtual) && temTela(d.cartazAtual)) ? d.cartazAtual
+                    : telaLigada(listaDeCartazes()[0]);
 
         // No cartaz, a folha aberta é a dele; o alfabeto espera no formatoAlfabeto.
         if (modoCartaz) {
@@ -7622,6 +13394,7 @@ function recuperarTrabalho() {
 // uma vez por segundo, para não pesar no desenho.
 function verificarAutosave() {
     if (frameCount % 60 !== 0) return;
+    if (!projectoAberto) return;   // nada é de ninguém: no portão, na página dos projectos e na consulta
     // Nunca a meio de um arrasto. Com o botão premido sobre uma selecção, as
     // peças dela (e, com a simetria, os espelhos) andam fora do tabuleiro, a
     // acompanhar o rato. Um tique aqui gravava o trabalho sem elas — perdiam-se
@@ -7633,20 +13406,38 @@ function verificarAutosave() {
     if (isDraggingSelection) return;
     var a = assinaturaDoTrabalho();
     if (a === ultimaAssinatura) return;
-    ultimaAssinatura = a;
     guardarTrabalho();
+    ultimaAssinatura = a;   // depois de gravar, que a esvazia (ver guardarTrabalho)
+    // A sessão só conta o que vai para a folha: as peças de todas as versões
+    // das letras e dos cartazes (desde a fase 4, 2/Dez; até aí, só a versão 1
+    // de cada um), sem as camadas. Passar peças de camada grava-se, mas não
+    // abre a sessão (ver assinaturaDaFolha). Desde 13/Dez a cor vai para a
+    // folha (ver A COR NA FOLHA DE RECOLHA): sem trabalho novo, as linhas de uma
+    // sessão aberta ficam em dia, como depois de ligar uma versão
+    // (depoisDeMexerNasVersoes). Sem isto, a cor mudada depois da última peça só
+    // chegava à sessão guardada no browser com um toque no ecrã ou ao sair (os
+    // pontos só saem com o `fim` mudado, e a cor não o muda): com o separador a
+    // morrer sem aviso, faltava na Desenhos e no ficheiro refeito pelo menu.
+    var aFolha = assinaturaDaFolha();
+    if (aFolha === ultimaAssinaturaFolha) {
+        if (sessao && sessao.desenhou) depoisDeMexerNasVersoes();
+        return;
+    }
+    ultimaAssinaturaFolha = aFolha;
     registarActividade();
 }
 
 // Nota discreta a dizer que o trabalho anterior foi devolvido. Desvanece
-// sozinha — não é um alerta, só uma explicação para o desenho já lá estar.
+// sozinha — não é um alerta, só uma explicação para o desenho já lá estar. Na
+// demo, em vez dela, a nota da demo, sempre à vista (ver desenharNotaDaDemo).
 function desenharAvisoRecuperado() {
+    if (MODO_DEMO) { desenharNotaDaDemo(); return; }
     if (avisoRecuperado <= 0) return;
     avisoRecuperado--;
     if (showShortcutsModal) return;   // como a contagem: não flutua sobre o manual
 
     var opacidade = min(255, avisoRecuperado * 4);   // desvanece no fim
-    var texto = 'Work recovered from your last session';
+    var texto = textoDoAvisoRecuperado;
     var meiaAltura = 14 * globalScale;
     // Ao centro, em baixo: é uma nota sobre o desenho todo, não sobre um canto.
     var base = showWordPreview ? getPreviewBounds().y : height;
@@ -7655,19 +13446,65 @@ function desenharAvisoRecuperado() {
     // (e acima da nota da própria barra, se houver uma).
     var barra = barraDeToque();
     if (barra) cy = barra.y - barra.h / 2 - 10 * globalScale - meiaAltura - (avisoDaBarra ? 34 * globalScale : 0);
+    push(); textSize(11 * globalScale); textStyle(NORMAL);   // como no desenharPilula
+    var largura = textWidth(texto) + 24 * globalScale;
+    pop();
+    cy = porCimaDaBarraDasFolhas(cy, meiaAltura, largura);
     if (cy - meiaAltura < topBarHeight + 8 * globalScale) return;   // não cabe
     desenharPilula(texto, width / 2, cy,
                    [0, 200, 0, opacidade * 0.12], [0, 150, 0, opacidade]);
 }
 
+// Uma nota ao centro, em baixo, com o meio em `cy`: por cima da barra de uma
+// folha (ver geometriaDosRodapes), sobe para cima dela, como sobe para cima da
+// barra de toque; cabe entre os dois lados da barra de uma folha larga. O zoom de
+// arranque encosta essa barra ao fundo da janela, que é o sítio da nota: ela
+// tapava-a, e os botões tapados respondiam a um clique na nota sem se verem.
+function porCimaDaBarraDasFolhas(cy, meiaAltura, largura) {
+    var rod = geometriaDosRodapes();
+    if (rod) rod.folhas.forEach(function (r) {
+        var toca = r.lados.some(function (c) {
+            return c.x < width / 2 + largura / 2 && c.x + c.w > width / 2 - largura / 2 && c.y < cy + meiaAltura && c.y + c.h > cy - meiaAltura;
+        });
+        if (toca) cy = r.y0 - 6 * globalScale - meiaAltura;
+    });
+    return cy;
+}
+
+// Na demo (ver entrarEmDemo), uma nota pequena e fixa, enquanto ela durar
+// (decisão do Ângelo, 2/Dez: até aqui era a verde, só 5 segundos, e depois
+// nada dizia que o trabalho não fica guardado nem é enviado). No sítio da nota
+// de recuperação, ao centro em baixo (por cima da faixa da palavra, da barra
+// de baixo do tablet e da barra por baixo de uma folha), mais pequena e a
+// cinzento, para não pesar no desenho.
+function desenharNotaDaDemo() {
+    if (showShortcutsModal) return;   // como a contagem: não flutua sobre o manual
+    var g = globalScale, meiaAltura = 11 * g;
+    var base = showWordPreview ? getPreviewBounds().y : height;
+    var cy = base - meiaAltura - 14 * g;
+    var barra = barraDeToque();
+    if (barra) cy = barra.y - barra.h / 2 - 10 * g - meiaAltura - (avisoDaBarra ? 34 * g : 0);
+    push();
+    textSize(10 * g); textStyle(NORMAL); textAlign(CENTER, CENTER);
+    var texto = 'Demo: your work is not saved or sent';
+    var largura = textWidth(texto) + 20 * g;
+    cy = porCimaDaBarraDasFolhas(cy, meiaAltura, largura);
+    if (cy - meiaAltura < topBarHeight + 8 * g) { pop(); return; }   // não cabe
+    rectMode(CENTER);
+    fill(249, 235); stroke(225); strokeWeight(0.75);
+    rect(width / 2, cy, largura, 2 * meiaAltura, 6 * g);
+    noStroke(); fill(110);
+    text(texto, width / 2, cy);
+    pop();
+}
+
 // Formato comum das notas flutuantes: cápsula com fundo suave e texto ao
-// centro. Partilhado para a contagem e o aviso ficarem visualmente irmãos. Os
-// avisos crescem com o texto; a contagem (`larguraFixa`) nunca.
+// centro, da largura do texto. Uma só, para os avisos ficarem visualmente irmãos.
 function desenharPilula(texto, cx, cy, corFundo, corTexto, opcoes) {
     opcoes = opcoes || {};
     push();
     textSize(11 * globalScale); textStyle(NORMAL); textAlign(CENTER, CENTER);
-    var largura = opcoes.larguraFixa || textWidth(texto) + 24 * globalScale;
+    var largura = textWidth(texto) + 24 * globalScale;
     var altura = 28 * globalScale;
     rectMode(CENTER);
     if (opcoes.contorno) { stroke(opcoes.contorno); strokeWeight(0.75); } else noStroke();
@@ -7679,9 +13516,14 @@ function desenharPilula(texto, cx, cy, corFundo, corTexto, opcoes) {
     return { w: largura, h: altura };
 }
 
-// Abre o manual só na primeira vez que cada pessoa entra na plataforma.
-// Nas visitas seguintes fica fechado; o botão de atalhos abre-o sempre.
+// O Guide abre-se sozinho uma só vez: ao começar o primeiro projecto neste
+// browser (decisão do Ângelo, 8/Dez). Tê-lo aberto antes com o botão da página
+// dos projectos não conta. Daí em diante fica fechado, e o botão Guide abre-o
+// sempre. Na demonstração não, para não ficar gravado que já foi visto.
+var guideJaSeAbriu = false;   // se o browser não deixar gravar
 function mostrarManualNaPrimeiraVisita() {
+    if (MODO_DEMO || MODO_CONSULTA || guideJaSeAbriu) return;
+    guideJaSeAbriu = true;
     var chave = 'pragmatipo-manual-visto';
     try {
         if (localStorage.getItem(chave)) return; // já cá esteve
@@ -7700,11 +13542,24 @@ function abrirManual() {
 }
 
 // Um gesto do rato a meio, além do arrasto de peças: o punho de rotação, a
-// caixa de selecção ou uma guia. As teclas que mexem no desenho, na selecção,
-// na ferramenta ou nos ficheiros esperam que se largue, como a meio de um
-// arrasto (ver o keyPressed e o ouvinte do Cmd).
+// caixa de selecção, uma guia, a lupa, ou uma linha ou o quadrado de uma camada
+// na caixa das camadas. As teclas que mexem no desenho, na selecção, na
+// ferramenta ou nos ficheiros esperam que se largue, como a meio de um
+// arrasto (ver o keyPressed e o ouvinte do Cmd): um Cmd+Z a meio do arrasto
+// de uma linha mudava os números das camadas, e ao largar ia outra camada.
 function outroGestoEmCurso() {
-    return isRotatingSelection || selectionBox.active || !!draggedGuide;
+    return isRotatingSelection || selectionBox.active || !!draggedGuide || !!arrastoDoZoom || !!arrastoDeCamada || !!arrastoDeQuadrado;
+}
+
+// Shift + S, O, E, A e Z: guardar, os projectos e exportar. Numa função à parte
+// porque valem também com a Preview alphabet aberta (ver o keyPressed).
+function atalhosDosFicheiros() {
+    if (!keyIsDown(SHIFT)) return;
+    if (key == 'S') exportProjectJSON();
+    if (key == 'O') irParaProjectos();   // na consulta, o Import
+    if (key == 'E') exportCharacterSVG(currentChar);
+    if (key == 'A' && !modoCartaz) exportAlphabetSVG();
+    if (key == 'Z' && !modoCartaz) exportAlphabetZIP();
 }
 
 function keyPressed(event) {
@@ -7734,6 +13589,17 @@ function keyPressed(event) {
         return;
     }
 
+    // Com a Preview alphabet no lugar das folhas, o ESC fecha-a, e as outras
+    // teclas não mexem no desenho, na selecção nem na vista escondidos por
+    // baixo dela (as setas também não deslocam a página). As dos ficheiros não
+    // mexem em nada disso, e funcionam como os botões da barra de cima.
+    if (showAlphabetPreview) {
+        if (keyCode === ESCAPE) { fecharPreviewAlfabeto(); return false; }
+        if (keyCode === LEFT_ARROW || keyCode === RIGHT_ARROW || keyCode === UP_ARROW || keyCode === DOWN_ARROW) return false;
+        atalhosDosFicheiros();
+        return;
+    }
+
     // A meio de um arrasto (o botão premido sobre uma selecção), as peças dela
     // andam fora do tabuleiro, a acompanhar o rato, e o que mexe no desenho, na
     // selecção, na ferramenta ou nos ficheiros agia sem elas: cada seta pousava
@@ -7753,20 +13619,24 @@ function keyPressed(event) {
     // base de rotação (o punho deixava de rodar), e o H a meio da caixa, com o
     // Flip recusado, abria um aviso que engolia o largar e deixava a caixa
     // presa ao rato. Passam o R a meio do punho (roda, e o punho continua a
-    // partir daí: ver rodarSelecao), o G e a vista (C e F).
-    if (outroGestoEmCurso() && !((isRotatingSelection && (key == 'r' || key == 'R')) || key == 'g' || key == 'G' ||
+    // partir daí: ver rodarSelecao), o G e a vista (C e F). A meio da lupa não
+    // passa nenhuma: o C e o F mudavam a vista que ela está a mudar.
+    if (arrastoDoZoom || outroGestoEmCurso() && !((isRotatingSelection && (key == 'r' || key == 'R')) || key == 'g' || key == 'G' ||
                                  key == 'c' || key == 'C' || key == 'f' || key == 'F')) {
         if (keyCode === LEFT_ARROW || keyCode === RIGHT_ARROW || keyCode === UP_ARROW || keyCode === DOWN_ARROW) return false;
         return;
     }
 
     // Ferramenta Mover. Já estando nela não faz nada: senão, um V distraído
-    // deitava fora a seleção que se tinha acabado de fazer.
+    // deitava fora a seleção que se tinha acabado de fazer. Vindo da lupa, a
+    // selecção também fica (ver selecaoActiva). A da lupa, o Z, está à parte: ver
+    // o ouvinte dela.
     if (key == 'v' || key == 'V') {
-        if (selectedModule !== -2) { selectedModule = -2; selectedObjects = []; }
+        if (selectedModule !== -2 && selectedModule !== -4) selectedObjects = [];
+        selectedModule = -2;
     }
 
-    if (key == 'c' || key == 'C') { panX = 0; panY = 0; calculateLayout(); }
+    if (key == 'c' || key == 'C') centrarAFolha();
 
     // NOVO ATALHO DE ESPELHAR (Letra H)
     if (key == 'h' || key == 'H') {
@@ -7778,18 +13648,14 @@ function keyPressed(event) {
         fitToScreen();
     }
 
-    if (key == 'S' && keyIsDown(SHIFT)) exportProjectJSON();
-    if (key == 'O' && keyIsDown(SHIFT)) importProjectJSON();
-    if (key == 'E' && keyIsDown(SHIFT)) exportCharacterSVG(currentChar);
-    if (key == 'A' && keyIsDown(SHIFT) && !modoCartaz) exportAlphabetSVG();
-    if (key == 'Z' && keyIsDown(SHIFT) && !modoCartaz) exportAlphabetZIP();
+    atalhosDosFicheiros();
 
     if (keyCode == DELETE || keyCode == BACKSPACE) {
-        if (selectedModule === -2 || selectedModule === -1) apagarSelecao();
+        if (selecaoActiva() || selectedModule === -1) apagarSelecao();
     }
 
     // Setas movem a seleção célula a célula
-    if (selectedModule == -2 && selectedObjects.length > 0) {
+    if (selecaoActiva()) {
         if (keyCode === LEFT_ARROW) { moverSelecao(-1, 0); return false; }
         if (keyCode === RIGHT_ARROW) { moverSelecao(1, 0); return false; }
         if (keyCode === UP_ARROW) { moverSelecao(0, -1); return false; }
@@ -7802,12 +13668,10 @@ function keyPressed(event) {
         if (selectedModule >= 0) {
             currentRotation++;
             if (currentRotation > 3) currentRotation = 0;
-        } else if (selectedModule == -2) {
-            if (isDraggingSelection) {
-                revolveGroup(dragOriginals);
-            } else if (selectedObjects.length > 0) {
-                rotateSelectedObjects();
-            }
+        } else if (isDraggingSelection) {
+            revolveGroup(dragOriginals);
+        } else if (selecaoActiva()) {
+            rotateSelectedObjects();
         }
     }
 }
@@ -7815,11 +13679,18 @@ function keyPressed(event) {
 function windowResized() {
     // O menu do botão direito ficava no sítio antigo, com o Paste a apontar
     // para outra quadrícula — e a selecção sobre que age vai-se aqui (loadCharacter).
-    if (menuDeQuem === 'contexto') fecharMenu();
+    // A escolha da tinta de uma camada também: ficava longe da caixa das
+    // camadas. E o menu de um cartão da página dos projectos, que muda de sítio.
+    if (menuDeQuem === 'contexto' || menuDeQuem === 'cores' || menuDeQuem === 'projecto') fecharMenu();
     initAllCharacters();
     if (currentChar) {
         saveCharacter(currentChar);
     }
+    // Ao afastar o zoom do Safari a janela cresce e a densidade desce: desce
+    // primeiro, senão o canvas nascia por um instante várias vezes maior do
+    // que o ecrã (com o tamanho novo e a densidade antiga).
+    var densidadeNova = displayDensity();
+    if (densidadeNova > 0 && densidadeNova < pixelDensity()) acompanharDensidadeDoEcra();
     resizeCanvas(windowWidth, windowHeight);
     calculateLayout();
     loadCharacter(currentChar);
@@ -7834,13 +13705,30 @@ function mouseDragged(evento) {
     // aqui cancelava o scroll da página inteira.
     if (eToque(evento) && !naTela(evento)) return;
     if (eToque(evento) && (toque.adiar || toque.gesto || toque.aguardarLevantar)) return false;
+    // Com um formulário ou a página dos projectos por cima, e sem um gesto da
+    // ferramenta a meio, o rato é de quem lá está: devolver false não deixava
+    // escolher o texto de um campo arrastando.
+    if (interfaceBloqueada() && !isDraggingSelection && !outroGestoEmCurso()) return;
     // O passo da Mão mede-se desde o evento anterior, e a referência anda em
     // todos os eventos, não só a deslocar: carregar no Espaço a meio de um
     // arrasto fazia a prancheta saltar tudo o que se tinha arrastado até ali.
     var passoX = mouseX - panUltimoX, passoY = mouseY - panUltimoY;
     panUltimoX = mouseX; panUltimoY = mouseY;
-    if (isDraggingSlider) {
-        updateSliderFromMouse();
+    // O Option a meio de um arrasto de peças: carregado em qualquer momento,
+    // o arrasto passa a ser uma cópia (ver altAgora).
+    if (isDraggingSelection && evento && !eToque(evento)) altAgora = !!evento.altKey;
+    if (arrastoDoZoom) { arrastarLupa(); return false; }
+    // Uma camada a mudar de sítio na caixa das camadas (ver arrastoDeCamada):
+    // só passa a arrasto depois de 4 px, para um clique numa linha continuar a
+    // ser só escolher a ativa.
+    if (arrastoDeCamada) {
+        if (!arrastoDeCamada.ativo && Math.abs(mouseY - arrastoDeCamada.y0) > 4 * globalScale) arrastoDeCamada.ativo = true;
+        return false;
+    }
+    // O mesmo para o quadrado de uma camada (ver arrastoDeQuadrado): só se
+    // arrasta o de uma camada onde está parte da selecção.
+    if (arrastoDeQuadrado) {
+        if (!arrastoDeQuadrado.ativo && arrastoDeQuadrado.comSelecao && Math.abs(mouseY - arrastoDeQuadrado.y0) > 4 * globalScale) arrastoDeQuadrado.ativo = true;
         return false;
     }
 
@@ -7891,9 +13779,7 @@ function mouseDragged(evento) {
 }
 
 function fitToScreen() {
-    if (placedObjects.length === 0) {
-        panX = 0; panY = 0; calculateLayout(); return;
-    }
+    if (placedObjects.length === 0) { centrarAFolha(); return; }
 
     // 1. Procurar os limites máximos e mínimos do desenho atual
     var minX = 99999, maxX = -99999, minY = 99999, maxY = -99999;
@@ -7932,11 +13818,7 @@ function fitToScreen() {
 
     if (bbW > 0 && bbH > 0) {
         var idealTileSize = min(safeW / bbW, safeH / bbH);
-        var newTileSize = constrain(floor(idealTileSize), 5, 60);
-        
-        // CORREÇÃO: Apagámos o tileSizeSlider.value(...)
-        // Agora basta atualizar o valor direto e o novo slider acompanha sozinho!
-        tileSize = newTileSize; 
+        tileSize = constrain(floor(idealTileSize), ZOOM_MINIMO, ZOOM_MAXIMO);
     }
 
     // 3. Mover a câmara para o centro geométrico exato do desenho
@@ -7946,27 +13828,152 @@ function fitToScreen() {
     calculateLayout();
 }
 
-function getDrawingCenterGrid() {
-    if (placedObjects.length === 0) return { x: GRID_CX, y: GRID_CY };
+// ===========================================================================
+// A LUPA (a ferramenta Zoom)
+// ===========================================================================
+// Pedido do Ângelo, 8/Dez: como no Illustrator, e no lugar da barra do zoom, que
+// ia de 5 em 5 e ocupava cinco colunas da barra de cima. Escolhe-se no botão
+// Zoom ou com a tecla Z; com o Z carregado, é só enquanto ele está em baixo (ver O Z
+// CARREGADO). Na prancheta, um clique aproxima e, com o Option (Alt
+// no Windows), afasta; arrastar para a direita aproxima, e para a esquerda
+// afasta. O ponto onde se carregou fica sempre no mesmo sítio do ecrã. No tablet,
+// um toque aproxima e um dedo a arrastar faz o mesmo que o rato; dois dedos fazem
+// zoom com qualquer ferramenta, como sempre, com as mesmas contas (baseDoZoom,
+// aplicarZoom e acabarZoom).
+var ZOOM_DO_CLIQUE = Math.SQRT2;   // dois cliques dobram o tamanho
+var ARRASTO_DO_DOBRO = 150;        // px de arrasto para o dobro do tamanho (ou metade)
+var CLIQUE_TREMIDO = 250;          // ms: um arrasto mais curto, sem sair do sítio, é um clique
+var LARGAR_PERDIDO = 500;          // ms sem botão em baixo, e sem largar, para a lupa acabar (ver o ouvinte do mousemove)
 
-    var minX = 99999, maxX = -99999, minY = 99999, maxY = -99999;
+// A selecção do Move / select fica quando se escolhe a lupa, como no Illustrator
+// e como ficava com a barra do zoom: aproxima-se do que está escolhido sem o
+// perder, e as teclas, os atalhos e as setas de rodar continuam a agir sobre ele.
+// Só não tem o punho de rodar, porque aí o rato é da lupa.
+function escolherLupa() {
+    if (selectedModule !== -2 && selectedModule !== -4) selectedObjects = [];
+    selectedModule = -4;
+}
+function selecaoActiva() { return (selectedModule === -2 || selectedModule === -4) && selectedObjects.length > 0; }
 
-    for (var k = 0; k < placedObjects.length; k++) {
-        var o = placedObjects[k];
-        var dims = getModuleDims(o.type);
-        var v = getFillVectors(o.rot);
+// Como está a vista quando um zoom começa em (x, y). `folha`: a que está debaixo
+// do ponteiro, contada a partir da aberta (0 é ela); o ponto conta-se nela,
+// porque o intervalo entre as folhas não cresce sempre com o zoom (passoDasFolhas).
+function baseDoZoom(x, y) {
+    var geo = geometriaDasVersoes();
+    return {
+        x0: x, y0: y, tile0: tileSize, cx0: centerX, cy0: centerY, passo0: passoDasFolhas(),
+        folha: geo ? constrain(Math.round((x - centerX) / geo.passo), -geo.ia, geo.folhas.length - 1 - geo.ia) : 0
+    };
+}
 
-        // Verificamos os cantos para precisão absoluta
-        var corners = [{ i: 0, j: 0 }, { i: dims.len, j: dims.wid }];
-        for (var c = 0; c < corners.length; c++) {
-            var px = o.x + (v.p.x * corners[c].i) + (v.s.x * corners[c].j);
-            var py = o.y + (v.p.y * corners[c].i) + (v.s.y * corners[c].j);
-            minX = min(minX, px); maxX = max(maxX, px);
-            minY = min(minY, py); maxY = max(maxY, py);
+// O zoom passa a `novo`, com o ponto da folha que estava em (b.x0, b.y0) agora
+// em (x, y). Conta sempre a partir do começo, e não passo a passo, que somava os
+// arredondamentos.
+function aplicarZoom(b, novo, x, y) {
+    var gx = (b.x0 - b.cx0 - b.folha * b.passo0) / b.tile0, gy = (b.y0 - b.cy0) / b.tile0;
+    tileSize = novo;
+    panX = (x - gx * tileSize - b.folha * passoDasFolhas()) - (sidebarWidth + availableW / 2);
+    panY = (y - gy * tileSize) - (topBarHeight + availableH / 2);
+    calculateLayout();
+}
+
+// O fim de um zoom: no número inteiro de píxeis do ecrã por quadrícula mais perto
+// de `pedido`, e com a folha a começar também num píxel. Com partes de píxel, a
+// grelha ficava desigual, e entre os módulos encostados viam-se linhas claras.
+function acabarZoom(b, pedido, x, y) {
+    var px = pixelDensity();
+    var novo = constrain(Math.round(pedido * px), Math.ceil(ZOOM_MINIMO * px - 0.001), Math.floor(ZOOM_MAXIMO * px + 0.001)) / px;
+    aplicarZoom(b, novo, x, y);
+    panX += noPixelDoEcra(centerX) - centerX;
+    panY += noPixelDoEcra(centerY) - centerY;
+    calculateLayout();
+}
+
+function pegarNaLupa(evento) {
+    if (zCarregado) zCarregado.usou = true;
+    arrastoDoZoom = baseDoZoom(mouseX, mouseY);
+    arrastoDoZoom.t0 = Date.now();
+    arrastoDoZoom.mexeu = false;
+    // O arrasto do zoom só começa depois de 10 px, também com o rato e a caneta
+    // (até 14/Dez, 4 px): um clique que treme uns píxeis e fica carregado mais de
+    // um quarto de segundo, como no trackpad, contava como arrasto e não
+    // aproximava; só os cliques rápidos, como os de um duplo clique, o faziam.
+    arrastoDoZoom.limiar = LIMIAR_DO_ARRASTO;
+}
+
+// Só conta o que se anda para os lados, e a partir de onde o arrasto começa a
+// contar (xRef, a uns píxeis de onde se carregou): não há salto. Num dos limites do
+// zoom esse ponto vai atrás do ponteiro: ao voltar para trás, responde logo, sem
+// ter de desfazer o que se andou a mais.
+function arrastarLupa() {
+    var z = arrastoDoZoom;
+    // O rato já se mexe sem botão (ver o ouvinte do mousemove): o largar está a
+    // chegar, ou perdeu-se. O zoom fica como está.
+    if (z.semBotaoEm) return;
+    if (!z.mexeu) {
+        if (Math.abs(mouseX - z.x0) < z.limiar) return;
+        z.mexeu = true;
+        z.xRef = z.x0 + (mouseX < z.x0 ? -z.limiar : z.limiar);
+    }
+    var pedido = z.tile0 * Math.pow(2, (mouseX - z.xRef) / ARRASTO_DO_DOBRO);
+    var novo = constrain(pedido, ZOOM_MINIMO, ZOOM_MAXIMO);
+    if (novo !== pedido) z.xRef = mouseX - ARRASTO_DO_DOBRO * Math.log(novo / z.tile0) / Math.LN2;
+    aplicarZoom(z, Math.round(novo * 100) / 100, z.x0, z.y0);
+}
+
+// Largar sem ter arrastado é um clique: aproxima ou afasta. Só com um largar a
+// sério: quando chega um segundo dedo ou a caneta, ou o sistema cancela o toque,
+// não há evento. O Option conta ao largar, como na cópia das peças (no toque, o do
+// início).
+function largarLupa(evento) {
+    var z = arrastoDoZoom;
+    arrastoDoZoom = null;
+    var noSitio = dist(mouseX, mouseY, z.x0, z.y0) <= LIMIAR_DO_ARRASTO;
+    if (evento && noSitio && (!z.mexeu || Date.now() - z.t0 < CLIQUE_TREMIDO)) {
+        var afastar = eToque(evento) ? altNoClique : !!evento.altKey;
+        var novo = afastar ? z.tile0 / ZOOM_DO_CLIQUE : z.tile0 * ZOOM_DO_CLIQUE;
+        // Perto de um limite vai logo para ele: o clique seguinte quase não mexia.
+        if (novo > ZOOM_MAXIMO / 1.1) novo = ZOOM_MAXIMO;
+        if (novo < ZOOM_MINIMO * 1.1) novo = ZOOM_MINIMO;
+        acabarZoom(z, novo, z.x0, z.y0);
+    } else if (z.mexeu) acabarZoom(z, tileSize, z.x0, z.y0);
+}
+
+// O Option em baixo, para o ponteiro mostrar o − antes do clique. Lido nas teclas
+// e também no rato, porque o largar da tecla perde-se se a janela perder o foco.
+// No Windows, o Alt sozinho abria o menu do browser.
+var altNaLupa = false;
+function aoMexerNoAlt(e) {
+    if (e.key !== 'Alt') return;
+    altNaLupa = (e.type === 'keydown');
+    if (!EM_MAC && selectedModule === -4 && !interfaceBloqueada()) e.preventDefault();
+}
+window.addEventListener('keydown', aoMexerNoAlt);
+window.addEventListener('keyup', aoMexerNoAlt);
+window.addEventListener('blur', function () { altNaLupa = false; });
+window.addEventListener('mousemove', function (e) {
+    altNaLupa = !!e.altKey;
+    // Meio segundo a mexer sem botão nenhum em baixo, e sem largar: o largar
+    // perdeu-se (noutra aplicação, por exemplo), e a lupa acaba aqui, sem
+    // clique. Também o arrastoComecouNaTela, como depois dos diálogos (ver o
+    // apagarVersao): se o p5 continuasse a dar o botão por premido, o Espaço
+    // deslocava a prancheta com o rato sem botão.
+    // Não logo ao primeiro: o Safari lê os botões quando trata o evento, e não
+    // quando o rato se mexeu. Um clique que mexe um píxel ao largar (com o Magic
+    // Mouse, muitas vezes) traz um mousemove «sem botão» mesmo antes do mouseup.
+    // Até 14/Dez a lupa acabava nesse mousemove, e o clique perdia-se: não
+    // aproximava nem abria a folha de outra versão, e num duplo clique só o 2.º
+    // contava (o Ângelo deu por isso a 14/Dez). Enquanto se espera, o zoom fica
+    // parado (ver arrastarLupa).
+    if (arrastoDoZoom && !toque.ativo) {
+        var z = arrastoDoZoom;
+        if (e.buttons & 1) z.semBotaoEm = 0;
+        else if (e.buttons === 0) {
+            if (!z.semBotaoEm) z.semBotaoEm = Date.now();
+            else if (Date.now() - z.semBotaoEm >= LARGAR_PERDIDO) { porPressao(false); arrastoComecouNaTela = false; largarLupa(null); }
         }
     }
-    return { x: minX + (maxX - minX) / 2, y: minY + (maxY - minY) / 2 };
-}
+}, true);
 
 function revolveGroup(group, ccw) {
     if (group.length === 0) return;
@@ -8030,12 +14037,19 @@ function copiarSelecao() {
 function apagarSelecao() {
     if (selectedObjects.length === 0) return false;
     saveHistory();
+    var bloq = bloqueadasAgora();   // uma vez, e não por peça percorrida
     for (var s = 0; s < selectedObjects.length; s++) {
         var grupo = getMirroredGroup(selectedObjects[s]);
         for (var g = 0; g < grupo.length; g++) {
             var m = grupo[g];
+            // A escolhida sai pela referência, como na borracha (ver
+            // attemptDeleteTile): pelo valor podia sair outra igual escondida
+            // por baixo dela, noutra camada. Os espelhos, pelo valor.
+            var j0 = (g === 0) ? placedObjects.indexOf(m) : -1;
+            if (j0 > -1) { placedObjects.splice(j0, 1); removeObjFromCollisionMap(m); continue; }
             for (var j = placedObjects.length - 1; j >= 0; j--) {
                 var p = placedObjects[j];
+                if (pecaBloqueada(p, bloq)) continue;   // o espelho numa camada bloqueada fica
                 if (p.type == m.type && p.x == m.x && p.y == m.y && p.rot == m.rot) {
                     placedObjects.splice(j, 1);
                     removeObjFromCollisionMap(p);
@@ -8074,6 +14088,7 @@ function duplicarSelecao() {
             var o = original[k];
             var c = { type: o.type, x: o.x + dx, y: o.y + dy, rot: o.rot };
             definirGrupos(c, gruposDe(o));
+            definirCamada(c, camadaDe(o));   // a cópia fica na camada do original
             copia.push(c);
         }
         if (algumaPecaIgualJaPousada(copia)) continue;   // já lá está uma igual: o sítio seguinte
@@ -8195,8 +14210,13 @@ function colarAreaTransferencia(noSitio, aoLado, ponto) {
 
     if (noSitio) {
         // Com ids de grupo novos em cada colagem: com os mesmos, a cópia
-        // juntava-se ao grupo do original (ou ao de outra colagem).
+        // juntava-se ao grupo do original (ou ao de outra colagem). Cada peça
+        // na camada com o mesmo número, se a letra aberta a tiver; senão na 1
+        // (ver camadaParaColar).
         var grupo = remapearGrupos(areaTransferencia);
+        grupo.forEach(function (p) { definirCamada(p, camadaParaColar(p)); });
+        // A camada dela e a ativa bloqueadas: não há onde colar.
+        if (grupo.some(function (p) { return pecaBloqueada(p); })) return false;
         // No mesmo artboard, o sítio é o do original: a cópia ficava escondida
         // por cima dele. Aí não faz nada — colar no sítio é para levar a letra
         // a outro artboard.
@@ -8238,6 +14258,9 @@ function colarAreaTransferencia(noSitio, aoLado, ponto) {
     // — e o mesmo se lá estiver já uma peça igual. Os ids de grupo novos dão-se
     // uma vez por colagem, iguais em todas as tentativas.
     var comIdsNovos = remapearGrupos(areaTransferencia);
+    // Uma peça cuja camada e a ativa estão bloqueadas não tem onde entrar (ver
+    // camadaParaColar): não cola nada, como quando não cabe.
+    if (comIdsNovos.some(function (o) { return camadaBloqueada(camadaParaColar(o)); })) return false;
     var tentativas = [[0, 0], [1, 1], [2, 2], [-1, -1], [3, 3], [0, 2], [2, 0], [-2, -2], [4, 4]];
     for (var t = 0; t < tentativas.length; t++) {
         var dx = destX - canto.x + tentativas[t][0];
@@ -8248,6 +14271,7 @@ function colarAreaTransferencia(noSitio, aoLado, ponto) {
             var o = comIdsNovos[k];
             var c = { type: o.type, x: o.x + dx, y: o.y + dy, rot: o.rot };
             definirGrupos(c, gruposDe(o));
+            definirCamada(c, camadaParaColar(o));   // o mesmo número, se a letra aberta o tiver
             grupo.push(c);
         }
 
@@ -8271,6 +14295,56 @@ function colarAreaTransferencia(noSitio, aoLado, ponto) {
     return false; // não coube em lado nenhum por perto
 }
 
+// --- O Z CARREGADO -------------------------------------------------------------
+// O Z escolhe a lupa, como no Illustrator. Carregado, ela é só enquanto ele está em
+// baixo: ao largá-lo volta a ferramenta de antes (o módulo que se tinha na mão, por
+// exemplo), como o Espaço faz com a Mão (pedido do Ângelo, 8/Dez). Um toque curto, sem
+// ter feito zoom nem clicado, escolhe-a de vez.
+// Num ouvinte próprio pela mesma razão que o Cmd+C (ver abaixo): no Mac, depois de um
+// Cmd+Z o p5 fica à espera de que o Z se largue, o sistema nunca lho diz, e o Z
+// seguinte não chegava ao keyPressed. O Shift + Z é o ZIP (ver atalhosDosFicheiros) e o
+// Cmd + Z desfaz.
+var TOQUE_DO_Z = 400;    // ms: um toque mais curto escolhe a lupa de vez
+var zCarregado = null;   // com o Z em baixo: a ferramenta de antes, desde quando, e se já se fez zoom
+
+window.addEventListener('keydown', function (e) {
+    // O Command ou o Ctrl com o Z já em baixo: era um Cmd+Z com as teclas trocadas, e não
+    // a lupa. No Mac, com o Command em baixo, o largar do Z também nunca chegava.
+    if (zCarregado && (e.key === 'Meta' || e.key === 'Control')) { largarOZ(); return; }
+    // Com o Option carregado antes do Z (para afastar), o e.key é outro símbolo.
+    var eZ = e.key === 'z' || e.key === 'Z' || (e.altKey && e.keyCode === 90);
+    if (!eZ || e.metaKey || e.ctrlKey || e.shiftKey || e.repeat) return;
+    if (interfaceBloqueada() || typeof placedObjects === 'undefined') return;
+    if (showShortcutsModal || showAlphabetPreview || previewInputTemFoco()) return;   // como o V
+    if (mouseIsPressed || isDraggingSelection || outroGestoEmCurso() || toque.ativo || toque.gesto) return;
+    if (selectedModule !== -4) {
+        // O que a caixa da borracha apanhou volta com ela. A selecção do Move / select
+        // nem chega a sair (ver escolherLupa).
+        zCarregado = { antes: selectedModule, daBorracha: selectedModule === -1 ? selectedObjects : [] };
+        escolherLupa();
+    }
+    // Já com a lupa, não há para onde voltar; a não ser que o largar anterior se tenha
+    // perdido (num aviso do browser): aí conta este.
+    if (zCarregado) { zCarregado.tecla = e.code; zCarregado.desde = e.timeStamp; zCarregado.usou = zCarregado.largado = false; }
+});
+window.addEventListener('keyup', function (e) {
+    if (!zCarregado || e.code !== zCarregado.tecla) return;   // o e.code é o mesmo com o Option em baixo
+    if (!zCarregado.usou && e.timeStamp - zCarregado.desde < TOQUE_DO_Z) zCarregado = null;   // a lupa fica
+    else largarOZ();
+});
+window.addEventListener('blur', function () { if (zCarregado) largarOZ(); });   // como o Espaço
+
+// Voltar à ferramenta de antes. A meio de um arrasto da lupa, só quando ele acabar (ver o
+// draw): largar o Z antes do rato não corta o zoom, nem deixa o módulo a pintar.
+function largarOZ() {
+    var z = zCarregado;
+    if (arrastoDoZoom) { z.largado = true; return; }
+    zCarregado = null;
+    if (selectedModule !== -4) return;   // entretanto escolheu-se outra
+    selectedModule = z.antes;
+    if (z.antes === -1) selectedObjects = z.daBorracha.filter(function (o) { return placedObjects.indexOf(o) >= 0; });
+}
+
 // O Cmd+C/Cmd+V NÃO passa pelo keyPressed do p5 de propósito.
 // O p5 ignora keydowns repetidos da mesma tecla enquanto não receber o keyup
 // correspondente — e no macOS, com o Command premido, o sistema nunca envia
@@ -8285,6 +14359,13 @@ window.addEventListener('keydown', function (e) {
     if (previewInputTemFoco()) return;
 
     var tecla = (e.key || '').toLowerCase();
+    // Com a Preview alphabet aberta, nenhum: agiam na folha tapada (ver PREVIEW
+    // ALPHABET). O Cmd+Z e o Redo também não ficam para o browser, que podia
+    // reabrir um separador.
+    if (showAlphabetPreview) {
+        if (tecla === 'z' || tecla === 'y') e.preventDefault();
+        return;
+    }
     // Com o botão premido sobre uma selecção, as peças dela andam fora do
     // tabuleiro, a acompanhar o rato: colar, cortar ou duplicar nesse instante
     // não as via, e a cópia podia cair exactamente em cima do original. E
@@ -8333,6 +14414,24 @@ window.addEventListener('keydown', function (e) {
         }
     }
 });
+
+// No Mac, com o Command em baixo, o largar das outras teclas também não chega
+// (ver acima), e o p5 fica com elas por largar: não chama o keyPressed quando
+// voltam a ser carregadas. O Shift + Z a seguir a um Cmd+Z, o C a seguir a um
+// Cmd+C, o G a seguir a um Cmd+G ou o Backspace a seguir a um Cmd+Backspace só
+// funcionavam à segunda. Uma letra, o Backspace, o Delete ou uma seta que se
+// carregam de novo, sem o Command, contam como largados antes: o p5 vê o
+// carregar. A repetição de uma tecla que se segura (e.repeat) fica como estava:
+// a segurar o Cmd + Shift + Z e a largar primeiro o Command, o Shift + Z que se
+// repete não exporta o ZIP. Na captura, antes do ouvinte do p5. A instância vem
+// do p5Instancia (no Cargo, o p5.instance fica indefinido).
+window.addEventListener('keydown', function (e) {
+    if (e.repeat || e.metaKey) return;
+    var k = e.which || e.keyCode;
+    if (!((k >= 65 && k <= 90) || k === 8 || k === 46 || (k >= 37 && k <= 40))) return;   // as letras, o Backspace, o Delete e as setas
+    var p = p5Instancia();
+    if (p && p._downKeys) p._downKeys[k] = false;
+}, true);
 
 // Onde o punho deve estar. Enquanto se arrasta, segue o rato; fora disso é
 // SEMPRE derivado da rotação real da peça — assim acompanha a tecla R e, ao
@@ -8390,8 +14489,9 @@ function getSelectionBounds() {
 function drawSelectionBoundingBox() {
     hoveringRotateHandle = false;
 
-    // Só na ferramenta Mover, com seleção, e fora de outras interações
-    if (selectedModule !== -2 || selectedObjects.length === 0) return;
+    // Só na ferramenta Mover (e na lupa, sem o punho), com seleção, e fora de
+    // outras interações
+    if (!selecaoActiva()) return;
     if (isDraggingSelection || selectionBox.active || showShortcutsModal) return;
 
     var b = getSelectionBounds();
@@ -8404,6 +14504,7 @@ function drawSelectionBoundingBox() {
     drawingContext.setLineDash([4, 3]);
     rect(b.x0, b.y0, b.x1, b.y1);
     drawingContext.setLineDash([]);
+    if (selectedModule === -4) { pop(); return; }
 
     // Haste: começa onde o raio cruza a margem da caixa, para não riscar as peças
     var dx = cos(b.ang), dy = sin(b.ang);
@@ -8413,8 +14514,8 @@ function drawSelectionBoundingBox() {
     var t = min(tX, tY);
     line(b.cx + dx * t, b.cy + dy * t, b.hx, b.hy);
 
-    // Punho
-    var sobre = dist(mouseX, mouseY, b.hx, b.hy) < 12 * globalScale;
+    // Punho (não se acende a meio do arrasto de uma guia, que lhe passe por cima)
+    var sobre = !draggedGuide && dist(mouseX, mouseY, b.hx, b.hy) < 12 * globalScale;
     hoveringRotateHandle = sobre;
     if (sobre || isRotatingSelection) fill(0, 200, 0); else fill(249);
     stroke(0, 200, 0); strokeWeight(0.75);
@@ -8510,7 +14611,10 @@ function applyRotationSteps(n) {
     // não bater, ficam os da base.
     var alinhadas = grupo.length === anteriores.length;
     if (alinhadas) {
-        for (var k = 0; k < grupo.length; k++) definirGrupos(grupo[k], gruposDe(anteriores[k]));
+        for (var k = 0; k < grupo.length; k++) {
+            definirGrupos(grupo[k], gruposDe(anteriores[k]));
+            definirCamada(grupo[k], camadaDe(anteriores[k]));   // a camada também, pela mesma razão
+        }
     }
 
     // Junta os espelhos ativos
@@ -8584,7 +14688,7 @@ function rodarPelasSetas(direcao) {
         currentRotation = (((currentRotation + direcao) % 4) + 4) % 4;
         return true;
     }
-    if (selectedModule == -2 && selectedObjects.length > 0) {
+    if (selecaoActiva()) {
         return rodarSelecao(direcao);
     }
     return false;
@@ -8592,130 +14696,163 @@ function rodarPelasSetas(direcao) {
 
 
 
-function lerTexto(chave) {
-    try { return localStorage.getItem(chave); } catch (e) { return null; }
-}
+function lerTexto(chave) { return lerChave(chave); }
 
 function lerNumero(chave) {
     var v = parseInt(lerTexto(chave) || '0', 10);
     return isNaN(v) ? 0 : v;
 }
 
-// Um ficheiro importado pode trazer a identidade de quem o exportou. Adotá-la
-// em silêncio seria mau: quem abrisse o ficheiro de um colega passava a contar
-// como esse colega. Por isso pergunta-se — e a resposta "não" fica só com os
-// desenhos, que é o comportamento antigo.
-function adotarIdentidade(data) {
-    if (MODO_CONSULTA) return;   // na consulta abrem-se os desenhos; a identidade de quem os fez, nunca
-    var e = data.estadoParticipante;
-    if (!e || !e.participante || !e.participante.id) {
-        // Ficheiro antigo, sem identidade. Quem está preso no portão precisa
-        // de saber porque é que não passou.
-        if (!portaoAberto) {
-            avisar("This file has no participant code. Enter the access code to continue.");
-        }
+// --- UM FICHEIRO DE PROJECTO: DE QUEM É? -----------------------------------
+// O ficheiro traz o desenho e a identidade de quem o guardou. Ficar com ela em
+// silêncio seria mau: quem abrisse o ficheiro de um colega passava a contar como
+// esse colega. Por isso, primeiro sabe-se de quem é (e, se for preciso,
+// pergunta-se), e só depois ele passa a ser mais um projecto (os modos estão no
+// criarProjectoDoFicheiro). Até lá não se toca em nada, e o Back não deixa rasto.
+// `f`: { data, nome, quando }: o que traz, como se chama e de quando é.
+function receberFicheiro(f) {
+    var e = f.data.estadoParticipante;
+    var p = (e && e.participante && typeof e.participante.id === 'string' && e.participante.id) ? e.participante : null;
+    function copia() { fecharEscolha(); f.modo = 'alheio'; porFicheiroNosProjectos(f); }
+    function continuar() { adotar(e); }
+
+    f.naPagina = !!overlayProjectos;
+    f.modo = p ? 'proprio' : 'semdono';
+    if (!p) {
+        // Antigo, ou guardado na demonstração: não diz de quem é.
+        if (participante || MODO_DEMO) { porFicheiroNosProjectos(f); return; }
+        // Quem está no portão precisa de saber porque é que não passou.
+        ficheiroPorAbrir = f;
+        avisar('This file has no participant code. Enter the access code to continue: the project opens after that.');
         return;
     }
-    if (participante && participante.id === e.participante.id) return;
+    if (participante && participante.id === p.id) { porFicheiroNosProjectos(f); return; }
 
-    // No portão (ainda sem participante): a pessoa escolhe se o projecto é dela
-    // ou se o fez a dois.
+    // Ainda sem participante: no portão, ou na demonstração, que acaba se a
+    // pessoa continuar com um código (ver sairDaDemo). O Back do portão volta ao
+    // código de acesso; o da demonstração deixa-a como estava.
     if (!participante) {
-        escolherDonoDoProjecto(e, function () { adotar(e); });
+        ficheiroPorAbrir = f;
+        escolherDonoDoProjecto(e, continuar, MODO_DEMO
+            ? { copia: { texto: 'Just look at it in the demo', accao: copia }, aoVoltar: fecharEscolha } : null);
         return;
     }
 
-    // O ficheiro do par, aberto por quem já se separou dele: continua com o
-    // código próprio (voltar a ser o par desfazia a separação).
-    if (participante.importadoDe && participante.importadoDe === e.participante.id) {
-        origemImportacao = 'importacao-alheia';
-        codigoImportacao = e.participante.id;
-        return;
-    }
+    // Feito a dois, e quem o abre é uma das duas pessoas, já com o código
+    // próprio: continua com ele (voltar a ser o par desfazia a separação). É um
+    // projecto do par, como os que ficaram no computador onde se separaram.
+    if (participante.importadoDe && participante.importadoDe === p.id) { f.modo = 'dopar'; porFicheiroNosProjectos(f); return; }
 
-    // O projecto de um par inscrito a dois, aberto num browser que já tem
-    // código: quem é? Se já for do par (uma das pessoas, ou o próprio par),
-    // fica como está, só com os desenhos.
-    var mf = e.participante.membros;
-    if (mf && mf.length) {
-        var idDoParF = e.participante.importadoDe || e.participante.id;
-        var jaDoPar = participante.id === idDoParF || participante.importadoDe === idDoParF ||
-                      mf.some(function (m) { return m.id === participante.id; });
-        if (jaDoPar) {
-            origemImportacao = 'importacao-alheia';
-            codigoImportacao = e.participante.id;
-            return;
-        }
-        // Enquanto escolhe, nada do projecto importado sai como desenho deste
-        // código. Back fica com o código e só os desenhos, como o Cancel antigo.
-        escolhaPendente = true;
-        portaoAberto = false;
-        var ov = construirPortao();
-        escolherMembro(e, function () { adotar(e); }, ov.firstChild, {
-            sub: 'Who are you? (Back keeps your own code, ' + participante.id + ', with these drawings.)',
-            antes: fecharSessaoSemDesenhos,
-            aoVoltar: function () {
-                if (overlayPortao) { overlayPortao.remove(); overlayPortao = null; }
-                portaoAberto = true;
-                escolhaPendente = false;
-                importacaoPendente = true;
-                origemImportacao = 'importacao-alheia';
-                codigoImportacao = e.participante.id;
-            }
-        });
-        return;
-    }
+    // O de uma pessoa do mesmo par (ou aberto pelo próprio par): só o desenho.
+    var ms = (p.membros && p.membros.length) ? p.membros : null, codigoDoPar = p.importadoDe || p.id;
+    if (ms && (participante.id === codigoDoPar || participante.importadoDe === codigoDoPar ||
+               ms.some(function (m) { return m.id === participante.id; }))) { copia(); return; }
 
-    var texto = participante
-        ? 'This file belongs to ' + quemE(e.participante) +
-          '.\n\nContinue as that participant? Your current code (' + participante.id +
-          ') will be replaced on this computer.\n\nChoose Cancel to keep only the drawings.'
-        : 'This file belongs to ' + quemE(e.participante) +
-          '.\n\nContinue as that participant on this computer?';
-    if (!perguntar(texto)) {
-        // Fica só com os desenhos de outra pessoa: o envio da importação diz
-        // isso, e de quem eram.
-        origemImportacao = 'importacao-alheia';
-        codigoImportacao = e.participante.id;
+    // De outra pessoa, ou de outro par: fica-se com uma cópia, ou passa-se a ser
+    // essa pessoa neste computador (quem chega a um que outra já usou).
+    ficheiroPorAbrir = f;
+    var eu = alcunhasDe(participante) || participante.id, ele = alcunhasDe(p) || p.id;
+    var opcoes = {
+        sub: 'You are using Pragmatipo as ' + quemE(participante) + '.',
+        copia: { texto: 'Add a copy to my projects', accao: copia },
+        aoVoltar: fecharEscolha,
+        nota: 'Continue as ' + (ms ? 'one of them' : ele) + ' only if that is you. This computer then shows the projects of ' +
+              (ms ? 'that person' : ele) + '. The projects of ' + eu + ' stay saved here, but they only come back when you import ' +
+              'a file saved by ' + eu + ': save one first.'
+    };
+    if (ms) {
+        opcoes.sub = 'Who are you? ' + opcoes.sub;
+        escolherMembro(e, continuar, abrirCaixaDoPortao(), opcoes);
         return;
     }
-    adotar(e);
+    var caixa = abrirCaixaDoPortao();
+    titulo(caixa, 'This project belongs to ' + quemE(p), opcoes.sub);
+    [[opcoes.copia.texto, copia], ['I am ' + nomeDe(p) + ' \u2014 continue', continuar]].forEach(function (o) {
+        var b = botao(o[0]);
+        b.addEventListener('click', o[1]);
+        caixa.appendChild(b);
+    });
+    caixa.appendChild(notaDaCaixa(opcoes.nota));
+    caixa.appendChild(ligacaoDeTexto('Back', fecharEscolha));
 }
 
-function adotar(e) {
-    participante = e.participante;
-    usosAcumulados = e.usos || {};
-    usosPorLetra = e.usosPorLetra || {};
-    primeiroCaractere = e.primeiroCaractere || null;
-    try {
-        localStorage.setItem(CHAVE_PARTICIPANTE, JSON.stringify(participante));
-        localStorage.setItem(CHAVE_N_SESSOES, String(e.sessoes || 0));
-        localStorage.setItem(CHAVE_USOS, JSON.stringify(usosAcumulados));
-        localStorage.setItem(CHAVE_USOS_LETRA, JSON.stringify(usosPorLetra));
-        if (primeiroCaractere) localStorage.setItem(CHAVE_PRIMEIRO, primeiroCaractere);
-        if (e.avaliou) localStorage.setItem(CHAVE_AVALIACAO, '1');
-        else localStorage.removeItem(CHAVE_AVALIACAO);
-    } catch (err) {}
+function fecharEscolha() { ficheiroPorAbrir = null; fecharCaixaDoPortao(); }
 
-    // A sessão pertence a uma pessoa: mudando a pessoa, começa uma sessão
-    // nova. O abrirPortao trata disso — e é também o que faz a importação
-    // funcionar a partir do próprio portão, onde ainda não havia sessão
-    // nenhuma para arrancar.
+// Continuar neste computador como quem guardou o ficheiro. O projecto que
+// estiver aberto fecha antes, com o código de quem o tem. O abrirPortao abre o
+// ficheiro (ficheiroPorAbrir) e começa a sessão da pessoa nova.
+function adotar(e) {
+    sairDaDemo();
+    fecharProjecto();
+    mudarDePessoa(e.participante, e);
     abrirPortao();
 }
 
-// Depois de trocar a memória inteira (importar um projecto): garante as 36
+// Este browser passa a ser de outra pessoa. O que é dela e não de um projecto
+// (as sessões que já fez, a primeira letra, se já avaliou) vem do ficheiro (`e`,
+// o estadoParticipante dele) e do que este browser já sabia dela (ver
+// guardarContasDaPessoa); para quem se inscreve agora, começa do zero.
+function mudarDePessoa(nova, e) {
+    guardarContasDaPessoa();
+    var c = lerProjectos().pessoas[nova.id] || {};
+    participante = nova;
+    primeiroCaractere = c.primeiro || (typeof e.primeiroCaractere === 'string' && e.primeiroCaractere) || null;
+    avaliacaoVistaNestaSessao = false;
+    adiamentos = { n: 0, em: 0 };
+    trabalhouNestaVisita = false;
+    numeroDaUltimaSessao = null;
+    gravarChave(CHAVE_PARTICIPANTE, JSON.stringify(participante));
+    gravarChave(CHAVE_N_SESSOES, String(Math.max(parseInt(e.sessoes, 10) || 0, c.sessoes || 0)));
+    if (primeiroCaractere) gravarChave(CHAVE_PRIMEIRO, primeiroCaractere); else tirarChave(CHAVE_PRIMEIRO);
+    if (e.avaliou || c.avaliou) gravarChave(CHAVE_AVALIACAO, '1'); else tirarChave(CHAVE_AVALIACAO);
+}
+
+// Entra neste browser com um código novo: a inscrição, ou quem se separa de um
+// par (`codigoDoPar`: o que tinham os dois).
+function entrarComo(nova, codigoDoPar) {
+    if (codigoDoPar && participante && participante.id === codigoDoPar) {
+        // Aqui trabalhou-se a dois. A sessão do par fecha com o desenho de agora:
+        // a partir do próximo gesto o trabalho já é da pessoa nova. Os projectos
+        // ficam com ela, e o que está aberto continua aberto.
+        registarOQueFalta();
+        if (projectoAberto) guardarTrabalho();
+        fecharSessao();
+        mudarDePessoa(nova, {});
+        passarProjectosDoPar(codigoDoPar);
+        return;
+    }
+    if (codigoDoPar && ficheiroPorAbrir) ficheiroPorAbrir.modo = 'dopar';
+    fecharProjecto();
+    mudarDePessoa(nova, {});
+}
+
+// Depois de trocar a memória inteira (abrir um ficheiro): garante as 36
 // letras e pelo menos um cartaz, e dá a cada entrada as três listas — um
-// ficheiro antigo ou editado à mão podia não as ter, e o undo rebentava.
+// ficheiro antigo ou editado à mão podia não as ter, e o undo rebentava. As
+// do histórico ficam sempre vazias (ver abaixo).
 function normalizarTelas() {
+    // As versões 2–9 também (das letras e dos cartazes): uma vinda de um
+    // ficheiro mexido à mão pode chegar sem listas. O que não for um objecto
+    // sai.
     var telas = characters.concat(listaDeCartazes());
+    for (var kv in storedCharacters) if (chaveDeVersaoValida(kv)) telas.push(kv);
     for (var i = 0; i < telas.length; i++) {
         var e = storedCharacters[telas[i]];
         if (!e || typeof e !== 'object') { delete storedCharacters[telas[i]]; continue; }
         if (!Array.isArray(e.objects)) e.objects = [];
-        if (!Array.isArray(e.history)) e.history = [];
-        if (!Array.isArray(e.redoHistory)) e.redoHistory = [];
-        if (eCartaz(telas[i]) && e.nome !== undefined) {
+        // O histórico do Cmd+Z já não vive nas entradas (ver O HISTÓRICO
+        // SEQUENCIAL): o que um ficheiro de antes de 3/Dez traz nelas não serve
+        // (cada versão tinha o seu, e importar limpa o Cmd+Z), e sem isto
+        // voltava a ir no ficheiro seguinte. As listas ficam, vazias.
+        e.history = [];
+        e.redoHistory = [];
+        // O nome, o formato e a ligada são da letra ou do cartaz inteiro, e
+        // vivem na versão 1: numa versão 2–9 (de um ficheiro mexido à mão)
+        // não querem dizer nada, e saem.
+        if (chaveDeVersaoValida(telas[i])) {
+            delete e.ligada;
+            PROPRIEDADES_DA_BASE.forEach(function (p) { delete e[p]; });
+        } else if (eCartaz(telas[i]) && e.nome !== undefined) {
             if (typeof e.nome === 'string' && e.nome.trim()) e.nome = e.nome.slice(0, TAMANHO_NOME_CARTAZ);
             else delete e.nome;
         }
@@ -8726,7 +14863,40 @@ function normalizarTelas() {
     if (!listaDeCartazes().length && maiorNumeroDeCartaz() > 1) {
         storedCharacters[proximaChaveDeCartaz()] = { objects: [], history: [], redoHistory: [] };
     }
+    // As entradas com outras chaves ('A.1', 'A.10', 'foo', de um ficheiro
+    // mexido à mão) ficam como vieram (um ficheiro de um script mais novo pode
+    // trazer chaves que este não conhece), mas também sem o histórico: o
+    // ficheiro seguinte leva o storedCharacters inteiro, e ele voltava a sair
+    // (revisão de 6/Dez). Só as listas que existem; nada mais muda.
+    for (var kx in storedCharacters) {
+        var ex = storedCharacters[kx];
+        if (ex && typeof ex === 'object') {
+            if (ex.history !== undefined) ex.history = [];
+            if (ex.redoHistory !== undefined) ex.redoHistory = [];
+        }
+    }
     initAllCharacters();
+    // As versões de um cartaz que o ficheiro não traz (mexido à mão) saem: não
+    // se viam, não se apagavam, e iam de ficheiro em ficheiro.
+    for (var ko in storedCharacters) {
+        if (chaveDeVersaoValida(ko) && !temTela(letraDaTela(ko))) delete storedCharacters[ko];
+    }
+    // Só depois de as 36 existirem: uma «ligada» que não seja da letra (ou do
+    // cartaz), ou que aponte para uma versão que o ficheiro não traz, sai
+    // (volta a ser a 1).
+    var bases = characters.concat(listaDeCartazes());
+    for (var j = 0; j < bases.length; j++) {
+        var b = storedCharacters[bases[j]];
+        if (b && b.ligada !== undefined && telaLigada(bases[j]) !== b.ligada) delete b.ligada;
+        // As camadas e a cor (desde 30/Nov), arrumadas como as do autosave: um
+        // ficheiro antigo não as tem e abre com a cor desligada e tudo na
+        // camada 1; um mexido à mão fica com as de omissão no que vier estragado.
+        arrumarCamadas(bases[j]);
+        // Os números fixos das versões (fase 4, 2/Dez): os ficheiros 1.1–1.5
+        // não os têm, e ficam 1…n pela ordem; um 1.6 traz os seus nas
+        // entradas (os que faltarem ou se repetirem vão para depois do maior).
+        numerarVersoes(bases[j]);
+    }
 }
 
 // O número de cartaz mais alto que um ficheiro de projecto conhece: o que ele
@@ -8736,7 +14906,8 @@ function maiorCartazDoFicheiro(data) {
     function ver(k) { if (chaveDeCartazValida(k)) maior = Math.max(maior, numeroDoCartaz(k)); }
     for (var k in data.characters) ver(k);
     var e = data.estadoParticipante;
-    if (e && e.usosPorLetra) for (var chave in e.usosPorLetra) ver(chave.split('|')[0]);
+    // O id da versão tem o número dela depois de '#' (fase 4): fica a base.
+    if (e && e.usosPorLetra) for (var chave in e.usosPorLetra) ver(baseDoId(chave.split('|')[0]));
     return maior;
 }
 
@@ -8745,10 +14916,21 @@ function miniaturasDeOutroProjecto() {
     for (var k in miniaturasCartaz) esquecerMiniatura(k);
 }
 
-function exportProjectJSON() {
-    acoes.expProjeto++;
+// Tudo o que o ficheiro de um projecto leva, do que está aberto.
+function dadosDoProjecto() {
     // 1. GUARDA O ESTADO ATUAL (A linha mágica que faltava!)
     saveCharacter(currentChar);
+    // O maior número de versão já dado em cada letra e cartaz vai no ficheiro
+    // (o `ultimoNumero` da primeira), contando com o que este browser sabe por
+    // fora da memória desta aba (ver ultimoNumeroDe): numa aba aberta antes do
+    // «+» de outra, ou que gravou por cima com um estado mais velho, a entrada
+    // fica atrás do registo do browser, e noutro computador o «+» voltava a dar
+    // números já dados (e talvez já na folha). Como o ultimoCartaz, abaixo;
+    // saltar números não faz mal (revisão de 2/Dez).
+    characters.concat(listaDeCartazes()).forEach(function (b) {
+        var e = storedCharacters[b], u = ultimoNumeroDe(b);
+        if (e && u > 1 && !(numeroValido(e.ultimoNumero) && e.ultimoNumero >= u)) e.ultimoNumero = u;
+    });
 
     // 2. Prepara o "pacote" com a memória atual do alfabeto
     // O ficheiro leva o trabalho E a identidade. É isto que permite continuar
@@ -8758,9 +14940,37 @@ function exportProjectJSON() {
     // o formato da folha. Um ficheiro 1.1 abre na mesma, com um só cartaz.
     // 1.3: leva também o formato do alfabeto (sem ele, noutro browser as letras
     // abriam na folha que lá estivesse e podiam ficar fora dela).
+    // 1.4: cada letra pode ter versões ('A.2' … 'A.9'), que vão no mesmo mapa
+    // das telas, e a entrada da versão 1 leva a ligada (`ligada`). Um script
+    // antigo abre o ficheiro e vê só a versão 1 de cada letra.
+    // 1.5: os cartazes também ('@CARTAZ.2' … '@CARTAZ7.9'), da mesma maneira;
+    // o nome e o formato de cada cartaz continuam na entrada da versão 1. Um
+    // script antigo abre-o e vê só a versão 1 de cada cartaz.
+    // A cor, as camadas e o Overprint (30/Nov) não mudam a versão, como os
+    // grupos não a mudaram: vão nas mesmas entradas (`corLigada` na de cada
+    // folha; `camadas`, `camadaAtiva`, `sobreimpressao` e, desde a noite de
+    // 1/Dez, `camadasBloqueadas` na da versão 1) e nas
+    // peças (`camada`), e ninguém lê o número. Um script antigo abre o ficheiro
+    // e ignora-as (tudo sem cor); este abre os antigos com a cor desligada, o
+    // Overprint desligado e tudo na camada 1 (normalizarTelas).
+    // 1.6 (fase 4, 2/Dez): cada entrada leva o número fixo da versão
+    // (`numero`), e a cópia de onde veio (`copiaDe`); a da primeira leva o
+    // maior número já dado (`ultimoNumero`). Um script antigo ignora-os e
+    // numera pela posição; este dá aos ficheiros antigos 1…n pela ordem
+    // (normalizarTelas → numerarVersoes).
+    // Desde 3/Dez o ficheiro já não leva o histórico do Cmd+Z (decisão do
+    // Ângelo): vive à parte, por letra e por cartaz (ver O HISTÓRICO
+    // SEQUENCIAL), e importar limpa-o. Continua a ser o 1.6: as listas
+    // `history` e `redoHistory` de cada entrada vão vazias, e um script antigo
+    // lê-as assim. Até aí iam cheias (36 letras com 40 peças e 15 passos davam
+    // cerca de 980 KB, contra 75 KB sem eles).
+    // 1.7 (7/Dez): leva o projecto (`projeto`: o código, o número, o nome, quando
+    // foi criado e guardado e, se ainda não seguiu para a folha, de onde veio o
+    // desenho) e as guias dele. Um script antigo ignora-os; num ficheiro antigo,
+    // o nome é o do próprio ficheiro (ver criarProjectoDoFicheiro).
     var fa = formatoDoAlfabeto();
-    var projectData = {
-        version: "1.3",
+    return {
+        version: "1.7",
         appName: "Plataforma Modular Tipográfica",
         participante: participante ? participante.id : null,
         coorte: participante ? participante.coorte : null,
@@ -8769,10 +14979,16 @@ function exportProjectJSON() {
             sessoes: lerNumero(CHAVE_N_SESSOES),
             usos: usosAcumulados,
             usosPorLetra: usosPorLetra,
-            primeiroCaractere: primeiroCaractere,
+            primeiroCaractere: primeiroCaractere || lerTexto(CHAVE_PRIMEIRO),
             avaliou: !!lerTexto(CHAVE_AVALIACAO)
         } : null,
-        // O número de cartaz mais alto já usado por esta pessoa. Viaja com o
+        projeto: projectoAberto ? {
+            id: projectoAberto.id, numero: projectoAberto.n, nome: projectoAberto.nome,
+            criado: new Date(projectoAberto.criado).toISOString(), guardadoEm: new Date().toISOString(),
+            partida: projectoAberto.partida || null
+        } : null,
+        guias: descreverGuias(),
+        // O número de cartaz mais alto já usado neste projecto. Viaja com o
         // ficheiro para o outro computador não voltar a dar um número que
         // já tem linhas na folha Letras.
         ultimoCartaz: maiorNumeroDeCartaz(),
@@ -8780,33 +14996,21 @@ function exportProjectJSON() {
         landscape: fa.landscape,
         characters: storedCharacters
     };
-
-    // 3. Converte a memória num ficheiro de texto JSON
-    var jsonStr = JSON.stringify(projectData);
-    var blob = new Blob([jsonStr], { type: "application/json" });
-    var url = URL.createObjectURL(blob);
-
-    // 4. Força o navegador a descarregar o ficheiro
-    var a = document.createElement("a");
-    a.href = url;
-    a.download = "meu-alfabeto-modular.json";
-
-    a.setAttribute("data-no-ajax", "true"); // Impede o router do Cargo de intercetar o clique
-    a.target = "_blank";
-
-    document.body.appendChild(a); // Necessário no Firefox
-    a.click();
-
-    // 5. Limpa a memória temporária
-    setTimeout(function () {
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-    }, 0);
 }
 
+function exportProjectJSON() {
+    acoes.expProjeto++;
+    descarregarProjecto(JSON.stringify(dadosDoProjecto()), projectoAberto ? projectoAberto.nome : '');
+}
+
+// Escolher um ficheiro de projecto. Na página dos projectos e no portão, entra
+// como mais um (ver receberFicheiro); na consulta, que não tem projectos, abre
+// no lugar do que lá estiver.
+var escolhaDeFicheiro = null;   // o <input> em uso, ou o de uma escolha cancelada (o browser não avisa)
+
 function importProjectJSON() {
-    // 1. Cria um elemento input real
-    var input = document.createElement('input');
+    if (escolhaDeFicheiro) escolhaDeFicheiro.remove();
+    var input = escolhaDeFicheiro = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
 
@@ -8814,84 +15018,90 @@ function importProjectJSON() {
     // Isto impede que o Safari/Firefox bloqueiem a abertura da janela!
     input.style.position = 'absolute';
     input.style.left = '-9999px';
-
     document.body.appendChild(input);
 
-    // 2. O que acontece quando se escolhe o ficheiro:
-    input.onchange = function (e) {
-        var file = e.target.files[0];
-
-        if (!file) {
-            document.body.removeChild(input);
-            return;
-        }
-
+    input.onchange = function () {
+        var file = input.files[0];
+        if (!file) { input.remove(); return; }
         var reader = new FileReader();
-        reader.onload = function (event) {
-            try {
-                // Lê e tenta converter de volta para a memória da plataforma
-                var data = JSON.parse(event.target.result);
-
-                if (data && data.characters && typeof data.characters === 'object') {
-                    // O que se desenhou desde o último envio sai antes de o
-                    // ficheiro substituir tudo — depois já não existe.
-                    despacharDesenhos();
-                    storedCharacters = data.characters; // Atualiza a memória global
-                    normalizarTelas();
-                    miniaturasDeOutroProjecto();
-                    marcarNumeroDeCartaz(maiorCartazDoFicheiro(data));
-
-                    // A tela aberta pode não existir no ficheiro — um cartaz
-                    // que lá não há. Nesse caso abre o primeiro cartaz dele.
-                    if (!eCartaz(cartazAtual) || !storedCharacters[cartazAtual]) cartazAtual = listaDeCartazes()[0];
-                    var abrir = (modoCartaz && !storedCharacters[currentChar]) ? cartazAtual : currentChar;
-                    // O formato do alfabeto (ficheiros 1.3). Muda a folha sem
-                    // passar pelo aviso nem contar como troca de formato: é o
-                    // formato em que o alfabeto já estava, não uma escolha nova.
-                    // Os ficheiros anteriores abrem na folha escolhida, como antes.
-                    if (data.artboard === 0 || data.artboard === 1 || data.artboard === 2) {
-                        formatoAlfabeto = { idx: data.artboard, landscape: data.landscape === true };
-                        if (!modoCartaz) usarFormato(formatoAlfabeto);
-                    }
-                    if (modoCartaz) {
-                        cartazAtual = abrir;
-                        usarFormato(formatoDoCartaz(abrir));
-                    }
-
-                    panX = 0; // Centra a câmara para evitar que o projeto carregue "perdido" no espaço
-                    panY = 0;
-
-                    loadCharacter(abrir);               // Atualiza a grelha visual
-                    calculateLayout();                  // Refaz as matemáticas
-                    realinharContagens();               // importar não é colocar
-                    adotarIdentidade(data);             // continuar como a mesma pessoa
-                    // A lista de cartazes (vazios, nomes, formatos) não entra na
-                    // assinatura do autosave: sem isto, recarregar a página
-                    // devolvia a lista de antes da importação.
-                    guardarTrabalho();
-                } else {
-                    avisar("This file doesn't look like a valid project for this platform.");
-                }
-            } catch (err) {
-                avisar("Error reading the JSON file.");
+        reader.onerror = function () { input.remove(); avisar('Error reading the JSON file.'); };
+        reader.onload = function () {
+            input.remove();
+            var data = null;
+            try { data = JSON.parse(reader.result); } catch (err) { avisar('Error reading the JSON file.'); return; }
+            if (!data || !data.characters || typeof data.characters !== 'object') {
+                avisar("This file doesn't look like a valid project for this platform.");
+                return;
             }
-
-            // Limpa o botão invisível da página no final para não deixar rasto
-            document.body.removeChild(input);
+            if (!MODO_CONSULTA) { receberFicheiro({ data: data, nome: file.name, quando: file.lastModified }); return; }
+            try { lerFicheiroParaAMemoria(data); } catch (err) { avisar('Error reading the JSON file.'); }
         };
         reader.readAsText(file);
     };
-
-    // 3. Simula o clique e abre finalmente a janela do sistema operativo
     input.click();
 }
 
+// O que o ficheiro traz passa para a memória, no lugar do que lá está.
+function lerFicheiroParaAMemoria(data) {
+    storedCharacters = data.characters;
+    // Abrir um ficheiro não é passo, e limpa o Cmd+Z de todas as letras e
+    // cartazes (decisão do Ângelo, 3/Dez): os passos eram do que cá estava. O
+    // ficheiro já não traz histórico (os de antes de 3/Dez traziam-no nas
+    // entradas: o normalizarTelas esvazia-o).
+    limparHistoricos();
+    normalizarTelas();
+    miniaturasDeOutroProjecto();
+    marcarNumeroDeCartaz(maiorCartazDoFicheiro(data));
+
+    // A tela aberta pode não existir no ficheiro — um cartaz
+    // (ou uma versão dele) que lá não há. Nesse caso abre o
+    // mesmo cartaz, se lá estiver, senão o primeiro do
+    // ficheiro, na versão ligada, como um clique na lista. Também com tudo por
+    // escolher (um projecto acabado de trazer): é a versão que a lista mostra.
+    if (telaPorEscolher || !eCartaz(cartazAtual) || !temTela(cartazAtual)) {
+        var doCartaz = letraDaTela(cartazAtual);
+        cartazAtual = telaLigada((eCartaz(doCartaz) && temTela(doCartaz)) ? doCartaz : listaDeCartazes()[0]);
+    }
+    // No alfabeto, uma versão que o ficheiro não traz: abre-se a
+    // ligada da letra (sem isto nascia uma versão vazia que o
+    // ficheiro não tinha). O mesmo para a letra a que se volta do cartaz.
+    var abrir = (!telaPorEscolher && temTela(currentChar)) ? currentChar
+              : (modoCartaz ? cartazAtual : telaLigada(letraDaTela(currentChar)));
+    if (!temTela(charAntesDoCartaz) || eCartaz(charAntesDoCartaz)) {
+        var letraAntes = letraDaTela(charAntesDoCartaz);
+        charAntesDoCartaz = eLetraDoAlfabeto(letraAntes) ? telaLigada(letraAntes) : 'A';
+    }
+    // O formato do alfabeto (ficheiros 1.3). Muda a folha sem
+    // passar pelo aviso nem contar como troca de formato: é o
+    // formato em que o alfabeto já estava, não uma escolha nova.
+    // Os ficheiros anteriores abrem na folha escolhida, como antes.
+    if (data.artboard === 0 || data.artboard === 1 || data.artboard === 2) {
+        formatoAlfabeto = { idx: data.artboard, landscape: data.landscape === true };
+        if (!modoCartaz) usarFormato(formatoAlfabeto);
+    }
+    if (modoCartaz) {
+        cartazAtual = abrir;
+        usarFormato(formatoDoCartaz(abrir));
+    }
+    // As guias do projecto (ficheiros 1.7), a caber no formato do alfabeto que
+    // ele trouxe. Os de antes não as têm, e ficam as que cá estão.
+    aplicarGuias(data.guias, MODO_CONSULTA);
+    if (encaixarGuiasNaFolha()) guardarGuias();
+
+    panX = 0; // Centra a câmara para evitar que o projeto carregue "perdido" no espaço
+    panY = 0;
+
+    loadCharacter(abrir);               // Atualiza a grelha visual
+    calculateLayout();                  // Refaz as matemáticas
+}
+
 // Um nome escrito pela pessoa, reduzido ao que é seguro num nome de ficheiro:
-// sem acentos, e tudo o que não for letra, número, - ou _ passa a hífen.
-function nomeParaFicheiro(nome) {
+// sem acentos, e tudo o que não for letra, número, - ou _ passa a hífen. Se não
+// sobrar nada, o `recurso`.
+function nomeParaFicheiro(nome, recurso) {
     var t = String(nome).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     t = t.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-    return t || 'Poster';
+    return t || recurso || 'Poster';
 }
 
 // O lado de uma célula da grelha nos SVG exportados (letra, alfabeto e ZIP),
@@ -8903,143 +15113,220 @@ function nomeParaFicheiro(nome) {
 // e ele cortava o resto sem avisar. O quadrado 02 (2×2 células) sai com 60 × 60 pt.
 var ESCALA_EXPORTACAO = 30;
 
-function exportCharacterSVG(charToExport) {
-    acoes.expLetra++;
-    if (charToExport === currentChar) {
-        saveCharacter(currentChar);
-    }
-
-    var objs = storedCharacters[charToExport] ? storedCharacters[charToExport].objects : [];
-
-    if (!objs || objs.length === 0) {
-        avisar(eCartaz(charToExport)
-            ? "\"" + nomeDoCartaz(charToExport) + "\" is empty! There is nothing to export."
-            : "The letter '" + charToExport + "' is empty! There is nothing to export.");
-        return;
-    }
-
-    // 1. Calcular a Bounding Box VISUAL EXATA (para colar a arte perfeitamente ao Artboard)
-    var minX = 99999, maxX = -99999, minY = 99999, maxY = -99999;
-
-    for (var k = 0; k < objs.length; k++) {
-        var o = objs[k];
-        var dims = getModuleDims(o.type);
-
-        // Centro exato da célula pivô
-        var pivotX = o.x + 0.5;
-        var pivotY = o.y + 0.5;
-
-        // Offset visual e metades das dimensões (Tradução pura do desenho do ecrã)
-        var offX = (dims.len - 1) * 0.5;
-        var offY = (dims.wid - 1) * 0.5;
-        var hw = dims.len / 2;
-        var hh = dims.wid / 2;
-
-        // 4 cantos do módulo (antes da rotação)
-        var localCorners = [
-            { x: offX - hw, y: offY - hh },
-            { x: offX + hw, y: offY - hh },
-            { x: offX + hw, y: offY + hh },
-            { x: offX - hw, y: offY + hh }
-        ];
-
-        // Aplica a rotação geométrica aos 4 cantos
-        for (var c = 0; c < 4; c++) {
-            var lx = localCorners[c].x;
-            var ly = localCorners[c].y;
-            var rx = lx, ry = ly;
-
-            if (o.rot === 1) { rx = -ly; ry = lx; }
-            else if (o.rot === 2) { rx = -lx; ry = -ly; }
-            else if (o.rot === 3) { rx = ly; ry = -lx; }
-
-            var gx = pivotX + rx;
-            var gy = pivotY + ry;
-
-            // Expande a caixa do Artboard se a peça tocar mais longe
-            if (gx < minX) minX = gx;
-            if (gx > maxX) maxX = gx;
-            if (gy < minY) minY = gy;
-            if (gy > maxY) maxY = gy;
+// --- A COR NAS EXPORTAÇÕES (pedido do Ângelo, 1/Dez: «se tivermos a cor
+// ativa, obviamente que os SVG têm que sair com cor. Mas podem sair sem
+// camadas») ---
+// Com a cor ligada na folha exportada (cada versão tem a sua cor ligada ou
+// desligada: ver O QUE SAI EM CADA EXPORTAÇÃO), cada módulo sai na tinta da
+// camada dele, como no ecrã: nos Fill, liso na tinta; nos Dot, a forma na
+// tinta e os pontos num tom mais fundo dela, ou mais claro nas tintas escuras
+// (a mesma conta do ecrã: ver tomNaTinta). As peças vão pela ordem do desenho, camada a camada (a de
+// cima por cima, como no Free), e o ficheiro não leva grupos por camada nem o
+// Overprint (as tintas não se misturam no SVG). Com a cor desligada, sai como
+// sempre, a preto (ou nos cinzentos dos Dot).
+function pecasParaExportar(k, objs) {
+    return corLigadaNaFolha(k) ? pecasPorCamada(objs) : objs;
+}
+function hexDeRgb(r, g, b) {
+    function h(v) { v = Math.max(0, Math.min(255, Math.round(v))); return (v < 16 ? '0' : '') + v.toString(16); }
+    return '#' + h(r) + h(g) + h(b);
+}
+// O interior do SVG de um módulo na tinta `rgb`: { texto, fillDoGrupo }. Com
+// duas cores ou mais escritas (os Dot), cada uma passa à tinta escurecida na
+// proporção em que era mais escura do que a mais clara (clareada, nas tintas
+// escuras: ver tomNaTinta); com uma só, passa à
+// tinta; sem nenhuma (os Fill, pretos por omissão), a tinta vai no grupo à
+// volta, e os caminhos herdam-na.
+function moduloNaTintaParaExportar(texto, rgb) {
+    var padrao = /fill="#([0-9a-fA-F]{6})"/g;
+    var luzes = {}, maisClara = 0, n = 0;
+    texto.replace(padrao, function (m, hex) {
+        if (!(hex in luzes)) {
+            luzes[hex] = (parseInt(hex.substr(0, 2), 16) + parseInt(hex.substr(2, 2), 16) + parseInt(hex.substr(4, 2), 16)) / 3;
+            maisClara = Math.max(maisClara, luzes[hex]);
+            n++;
         }
-    }
+        return m;
+    });
+    var tinta = hexDeRgb(rgb[0], rgb[1], rgb[2]);
+    if (n === 0) return { texto: texto, fillDoGrupo: tinta };
+    if (n === 1 || !(maisClara > 0)) return { texto: texto.replace(padrao, 'fill="' + tinta + '"'), fillDoGrupo: null };
+    return {
+        // Nas tintas escuras, os pontos mais claros, como no ecrã (ver tomNaTinta).
+        texto: texto.replace(padrao, function (m, hex) {
+            var t = tomNaTinta(rgb, luzes[hex] / maisClara, true);
+            return 'fill="' + hexDeRgb(t[0], t[1], t[2]) + '"';
+        }),
+        fillDoGrupo: null
+    };
+}
+// O interior e o atributo de preenchimento do grupo de um módulo, com ou sem
+// cor (`cores`: o coresDaFolha da folha exportada, ou null).
+function moduloParaExportar(innerSVG, o, cores) {
+    if (!cores) return { texto: innerSVG, atributo: '' };
+    var r = moduloNaTintaParaExportar(innerSVG, cores[camadaDe(o) - 1]);
+    return { texto: r.texto, atributo: r.fillDoGrupo ? ' fill="' + r.fillDoGrupo + '"' : '' };
+}
 
-    // Tamanho grande para garantir qualidade
+// --- O QUE SAI EM CADA EXPORTAÇÃO (fase 3 das versões, 7/Dez; decisões do
+// Ângelo, 12/Nov) ---
+//  - Export letter / Export poster (SVG): a versão aberta, encostada ao desenho.
+//  - Export letter versions / Export poster versions (SVG): todas as versões da
+//    letra ou do cartaz aberto, num só ficheiro, em filas de 3 (só aparece no
+//    menu com mais de uma: ver itensExportar).
+//  - Export alphabet (SVG): a versão ligada de cada letra, em filas de 6.
+//  - Export alphabet (ZIP): todas as versões de todas as letras, um ficheiro
+//    por versão.
+// As folhas sem peças ficam de fora em todas.
+
+// As peças guardadas na folha k, pela ordem em que saem no ficheiro (ver
+// pecasParaExportar). Da folha aberta, só depois do saveCharacter.
+function pecasDaFolhaParaExportar(k) {
+    var e = temTela(k) ? storedCharacters[k] : null;
+    return (e && e.objects && e.objects.length) ? pecasParaExportar(k, e.objects) : [];
+}
+
+function cabecalhoSVG(w, h) {
+    return '<?xml version="1.0" encoding="utf-8"?>\n' +
+           '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">\n';
+}
+
+// Um nome escrito pela pessoa (o de um cartaz) dentro de um SVG: com um & ou um
+// < à solta, o ficheiro não abria; os caracteres de controlo nem escapados
+// podem lá estar.
+function textoParaSVG(t) {
+    return String(t).replace(/[\u0000-\u001f\u007f￾￿]/g, ' ')
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// Uma peça em SVG: o módulo da pasta data/, à escala da exportação, no sítio
+// dele em relação ao canto (x0, y0), em células da grelha, e na tinta da camada
+// com a cor ligada (`cores`: o coresDaFolha da folha exportada, ou null).
+// `recuo` é só o avanço das linhas no ficheiro.
+function pecaEmSVG(o, x0, y0, cores, recuo) {
     var exportScale = ESCALA_EXPORTACAO;
-    var bbW = (maxX - minX) * exportScale;
-    var bbH = (maxY - minY) * exportScale;
+    var dims = getModuleDims(o.type);
 
-    // 2. Construir o código nativo do SVG Final
-    var svgStr = '<?xml version="1.0" encoding="utf-8"?>\n';
-    svgStr += '<svg xmlns="http://www.w3.org/2000/svg" width="' + bbW + '" height="' + bbH + '" viewBox="0 0 ' + bbW + ' ' + bbH + '">\n';
+    // A âncora da peça: o centro da célula pivô
+    var svgPivotX = (o.x + 0.5 - x0) * exportScale;
+    var svgPivotY = (o.y + 0.5 - y0) * exportScale;
 
-    for (var k = 0; k < objs.length; k++) {
-        var o = objs[k];
-        var dims = getModuleDims(o.type);
+    var drawW = dims.len * exportScale;
+    var drawH = dims.wid * exportScale;
+    var rotDeg = o.rot * 90;
 
-        // Posiciona a âncora de cada peça em relação ao novo Artboard recalculado
-        var svgPivotX = (o.x + 0.5 - minX) * exportScale;
-        var svgPivotY = (o.y + 0.5 - minY) * exportScale;
+    // Extração limpa do código SVG do módulo
+    var rawCode = moduleSVGStrings[o.type].join(' ');
+    var svgStart = rawCode.indexOf('<svg');
+    var closeBracket = rawCode.indexOf('>', svgStart);
+    var endIndex = rawCode.lastIndexOf('</svg>');
+    var innerSVG = rawCode.substring(closeBracket + 1, endIndex);
 
-        var drawW = dims.len * exportScale;
-        var drawH = dims.wid * exportScale;
-        var rotDeg = o.rot * 90;
-
-        // Extração limpa do código SVG do módulo
-        var rawCode = moduleSVGStrings[o.type].join(' ');
-        var svgStart = rawCode.indexOf('<svg');
-        var closeBracket = rawCode.indexOf('>', svgStart);
-        var endIndex = rawCode.lastIndexOf('</svg>');
-        var innerSVG = rawCode.substring(closeBracket + 1, endIndex);
-
-        // Ler proporções originais
-        var vbX = 0, vbY = 0, vbW = 100, vbH = 100;
-        var viewBoxMatch = rawCode.match(/viewBox=["'](.*?)["']/i);
-
-        if (viewBoxMatch) {
-            var vbVals = viewBoxMatch[1].trim().split(/[\s,]+/);
-            if (vbVals.length === 4) {
-                vbX = parseFloat(vbVals[0]);
-                vbY = parseFloat(vbVals[1]);
-                vbW = parseFloat(vbVals[2]);
-                vbH = parseFloat(vbVals[3]);
-            }
-        } else {
-            var wMatch = rawCode.match(/width=["'](.*?)["']/i);
-            var hMatch = rawCode.match(/height=["'](.*?)["']/i);
-            if (wMatch) vbW = parseFloat(wMatch[1].replace(/[^0-9.]/g, ''));
-            if (hMatch) vbH = parseFloat(hMatch[1].replace(/[^0-9.]/g, ''));
+    // Ler proporções originais
+    var vbX = 0, vbY = 0, vbW = 100, vbH = 100;
+    var viewBoxMatch = rawCode.match(/viewBox=["'](.*?)["']/i);
+    if (viewBoxMatch) {
+        var vbVals = viewBoxMatch[1].trim().split(/[\s,]+/);
+        if (vbVals.length === 4) {
+            vbX = parseFloat(vbVals[0]);
+            vbY = parseFloat(vbVals[1]);
+            vbW = parseFloat(vbVals[2]);
+            vbH = parseFloat(vbVals[3]);
         }
-
-        // Fator de escala exato para não distorcer formas curvas
-        var scaleX = drawW / vbW;
-        var scaleY = drawH / vbH;
-
-        // 3. O Illustrator adora Matrizes de Transformação separadas (Grupos <g> dentro de Grupos <g>)
-        svgStr += '  <!-- Módulo ' + etiquetaDoModulo(o.type) + ' -->\n';
-        svgStr += '  <g transform="translate(' + svgPivotX + ' ' + svgPivotY + ') rotate(' + rotDeg + ')">\n';
-        svgStr += '    <g transform="translate(' + (-exportScale / 2) + ' ' + (-exportScale / 2) + ') scale(' + scaleX + ' ' + scaleY + ') translate(' + (-vbX) + ' ' + (-vbY) + ')">\n';
-        svgStr += '      ' + innerSVG + '\n';
-        svgStr += '    </g>\n';
-        svgStr += '  </g>\n';
+    } else {
+        var wMatch = rawCode.match(/width=["'](.*?)["']/i);
+        var hMatch = rawCode.match(/height=["'](.*?)["']/i);
+        if (wMatch) vbW = parseFloat(wMatch[1].replace(/[^0-9.]/g, ''));
+        if (hMatch) vbH = parseFloat(hMatch[1].replace(/[^0-9.]/g, ''));
     }
 
-    svgStr += '</svg>';
+    // Fator de escala exato para não distorcer formas curvas
+    var scaleX = drawW / vbW;
+    var scaleY = drawH / vbH;
 
-    // 4. Download Automático
-    var blob = new Blob([svgStr], { type: "image/svg+xml" });
+    // O Illustrator adora Matrizes de Transformação separadas (Grupos <g> dentro de Grupos <g>)
+    var naTinta = moduloParaExportar(innerSVG, o, cores);
+    return recuo + '<g transform="translate(' + svgPivotX + ' ' + svgPivotY + ') rotate(' + rotDeg + ')">\n' +
+           recuo + '  <g transform="translate(' + (-exportScale / 2) + ' ' + (-exportScale / 2) + ') scale(' + scaleX + ' ' + scaleY + ') translate(' + (-vbX) + ' ' + (-vbY) + ')"' + naTinta.atributo + '>\n' +
+           recuo + '    ' + naTinta.texto + '\n' +
+           recuo + '  </g>\n' +
+           recuo + '</g>\n';
+}
+
+// A folha k sozinha, com o ficheiro encostado ao desenho: o do Export letter e
+// do Export poster, e cada um dos do ZIP. Sem peças, ''.
+function svgDaFolha(k) {
+    var objs = pecasDaFolhaParaExportar(k);
+    if (objs.length === 0) return '';
+    var cores = coresDaFolha(k);
+    var caixa = caixaDasPecas(objs);
+    var svgStr = cabecalhoSVG((caixa.maxX - caixa.minX) * ESCALA_EXPORTACAO,
+                              (caixa.maxY - caixa.minY) * ESCALA_EXPORTACAO);
+    for (var i = 0; i < objs.length; i++) {
+        svgStr += '  <!-- Módulo ' + etiquetaDoModulo(objs[i].type) + ' -->\n';
+        svgStr += pecaEmSVG(objs[i], caixa.minX, caixa.minY, cores, '  ');
+    }
+    return svgStr + '</svg>';
+}
+
+// Várias folhas num só SVG, em filas de `cols`: o alfabeto e as versões de uma
+// letra ou de um cartaz. Cada item é { k, etiqueta, comentario }, com `k` uma
+// folha com peças; a etiqueta vai a cinzento por cima da folha, para se saber
+// qual é.
+// A moldura de cada uma é a folha inteira (`formato`: F1, F2 ou F3, ao alto ou
+// deitada), e o desenho fica no sítio em que foi feito nela — a linha de base e
+// as alturas continuam a bater de umas para as outras. Era uma caixa fixa de
+// 20×20 módulos à volta do centro da grelha; a folha tem 23×33 (F1) ou mais, e
+// as letras invadiam as vizinhas. Se alguma peça tiver ficado fora da folha, a
+// moldura alarga-se para a incluir.
+// O maior, 36 letras em F3 de 6 em 6, dá 8700 × 12300 pt; nove versões em F3 de
+// 3 em 3, 4380 × 6180 (deitadas, 6180 × 4380). O Illustrator aceita até 16383:
+// nove lado a lado em F3 deitado davam 18420, e ele cortava o resto sem avisar.
+function svgDeVariasFolhas(itens, cols, formato) {
+    var exportScale = ESCALA_EXPORTACAO;
+    var folha = dimensoesDaFolha(formato.idx, formato.landscape);
+    var inicioX = GRID_CX - Math.floor(folha.w / 2);   // como o artOffsetX
+    var inicioY = GRID_CY - Math.floor(folha.h / 2);
+    var moldura = { minX: inicioX, maxX: inicioX + folha.w, minY: inicioY, maxY: inicioY + folha.h };
+    var pecas = itens.map(function (it) { return pecasDaFolhaParaExportar(it.k); });
+    pecas.forEach(function (objs) {
+        var cx = caixaDasPecas(objs);
+        moldura.minX = Math.min(moldura.minX, cx.minX); moldura.maxX = Math.max(moldura.maxX, cx.maxX);
+        moldura.minY = Math.min(moldura.minY, cx.minY); moldura.maxY = Math.max(moldura.maxY, cx.maxY);
+    });
+    var cellW = (moldura.maxX - moldura.minX) * exportScale;
+    var cellH = (moldura.maxY - moldura.minY) * exportScale;
+    var padding = 2 * exportScale;
+    var rows = Math.ceil(itens.length / cols);
+
+    var svgStr = cabecalhoSVG(cols * (cellW + padding) + padding, rows * (cellH + padding) + padding);
+    // Fundo branco opcional (ajuda a visualizar no browser)
+    svgStr += '  <rect width="100%" height="100%" fill="#ffffff" />\n';
+
+    itens.forEach(function (it, i) {
+        var cellX = padding + (i % cols) * (cellW + padding);
+        var cellY = padding + Math.floor(i / cols) * (cellH + padding);
+        var cores = coresDaFolha(it.k);
+        svgStr += '  <!-- ' + it.comentario + ' -->\n';
+        svgStr += '  <g transform="translate(' + cellX + ' ' + cellY + ')">\n';
+        svgStr += '    <text x="0" y="-5" font-family="sans-serif" font-size="12" fill="#999999">' + textoParaSVG(it.etiqueta) + '</text>\n';
+        for (var p = 0; p < pecas[i].length; p++) {
+            svgStr += pecaEmSVG(pecas[i][p], moldura.minX, moldura.minY, cores, '    ');
+        }
+        svgStr += '  </g>\n';
+    });
+    return svgStr + '</svg>';
+}
+
+// O ficheiro vai para as transferências do browser. O data-no-ajax é para o
+// Cargo, que apanha os cliques nas ligações das páginas dele.
+function descarregarFicheiro(blob, nome) {
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     a.href = url;
-    // Cada cartaz sai com o seu nome: com todos a chamar-se Pragmatipo_Cartaz,
-    // o segundo ficava "Pragmatipo_Cartaz (1).svg" e já ninguém sabia qual era.
-    a.download = eCartaz(charToExport)
-        ? "Pragmatipo_Cartaz_" + nomeParaFicheiro(nomeDoCartaz(charToExport)) + ".svg"
-        : "Letra_" + charToExport + "_Vetores.svg";
-
+    a.download = nome;
     a.setAttribute("data-no-ajax", "true");
     a.target = "_blank";
-
     document.body.appendChild(a);
     a.click();
     setTimeout(function () {
@@ -9047,10 +15334,81 @@ function exportCharacterSVG(charToExport) {
         window.URL.revokeObjectURL(url);
     }, 0);
 }
+function descarregarSVG(svgStr, nome) {
+    descarregarFicheiro(new Blob([svgStr], { type: "image/svg+xml" }), nome);
+}
+
+// A letra k no nome de um ficheiro: 'A' ou, na versão 2, 'A.2'. A versão 1 sai
+// sem número (decisão do Ângelo, 1/Dez, ponto 5c). Desde 2/Dez o número é o
+// fixo, o que a pessoa vê no cabeçalho: sem número só a versão número 1 (a
+// primeira pode ser a A.3: Letra_A.3); a chave interna ('A.2' é a segunda
+// posição, que pode ser a A.4) nunca entra no nome.
+function letraNoFicheiro(k) {
+    var numero = numeroDaVersao(k);
+    return letraDaTela(k) + (numero !== 1 ? '.' + numero : '');
+}
+
+function exportCharacterSVG(charToExport) {
+    acoes.expLetra++;
+    if (charToExport === currentChar) {
+        saveCharacter(currentChar);
+    }
+
+    var svgStr = svgDaFolha(charToExport);
+    // A versão pelo nome que a pessoa vê (A.2, "Poster 1.2"), quando há mais de
+    // uma, ou quando a que resta não é a número 1 (ver nomeParaMostrar); senão
+    // a letra, ou o nome do cartaz, como antes das versões.
+    if (!svgStr) {
+        avisar(eCartaz(charToExport)
+            ? "\"" + nomeParaMostrar(charToExport) + "\" is empty! There is nothing to export."
+            : "The letter '" + nomeParaMostrar(charToExport) + "' is empty! There is nothing to export.");
+        return;
+    }
+
+    // Cada cartaz sai com o seu nome: com todos a chamar-se Pragmatipo_Cartaz,
+    // o segundo ficava "Pragmatipo_Cartaz (1).svg" e já ninguém sabia qual era.
+    // Com versões, o da versão exportada (Pragmatipo_Cartaz_Poster-1-2.svg),
+    // como as das letras (Letra_A.2_Vetores.svg), e a versão 1 sem número (ver
+    // letraNoFicheiro).
+    descarregarSVG(svgStr, eCartaz(charToExport)
+        ? "Pragmatipo_Cartaz_" + nomeParaFicheiro(numeroDaVersao(charToExport) !== 1 ? nomeDaVersao(charToExport)
+                                                                                     : nomeDoCartaz(charToExport)) + ".svg"
+        : "Letra_" + letraNoFicheiro(charToExport) + "_Vetores.svg");
+}
+
+// Todas as versões da letra ou do cartaz de `k`, num só SVG, em filas de 3 (com
+// nove, 3 × 3; com duas, as duas lado a lado), pela ordem em que estão na
+// prancheta e com o nome por cima de cada uma (A.1, A.3…). Pedido e decisão do
+// Ângelo (12/Nov); feito na fase 3 das versões (7/Dez).
+var VERSOES_POR_FILA = 3;
+function exportVersionsSVG(k) {
+    acoes.expVersoes++;
+    saveCharacter(currentChar);
+
+    var c = letraDaTela(k);
+    var itens = [];
+    versoesDaLetra(c).forEach(function (kv) {
+        // No comentário vai só o número: o nome de um cartaz podia ter «--»,
+        // que fechava o comentário e estragava o ficheiro.
+        if (pecasDaFolhaParaExportar(kv).length > 0) {
+            itens.push({ k: kv, etiqueta: nomeDaVersao(kv), comentario: 'VERSÃO ' + numeroDaVersao(kv) });
+        }
+    });
+    if (itens.length === 0) {
+        avisar("All the versions of " + (eCartaz(c) ? "\"" + nomeDoCartaz(c) + "\"" : "the letter '" + c + "'") +
+               " are empty! There is nothing to export.");
+        return;
+    }
+
+    descarregarSVG(svgDeVariasFolhas(itens, Math.min(VERSOES_POR_FILA, itens.length),
+                                     eCartaz(c) ? formatoDoCartaz(c) : formatoDoAlfabeto()),
+                   eCartaz(c) ? "Pragmatipo_Cartaz_" + nomeParaFicheiro(nomeDoCartaz(c)) + "_Versoes.svg"
+                              : "Letra_" + c + "_Versoes.svg");
+}
 
 // A caixa que um conjunto de peças ocupa, em unidades da grelha (o lado de
-// uma célula vale 1), com a rotação de cada peça. É a mesma conta que o
-// exportCharacterSVG faz para encostar a folha ao desenho.
+// uma célula vale 1), com a rotação de cada peça: a das exportações e a da
+// Preview alphabet.
 function caixaDasPecas(objs) {
     var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (var k = 0; k < objs.length; k++) {
@@ -9073,135 +15431,22 @@ function caixaDasPecas(objs) {
 
 function exportAlphabetSVG() {
     acoes.expAlfabeto++;
-    // 1. Atualiza a memória com o que está no ecrã neste momento
+    // Atualiza a memória com o que está no ecrã neste momento
     saveCharacter(currentChar);
 
-    var lettersToExport = [];
-
-    // 2. Filtra apenas as letras que têm desenho
-    for (var i = 0; i < characters.length; i++) {
-        var char = characters[i];
-        if (storedCharacters[char] && storedCharacters[char].objects.length > 0) {
-            lettersToExport.push({ char: char, objs: storedCharacters[char].objects });
-        }
-    }
-
-    if (lettersToExport.length === 0) {
+    // Só as letras que têm desenho e, de cada uma, a versão LIGADA: o alfabeto é
+    // o que a barra lateral mostra. Com a cor ligada nessa versão, na tinta de
+    // cada camada (ver pecasParaExportar).
+    var itens = [];
+    characters.forEach(function (c) {
+        var k = telaLigada(c);
+        if (pecasDaFolhaParaExportar(k).length > 0) itens.push({ k: k, etiqueta: c, comentario: 'LETRA ' + c });
+    });
+    if (itens.length === 0) {
         avisar("The alphabet is empty! Draw at least one letter.");
         return;
     }
-
-    // 3. Configurações da Grelha do Mega SVG
-    var exportScale = ESCALA_EXPORTACAO;
-    var cols = 6; // 6 letras por linha
-    var rows = Math.ceil(lettersToExport.length / cols);
-
-    // A moldura de cada letra é a folha do alfabeto (F1, F2 ou F3, ao alto ou
-    // deitada), e cada letra fica no sítio em que foi desenhada nela — a
-    // linha de base e as alturas continuam a bater de letra para letra. Era
-    // uma caixa fixa de 20×20 módulos à volta do centro da grelha; a folha tem
-    // 23×33 (F1) ou mais, e as letras invadiam as vizinhas. Se alguma peça
-    // tiver ficado fora da folha, a moldura alarga-se para a incluir.
-    var fa = formatoDoAlfabeto();
-    var folha = dimensoesDaFolha(fa.idx, fa.landscape);
-    var inicioX = GRID_CX - Math.floor(folha.w / 2);   // como o artOffsetX
-    var inicioY = GRID_CY - Math.floor(folha.h / 2);
-    var moldura = { minX: inicioX, maxX: inicioX + folha.w, minY: inicioY, maxY: inicioY + folha.h };
-    for (var b = 0; b < lettersToExport.length; b++) {
-        var cx = caixaDasPecas(lettersToExport[b].objs);
-        moldura.minX = Math.min(moldura.minX, cx.minX); moldura.maxX = Math.max(moldura.maxX, cx.maxX);
-        moldura.minY = Math.min(moldura.minY, cx.minY); moldura.maxY = Math.max(moldura.maxY, cx.maxY);
-    }
-    var cellW = (moldura.maxX - moldura.minX) * exportScale;
-    var cellH = (moldura.maxY - moldura.minY) * exportScale;
-    var padding = 2 * exportScale;
-
-    var totalW = cols * (cellW + padding) + padding;
-    var totalH = rows * (cellH + padding) + padding;
-
-    // 4. Construir o Cabeçalho do SVG
-    var svgStr = '<?xml version="1.0" encoding="utf-8"?>\n';
-    svgStr += '<svg xmlns="http://www.w3.org/2000/svg" width="' + totalW + '" height="' + totalH + '" viewBox="0 0 ' + totalW + ' ' + totalH + '">\n';
-
-    // Fundo branco opcional (ajuda a visualizar no browser)
-    svgStr += '  <rect width="100%" height="100%" fill="#ffffff" />\n';
-
-    // 5. Desenhar cada letra na sua "célula"
-    for (var L = 0; L < lettersToExport.length; L++) {
-        var item = lettersToExport[L];
-        var col = L % cols;
-        var row = Math.floor(L / cols);
-
-        var cellX = padding + col * (cellW + padding);
-        var cellY = padding + row * (cellH + padding);
-
-        svgStr += '  <!-- LETRA ' + item.char + ' -->\n';
-        svgStr += '  <g transform="translate(' + cellX + ' ' + cellY + ')">\n';
-
-        // Colocar uma etiqueta subtil no topo da célula para o autor saber que letra é
-        svgStr += '    <text x="0" y="-5" font-family="sans-serif" font-size="12" fill="#999999">' + item.char + '</text>\n';
-
-        var objs = item.objs;
-        for (var k = 0; k < objs.length; k++) {
-            var o = objs[k];
-            var dims = getModuleDims(o.type);
-
-            // Centro da célula pivô, em relação ao canto da moldura comum
-            var svgPivotX = (o.x + 0.5 - moldura.minX) * exportScale;
-            var svgPivotY = (o.y + 0.5 - moldura.minY) * exportScale;
-
-            var drawW = dims.len * exportScale;
-            var drawH = dims.wid * exportScale;
-            var rotDeg = o.rot * 90;
-
-            var rawCode = moduleSVGStrings[o.type].join(' ');
-            var svgStart = rawCode.indexOf('<svg');
-            var closeBracket = rawCode.indexOf('>', svgStart);
-            var endIndex = rawCode.lastIndexOf('</svg>');
-            var innerSVG = rawCode.substring(closeBracket + 1, endIndex);
-
-            var vbX = 0, vbY = 0, vbW = 100, vbH = 100;
-            var viewBoxMatch = rawCode.match(/viewBox=["'](.*?)["']/i);
-
-            if (viewBoxMatch) {
-                var vbVals = viewBoxMatch[1].trim().split(/[\s,]+/);
-                if (vbVals.length === 4) {
-                    vbX = parseFloat(vbVals[0]); vbY = parseFloat(vbVals[1]);
-                    vbW = parseFloat(vbVals[2]); vbH = parseFloat(vbVals[3]);
-                }
-            }
-
-            var scaleX = drawW / vbW;
-            var scaleY = drawH / vbH;
-
-            // Insere o módulo
-            svgStr += '    <g transform="translate(' + svgPivotX + ' ' + svgPivotY + ') rotate(' + rotDeg + ')">\n';
-            svgStr += '      <g transform="translate(' + (-exportScale / 2) + ' ' + (-exportScale / 2) + ') scale(' + scaleX + ' ' + scaleY + ') translate(' + (-vbX) + ' ' + (-vbY) + ')">\n';
-            svgStr += '        ' + innerSVG + '\n';
-            svgStr += '      </g>\n';
-            svgStr += '    </g>\n';
-        }
-        svgStr += '  </g>\n';
-    }
-
-    svgStr += '</svg>';
-
-    // 6. Download
-    var blob = new Blob([svgStr], { type: "image/svg+xml" });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement("a");
-    a.href = url;
-
-    a.setAttribute("data-no-ajax", "true");
-    a.target = "_blank";
-
-    a.download = "Alfabeto_Completo.svg";
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(function () {
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-    }, 0);
+    descarregarSVG(svgDeVariasFolhas(itens, 6, formatoDoAlfabeto()), "Alfabeto_Completo.svg");
 }
 
 function exportAlphabetZIP() {
@@ -9215,150 +15460,28 @@ function exportAlphabetZIP() {
     // 2. Atualiza a memória com o que está no ecrã
     saveCharacter(currentChar);
 
-    var zip = new JSZip(); // Cria o nosso "saco" virtual
-    var hasLetters = false;
-
-    // 3. Percorre todo o alfabeto à procura de letras com desenho
-    for (var i = 0; i < characters.length; i++) {
-        var charToExport = characters[i];
-        var objs = storedCharacters[charToExport] ? storedCharacters[charToExport].objects : [];
-
-        if (objs && objs.length > 0) {
-            hasLetters = true;
-
-            // --- CÁLCULO EXATO DA LETRA (Tal como na exportação isolada) ---
-            var minX = 99999, maxX = -99999, minY = 99999, maxY = -99999;
-            for (var k = 0; k < objs.length; k++) {
-                var o = objs[k];
-                var dims = getModuleDims(o.type);
-                var pivotX = o.x + 0.5; var pivotY = o.y + 0.5;
-                var offX = (dims.len - 1) * 0.5; var offY = (dims.wid - 1) * 0.5;
-                var hw = dims.len / 2; var hh = dims.wid / 2;
-                var localCorners = [
-                    { x: offX - hw, y: offY - hh }, { x: offX + hw, y: offY - hh },
-                    { x: offX + hw, y: offY + hh }, { x: offX - hw, y: offY + hh }
-                ];
-                for (var c = 0; c < 4; c++) {
-                    var lx = localCorners[c].x, ly = localCorners[c].y;
-                    var rx = lx, ry = ly;
-                    if (o.rot === 1) { rx = -ly; ry = lx; }
-                    else if (o.rot === 2) { rx = -lx; ry = -ly; }
-                    else if (o.rot === 3) { rx = ly; ry = -lx; }
-                    var gx = pivotX + rx; var gy = pivotY + ry;
-                    if (gx < minX) minX = gx; if (gx > maxX) maxX = gx;
-                    if (gy < minY) minY = gy; if (gy > maxY) maxY = gy;
-                }
-            }
-
-            var exportScale = ESCALA_EXPORTACAO;
-            var bbW = (maxX - minX) * exportScale;
-            var bbH = (maxY - minY) * exportScale;
-
-            var svgStr = '<?xml version="1.0" encoding="utf-8"?>\n';
-            svgStr += '<svg xmlns="http://www.w3.org/2000/svg" width="' + bbW + '" height="' + bbH + '" viewBox="0 0 ' + bbW + ' ' + bbH + '">\n';
-
-            for (var k = 0; k < objs.length; k++) {
-                var o = objs[k];
-                var dims = getModuleDims(o.type);
-                var svgPivotX = (o.x + 0.5 - minX) * exportScale;
-                var svgPivotY = (o.y + 0.5 - minY) * exportScale;
-                var drawW = dims.len * exportScale;
-                var drawH = dims.wid * exportScale;
-                var rotDeg = o.rot * 90;
-
-                var rawCode = moduleSVGStrings[o.type].join(' ');
-                var svgStart = rawCode.indexOf('<svg');
-                var closeBracket = rawCode.indexOf('>', svgStart);
-                var endIndex = rawCode.lastIndexOf('</svg>');
-                var innerSVG = rawCode.substring(closeBracket + 1, endIndex);
-
-                var vbX = 0, vbY = 0, vbW = 100, vbH = 100;
-                var viewBoxMatch = rawCode.match(/viewBox=["'](.*?)["']/i);
-                if (viewBoxMatch) {
-                    var vbVals = viewBoxMatch[1].trim().split(/[\s,]+/);
-                    if (vbVals.length === 4) {
-                        vbX = parseFloat(vbVals[0]); vbY = parseFloat(vbVals[1]);
-                        vbW = parseFloat(vbVals[2]); vbH = parseFloat(vbVals[3]);
-                    }
-                } else {
-                    var wMatch = rawCode.match(/width=["'](.*?)["']/i);
-                    var hMatch = rawCode.match(/height=["'](.*?)["']/i);
-                    if (wMatch) vbW = parseFloat(wMatch[1].replace(/[^0-9.]/g, ''));
-                    if (hMatch) vbH = parseFloat(hMatch[1].replace(/[^0-9.]/g, ''));
-                }
-
-                var scaleX = drawW / vbW;
-                var scaleY = drawH / vbH;
-
-                svgStr += '  <!-- Módulo ' + etiquetaDoModulo(o.type) + ' -->\n';
-                svgStr += '  <g transform="translate(' + svgPivotX + ' ' + svgPivotY + ') rotate(' + rotDeg + ')">\n';
-                svgStr += '    <g transform="translate(' + (-exportScale / 2) + ' ' + (-exportScale / 2) + ') scale(' + scaleX + ' ' + scaleY + ') translate(' + (-vbX) + ' ' + (-vbY) + ')">\n';
-                svgStr += '      ' + innerSVG + '\n';
-                svgStr += '    </g>\n';
-                svgStr += '  </g>\n';
-            }
-            svgStr += '</svg>';
-
-            // 4. Adiciona o ficheiro SVG desta letra à pasta virtual ZIP
-            zip.file(charToExport + ".svg", svgStr);
-        }
-    }
-
-    if (!hasLetters) {
+    // 3. Um ficheiro por cada versão com desenho, de todas as letras: A.svg,
+    // A.2.svg, A.3.svg, B.svg… (até à fase 3, só a ligada de cada uma, sempre
+    // com o nome da letra). Cada um é igual ao do Export letter dessa versão.
+    var zip = new JSZip();
+    var quantos = 0;
+    characters.forEach(function (c) {
+        versoesDaLetra(c).forEach(function (k) {
+            var svgStr = svgDaFolha(k);
+            if (!svgStr) return;
+            zip.file(letraNoFicheiro(k) + ".svg", svgStr);
+            quantos++;
+        });
+    });
+    if (quantos === 0) {
         avisar("The alphabet is empty! Draw at least one letter.");
         return;
     }
 
-    // 5. Gera o pacote ZIP completo e força o download
+    // 4. Gera o pacote ZIP completo e força o download
     zip.generateAsync({ type: "blob" }).then(function (content) {
-        var url = URL.createObjectURL(content);
-        var a = document.createElement("a");
-        a.href = url;
-        a.download = "Alfabeto_Modulos_Isolados.zip";
-
-        a.setAttribute("data-no-ajax", "true");
-        a.target = "_blank";
-
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(function () {
-            document.body.removeChild(a);
-            window.URL.revokeObjectURL(url);
-        }, 0);
+        descarregarFicheiro(content, "Alfabeto_Modulos_Isolados.zip");
     });
-}
-
-// --- LIMPEZA GLOBAL DO ALFABETO (COM UNDO) ---
-function clearEntireAlphabet() {
-    if (perguntar("Are you sure you want to clear the entire alphabet? You only can undo this later on each letter individually.")) {
-
-        for (var i = 0; i < characters.length; i++) {
-            var char = characters[i];
-            if (!storedCharacters[char]) continue;
-
-            if (char === currentChar) {
-                if (placedObjects.length > 0) {
-                    saveHistory();
-                    placedObjects = [];
-                    selectedObjects = [];
-                    rebuildCollisionMap();
-                }
-            }
-            else {
-                if (storedCharacters[char].objects && storedCharacters[char].objects.length > 0) {
-                    var hist = storedCharacters[char].history;
-                    if (hist.length >= 15) hist.shift();
-                    hist.push(JSON.parse(JSON.stringify(storedCharacters[char].objects)));
-                    storedCharacters[char].redoHistory = [];
-                    storedCharacters[char].objects = [];
-                }
-            }
-        }
-    }
-
-    // --- SOLUÇÃO AQUI ---
-    mouseIsPressed = false; // Força o p5 a saber que o clique terminou
-    return false;           // Impede que o navegador propague o clique para o canvas
 }
 
 // ==========================================
@@ -9403,18 +15526,26 @@ var toque = {
     aguardarLevantar: false,  // depois do gesto, até todos os dedos saírem
     ignorarFim: false,     // o fim do gesto não é um "largar o rato"
     fim: 0,                // quando acabou o último toque
-    importar: false,       // abrir o Import no fim deste toque
+    projectos: false,      // abrir a página dos projectos no fim deste toque (na consulta, o Import)
     sair: false,           // ir para o pragmatipo.pt no fim deste toque, se não houve arrasto
     esperou: false,        // a espera do dedo já passou neste toque (ver aoAcabarToque)
     id: null,              // o identificador do toque que manda (a caneta, se pousou)
     restoDaMao: false,     // o dono levantou e ficaram outros dedos: ignoram-se até saírem
     aLevantar: false,      // só dentro do acabarDono: é agora que o módulo pousa
-    celulaFantasma: null   // onde o fantasma foi desenhado pela última vez: é aí que pousa
+    celulaFantasma: null,  // onde o fantasma foi desenhado pela última vez: é aí que pousa
+    alvoVersao: null,      // zona 'versao': o que o dedo apanhou ao pousar (ver alvoDeVersaoEm)
+    folha: null,           // o id da versão em cujos comandos se tocou por último (ver folhaNaMira)
+    naLista: false,        // começou na Print list aberta: a linha fica acesa ao levantar
+    versaoEm: null         // quando e onde um toque abriu uma versão, ou tocou na caixa das camadas (duplo toque)
 };
 
+// A prancheta, para o zoom de dois dedos: a folha aberta e as das outras
+// versões. Um dedo que pouse noutra versão continua a poder começar um zoom.
+function zonaDePrancheta(z) { return z === 'tela' || z === 'versao'; }
+
 // Com um módulo escolhido, um toque na prancheta não pinta: arrasta o
-// fantasma, e o módulo pousa ao levantar. A borracha, a seleção, a Mão e as
-// guias continuam como estavam.
+// fantasma, e o módulo pousa ao levantar. A borracha, o Move / Select (e as
+// guias, que se arrastam com ele) e a Mão continuam como estavam.
 function pousarAoLevantar() {
     return toque.ativo && toque.zona === 'tela' && selectedModule >= 0;
 }
@@ -9449,18 +15580,40 @@ function fundoDaListaLateral() {
 
 // Onde caiu o toque, em coordenadas do canvas (que ocupa a janela toda).
 function zonaDoToque(x, y) {
-    if (interfaceBloqueada()) return 'outra';
+    if (interfaceBloqueada() && !guideNaPagina) return 'outra';
     if (showShortcutsModal) {
         var b = getModalBounds();
         var topo = (b.y - b.h / 2) + b.headerH, fundo = (b.y + b.h / 2) - 14 * globalScale;
         var dentro = x > b.x - b.w / 2 && x < b.x + b.w / 2 && y > topo && y < fundo;
         return dentro ? 'manual' : 'outra';
     }
+    // A Preview alphabet no lugar das folhas: decide-se ao levantar, sem
+    // arrasto, como na lista (um toque abre a letra), e dois dedos não fazem
+    // zoom à prancheta escondida.
+    if (sobreAlfabetoEm(x, y)) return 'alfabeto';
+    // A caixa das camadas: decide-se ao levantar, sem arrasto, como os
+    // controlos das versões. Tratada ao pousar, a palma que pousa antes da
+    // caneta, ou o primeiro dedo de um zoom, criava uma camada, mudava a ativa
+    // ou passava a selecção; e o 2.º toque de um duplo toque fazia outra vez o
+    // mesmo (ver acabarDono). A barra de toque, se lhe tocar, ganha-lhe, como
+    // no mousePressed.
+    if (sobreCamadasEm(x, y) && !sobreBarraDeToqueEm(x, y)) return 'camadas';
     if (x < sidebarWidth && y > getCharTop() && y < fundoDaListaLateral()) return 'lista';
-    // A lista para impressão não é prancheta: um toque nela não pousa módulo ao
-    // levantar, nem conta para o zoom de dois dedos.
+    // A Print list aberta não é prancheta: um toque nela não pousa módulo ao
+    // levantar, nem conta para o zoom de dois dedos. A caixa das camadas, que
+    // também tem botões, também não. A legenda das guias fica de propósito: o
+    // mousePressed já trava o toque nela (nada pousa, apaga ou escolhe), e um
+    // zoom de dois dedos pode começar com um dedo nela, como antes de ela existir.
     if (x > sidebarWidth && y > topBarHeight && !sobreBarraDeToqueEm(x, y) &&
-        !(showWordPreview && y > getPreviewBounds().y) && !sobreListaImpressaoEm(x, y)) return 'tela';
+        !(showWordPreview && y > getPreviewBounds().y) && !sobreListaImpressaoEm(x, y) && !sobreCamadasEm(x, y)) {
+        // Sobre outra versão (ou o interruptor, o nome, o «+»), ou sobre um
+        // controlo da barra por baixo de uma folha (a Print list, o Flip…; também
+        // no cartaz): decide-se ao levantar, sem arrasto, como abrir uma letra
+        // na lista. Tratado ao pousar, o primeiro dedo de um zoom trocava de
+        // versão (ou virava a letra).
+        if (alvoDeVersaoEm(x, y)) return 'versao';
+        return 'tela';
+    }
     return 'outra';
 }
 
@@ -9487,14 +15640,19 @@ function desfazerInicioDoToque() {
     Object.assign(guidesY, a.guiasY);
     if (a.char !== currentChar || !storedCharacters[currentChar]) return;
     placedObjects = a.objs;
-    storedCharacters[currentChar].history = a.hist;
-    storedCharacters[currentChar].redoHistory = a.redo;
+    var h = historicoDe(letraDaTela(currentChar));
+    h.passos = a.hist;
+    h.refazer = a.redo;
     rebuildCollisionMap();
     selectedObjects = a.sel.map(function (i) { return placedObjects[i]; });
     resetRotationBase();
 }
 
 function cancelarInteraccaoEmCurso() {
+    // Uma linha (ou o quadrado) da caixa das camadas que estava a ser
+    // arrastada fica onde estava.
+    arrastoDeCamada = null;
+    arrastoDeQuadrado = null;
     isDraggingSelection = false;
     dragOriginals = [];
     // As peças (e os espelhos levantados) não voltam por aqui: quem cancela
@@ -9503,6 +15661,8 @@ function cancelarInteraccaoEmCurso() {
     dragOrigemIntacta = [];
     dragEspelhosLevantados = [];
     dragParceirosPorPeca = [];
+    dragSelecaoLevantada = [];
+    altAgora = false;
     snapshotAntesDoArrasto = null;
     selectionBox.active = false;
     isRotatingSelection = false;
@@ -9510,7 +15670,9 @@ function cancelarInteraccaoEmCurso() {
     passoDoPunho = null;
     passoDaRajada = null;
     draggedGuide = null;
-    isDraggingSlider = false;
+    guiaArrastadaTela = null;
+    guiaArrastoDesde = null;
+    arrastoDoZoom = null;
 }
 
 // O estado de um toque novo, a partir do primeiro dedo (ou da caneta).
@@ -9529,13 +15691,29 @@ function iniciarToque(t) {
     toque.longo = false;
     toque.ignorarFim = false;
     toque.aguardarLevantar = false;
-    toque.importar = false;
+    toque.projectos = false;
     toque.sair = false;
     toque.aLevantar = false;
     toque.celulaFantasma = null;
     toqueLevantado = false;
+    toque.naLista = sobreListaImpressaoEm(p.x, p.y);   // ver linhaApontadaNaLista
     toque.zona = zonaDoToque(p.x, p.y);
-    toque.adiar = (toque.zona === 'lista' || toque.zona === 'manual');
+    toque.adiar = (toque.zona === 'lista' || toque.zona === 'manual' || toque.zona === 'versao' || toque.zona === 'camadas' ||
+                   toque.zona === 'alfabeto');
+    toque.alvoVersao = toque.zona === 'versao' ? alvoDeVersaoEm(p.x, p.y) : null;
+    // Os comandos dessa folha ficam à vista. A folha de outra versão não conta: abre-se
+    // ao levantar, e até lá podia ser um zoom (só se a caneta, a pairar, já os mostrava).
+    var av = toque.alvoVersao;
+    toque.folha = (av && (av.tipo !== 'folha' || comandosAVista(av.k) > 0)) ? idDaVersao(av.k) : null;
+    // Logo a seguir a abrir ou criar uma versão com um toque (ou a um toque na
+    // caixa das camadas), um toque no mesmo sítio é o 2.º de um duplo toque:
+    // fica adiado e não faz nada, como o 2.º clique do rato. O mesmo para um 3.º
+    // toque num cartão da página dos projectos, que cai já na ferramenta.
+    var vEm = toque.versaoEm;
+    if (Date.now() - paginaFechadaEm < 400 ||
+        (vEm && Date.now() - vEm.t < 400 && dist(p.x, p.y, vEm.x, vEm.y) < 30 * globalScale)) {
+        toque.zona = 'versao'; toque.adiar = true; toque.alvoVersao = null;
+    }
     toque.antes = null;
     clearTimeout(toque.temporizador);
 
@@ -9547,8 +15725,8 @@ function iniciarToque(t) {
             objs: JSON.parse(JSON.stringify(placedObjects)),
             sel: selectedObjects.map(function (o) { return placedObjects.indexOf(o); })
                                 .filter(function (i) { return i > -1; }),
-            hist: storedCharacters[currentChar].history.slice(),
-            redo: storedCharacters[currentChar].redoHistory,
+            hist: historicoDe(letraDaTela(currentChar)).passos.slice(),
+            redo: historicoDe(letraDaTela(currentChar)).refazer,
             guiasX: Object.assign({}, guidesX),
             guiasY: Object.assign({}, guidesY),
             acoes: acoes, recusas: acoes.recusas, recusasCartaz: acoes.recusasCartaz,
@@ -9567,6 +15745,38 @@ function iniciarToque(t) {
             if (letraReferencia !== antes) toque.longo = true;
         }, DURACAO_TOQUE_LONGO);
     }
+    // Toque longo na caixa das camadas (pedido do Ângelo, 1/Dez: «tem que dar
+    // para fazer isto… deixar o dedo… um bocadinho mais pressionado até aquilo
+    // dar um ok e depois… arrastar»), o que o rato faz a arrastar: numa linha,
+    // pega na camada para a mudar de sítio; no quadrado de uma camada onde está
+    // parte da selecção, pega nele para passar as escolhidas para outra. Ao fim
+    // do meio segundo aparece logo o arrasto (a cópia da linha, ou o quadrado
+    // verde): é o «ok». A seguir arrasta-se, e ao levantar faz-se o que o rato
+    // faz ao largar (mouseReleased). Antes disso, mexer o dedo não faz nada, e
+    // levantar é um toque.
+    if (toque.zona === 'camadas') {
+        toque.temporizador = setTimeout(function () {
+            if (!toque.ativo || toque.moveu || toque.gesto || toque.zona !== 'camadas') return;
+            var a = alvoNasCamadasEm(toque.x0, toque.y0);
+            if (!a) return;
+            if (a.tipo === 'linha') {
+                // `doToque`: até o dedo andar, é um toque longo parado (ver
+                // arrastoParadoDoToque).
+                arrastoDeCamada = { n: a.n, y0: toque.y0, ativo: true, doToque: true };
+                toque.longo = true;
+                // Como o rato, que a torna ativa ao carregar (decisão do Ângelo,
+                // 2/Dez: sem arrastar, o toque longo não fazia nada). Com o
+                // Shift da barra de baixo, junta-a às escolhidas, como o toque;
+                // e também com o do teclado (um iPad com teclado), que o toque
+                // curto já lia (o mousePressed sem evento lê o keyIsDown).
+                if (modoJuntar || keyIsDown(SHIFT)) alternarCamadaEscolhida(a.n);
+                else escolherCamadaAtiva(a.n);
+            } else if (a.tipo === 'quadrado' && !a.desligado && a.comSelecao) {
+                arrastoDeQuadrado = { n: a.n, y0: toque.y0, ativo: true, comSelecao: true, doToque: true };
+                toque.longo = true;
+            }
+        }, DURACAO_TOQUE_LONGO);
+    }
 }
 
 // A base de um zoom de dois dedos. Os dedos seguem-se pelo identificador, não
@@ -9574,12 +15784,11 @@ function iniciarToque(t) {
 // prancheta saltava.
 function baseDoGesto(t1, t2) {
     var a = pontoDoToque(t1), b = pontoDoToque(t2);
-    return {
-        idA: t1.identifier, idB: t2.identifier,
-        d0: max(1, dist(a.x, a.y, b.x, b.y)),
-        mx0: (a.x + b.x) / 2, my0: (a.y + b.y) / 2,
-        tile0: tileSize, cx0: centerX, cy0: centerY
-    };
+    var g = baseDoZoom((a.x + b.x) / 2, (a.y + b.y) / 2);   // à volta do meio dos dois dedos
+    g.idA = t1.identifier; g.idB = t2.identifier;
+    g.d0 = max(1, dist(a.x, a.y, b.x, b.y));
+    g.x = g.x0; g.y = g.y0;   // onde esse meio vai
+    return g;
 }
 
 function toquePorId(lista, id) {
@@ -9600,7 +15809,9 @@ function canetaEm(lista) {
 // O p5 não vê os toques na prancheta: é esta camada que lhe diz onde está o
 // "rato" e se está carregado. Assim o ponteiro segue sempre o toque que
 // manda — o p5 seguia o primeiro da lista, que podia ser a palma.
-function p5Instancia() { return (window.p5 && p5.instance) || null; }
+// No Cargo o p5 corre duas vezes e o p5.instance fica indefinido (o segundo p5
+// substitui o window.p5): o _renderer da janela aponta para a instância que corre.
+function p5Instancia() { return (window.p5 && p5.instance) || (window._renderer && window._renderer._pInst) || null; }
 function porPonteiro(x, y, inicio) {
     var i = p5Instancia();
     if (i && i._setProperty) {
@@ -9631,6 +15842,12 @@ function comecarDono(e, t) {
 // mais tarde, fica feito, como se tivesse levantado.
 function largarDono() {
     clearTimeout(toque.temporizador);
+    // A palma (ou o dedo) que pegou numa linha da caixa das camadas com o toque
+    // longo deixa de mandar: a zona é adiada e não passa pelo mouseReleased, e
+    // o arrasto dela ficava pendurado — ao levantar a caneta, o mouseReleased
+    // tratava-o primeiro e não acabava o arrasto das peças dela.
+    arrastoDeCamada = null;
+    arrastoDeQuadrado = null;
     if (toque.zona === 'tela' && Date.now() - toque.t0 < JANELA_DO_SEGUNDO_DEDO) {
         desfazerInicioDoToque();
     } else if (!toque.adiar) {
@@ -9645,6 +15862,7 @@ function largarDono() {
 
 function comecarGesto(t1, t2) {
     largarDono();
+    toque.folha = null;
     toque.gesto = baseDoGesto(t1, t2);
     toque.ignorarFim = true;
 }
@@ -9668,8 +15886,11 @@ function aoComecarToque(e) {
         comecarDono(e, e.changedTouches[0]);
         // Dois dedos a pousar no mesmo instante, ambos na prancheta: zoom.
         if (e.changedTouches.length >= 2) {
+            // O primeiro na caixa das camadas: não era um toque nela, como
+            // quando o outro dedo chega depois (ver mais abaixo).
+            if (toque.zona === 'camadas') toque.moveu = true;
             var b2 = pontoDoToque(e.changedTouches[1]);
-            if (toque.zona === 'tela' && zonaDoToque(b2.x, b2.y) === 'tela') comecarGesto(e.changedTouches[0], e.changedTouches[1]);
+            if (zonaDePrancheta(toque.zona) && zonaDePrancheta(zonaDoToque(b2.x, b2.y))) comecarGesto(e.changedTouches[0], e.changedTouches[1]);
         }
         return;
     }
@@ -9686,7 +15907,10 @@ function aoComecarToque(e) {
     // de baixo, ou na lista, não é o segundo dedo de um zoom.
     var novo = e.changedTouches[0], pn = pontoDoToque(novo);
     var dono = toquePorId(e.touches, toque.id);
-    if (!dono || toque.zona !== 'tela' || zonaDoToque(pn.x, pn.y) !== 'tela') return;
+    // O primeiro dedo na caixa das camadas, e chega outro: não era um toque
+    // nela (o começo de um zoom, ou a mão a pousar). Ao levantar, não faz nada.
+    if (toque.zona === 'camadas') toque.moveu = true;
+    if (!dono || !zonaDePrancheta(toque.zona) || !zonaDePrancheta(zonaDoToque(pn.x, pn.y))) return;
     comecarGesto(dono, novo);
 }
 
@@ -9704,15 +15928,11 @@ function aoMoverToque(e) {
         var ta = toquePorId(e.touches, g.idA), tb = toquePorId(e.touches, g.idB);
         if (!ta || !tb) return;
         var a = pontoDoToque(ta), b = pontoDoToque(tb);
-        var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-        var novo = constrain(g.tile0 * dist(a.x, a.y, b.x, b.y) / g.d0, uiSlider.min, uiSlider.max);
+        var novo = constrain(g.tile0 * dist(a.x, a.y, b.x, b.y) / g.d0, ZOOM_MINIMO, ZOOM_MAXIMO);
         // O ponto da grelha que estava debaixo dos dedos fica debaixo deles:
         // aproximar e afastar à volta dos dedos, e deslocar ao mesmo tempo.
-        var gx = (g.mx0 - g.cx0) / g.tile0, gy = (g.my0 - g.cy0) / g.tile0;
-        tileSize = Math.round(novo * 100) / 100;
-        panX = (mx - gx * tileSize) - (sidebarWidth + availableW / 2);
-        panY = (my - gy * tileSize) - (topBarHeight + availableH / 2);
-        calculateLayout();
+        g.x = (a.x + b.x) / 2; g.y = (a.y + b.y) / 2;
+        aplicarZoom(g, Math.round(novo * 100) / 100, g.x, g.y);
         return;
     }
     if (!toque.ativo) return;                     // o resto da mão, ou o dedo que ficou do zoom
@@ -9729,6 +15949,10 @@ function aoMoverToque(e) {
         if (toque.moveu) {
             var dy = p.y - toque.yAnterior;
             if (toque.zona === 'manual') modalScrollY = constrain(modalScrollY - dy, 0, modalMaxScroll);
+            // Na caixa das camadas, sem o toque longo (que pega numa camada ou
+            // num quadrado), o dedo rola a lista, se não couber toda.
+            else if (toque.zona === 'camadas') { if (!toque.longo) rolarCamadas(-dy); }
+            else if (toque.zona !== 'lista') { /* outra versão (dois dedos fazem zoom): arrastar não faz nada */ }
             else if (modoCartaz) cartazScrollY -= dy;   // o desenho da lista trava-o nos limites
             else alphabetScrollY -= dy;
         }
@@ -9748,6 +15972,7 @@ function aoAcabarToque(e) {
         } else if (e.touches.length >= 2) {
             toque.gesto = baseDoGesto(e.touches[0], e.touches[1]);   // saiu um dos dois: segue com os que ficam
         } else {
+            acabarZoom(g, tileSize, g.x, g.y);
             toque.gesto = null;
             toque.ativo = false;
             toqueLevantado = true;
@@ -9789,17 +16014,47 @@ function acabarDono(e, t) {
             toque.t0 = -Infinity;
             handleInteraction();
         }
-        // Lista e manual: sem arrasto e sem toque longo, foi um toque — e só
-        // agora se trata, para arrastar a lista não abrir a letra onde o dedo pousou.
+        // Lista e manual (e as versões e a caixa das camadas): sem arrasto e
+        // sem toque longo, foi um toque — e só agora se trata, para arrastar a
+        // lista não abrir a letra onde o dedo pousou.
         if (toque.adiar && !toque.moveu && !toque.longo) {
             toque.adiar = false;
-            mousePressed(null);
+            // Outra versão: o que o dedo apanhou ao pousar (pode ter
+            // escorregado uns píxeis até sair).
+            if (toque.zona === 'versao') {
+                // Com um menu aberto, o toque só o fecha (como o clique do rato).
+                if (menuAberto) fecharMenu();
+                else if (!interfaceBloqueada() && !showShortcutsModal && aplicarAlvoDeVersao(toque.alvoVersao)) {
+                    // O 2.º toque de um duplo toque cai na versão acabada de
+                    // abrir: não pousa nem apaga nada (ver iniciarToque). Nos
+                    // botões, cada toque conta, como cada clique (ver
+                    // cliqueRapidoConta; pedido do Ângelo, 1/Dez).
+                    if (!cliqueRapidoConta(toque.alvoVersao.tipo)) toque.versaoEm = { t: Date.now(), x: toque.x0, y: toque.y0 };
+                }
+            }
+            else {
+                var eraNasCamadas = (toque.zona === 'camadas');
+                // Na caixa das camadas, o toque conta onde o dedo pousou, como
+                // nas versões e no toque longo: até sair, pode ter escorregado
+                // uns píxeis (abaixo do limiar), e os alvos são pequenos (linhas
+                // de 24, o cadeado, o quadrado e a amostra a 20 uns dos outros):
+                // contava a linha de baixo, ou o cadeado em vez do quadrado.
+                // Num toque curto a lista não rola, e o sítio é o mesmo.
+                if (eraNasCamadas) porPonteiro(toque.x0, toque.y0);
+                var alvoNaCaixa = eraNasCamadas ? alvoNasCamadasEm(mouseX, mouseY) : null;
+                mousePressed(null);
+                // Na caixa das camadas, cada toque conta, como cada clique,
+                // menos o 2.º de um duplo toque no lixo, que não apaga outra
+                // camada (ver iniciarToque e cliqueNasCamadas).
+                if (alvoNaCaixa && alvoNaCaixa.tipo === 'apagar') toque.versaoEm = { t: Date.now(), x: toque.x0, y: toque.y0 };
+            }
         }
-        if (toque.importar && dentroDe(btnImport)) importProjectJSON();
+        toque.alvoVersao = null;
+        if (toque.projectos && dentroDe(btnProjectos)) irParaProjectos();
         if (toque.sair && !toque.moveu && dentroDe(btnHome)) goToSite();
     }
     toque.adiar = false;
-    toque.importar = false;
+    toque.projectos = false;
     toque.sair = false;
     porPressao(false);
     // Cancelado pelo sistema (gesto do iPad, rejeição da palma): larga-se na
@@ -9843,22 +16098,39 @@ var BOTOES_DE_TOQUE = [
     { id: 'desagrupar', texto: 'Ungroup' }
 ];
 
+// O topo da barra de toque, ou null quando ela não se vê: 14 acima do fundo
+// (ou da faixa da palavra aberta), com 40 de altura. Não depende das notas da
+// coluna da direita: a Print list aberta usa-o (não passa por cima da barra:
+// ver caixaDaListaAberta), e a barra usa o plano da coluna (não passa por
+// baixo das notas).
+function topoDaBarraDeToque() {
+    if (!ecraTatil || telaPorEscolher || showShortcutsModal || !portaoAberto || showAlphabetPreview) return null;
+    var base = showWordPreview ? getPreviewBounds().y : height;
+    return base - (14 + 40) * globalScale;
+}
+
 function barraDeToque() {
-    if (!ecraTatil || telaPorEscolher || showShortcutsModal || !portaoAberto) return null;
+    var topo = topoDaBarraDeToque();
+    if (topo === null) return null;
     var g = globalScale;
     var h = 40 * g;
     var areaX = sidebarWidth, areaW = width - sidebarWidth;
     var larguraBotao = 70 * g;
     var w = larguraBotao * BOTOES_DE_TOQUE.length;
-    // Não passa por cima da régua de referência, no canto inferior direito.
-    var reg = getReguaBounds();
-    var limiteDir = reg.visivel ? reg.x - 18 * g : width - 12 * g;
+    var cy = topo + h / 2;
+    // Não passa por baixo das notas da coluna da direita que descem até à
+    // altura dela: a de baixo (a miniatura da letra ou a legenda das guias,
+    // que encostam ao fundo) e a caixa das camadas, se lá chegar. Fica a 12 da
+    // coluna, como ficava da miniatura (até 3/Dez só se olhava para ela, que
+    // estava sempre no fundo; agora é a primeira a sair nas janelas baixas:
+    // ver planoDaColuna). A Print list aberta nunca desce até ela.
+    var col = planoDaColuna();
+    var notaEmBaixo = col.miniatura || (!!col.legenda && col.legenda.y1 > topo) || (!!col.camadas && col.camadas.y1 > topo);
+    var limiteDir = notaEmBaixo ? col.dir - col.W - 12 * g : width - 12 * g;
     var disponivel = limiteDir - (areaX + 12 * g);
     if (w > disponivel) { larguraBotao = max(36 * g, disponivel / BOTOES_DE_TOQUE.length); w = larguraBotao * BOTOES_DE_TOQUE.length; }
     var cx = areaX + areaW / 2;
     if (cx + w / 2 > limiteDir) cx = limiteDir - w / 2;
-    var base = showWordPreview ? getPreviewBounds().y : height;
-    var cy = base - 14 * g - h / 2;
     var botoes = BOTOES_DE_TOQUE.map(function (b, i) {
         return { id: b.id, texto: b.texto, x: cx - w / 2 + larguraBotao * (i + 0.5), y: cy, w: larguraBotao, h: h };
     });
@@ -9895,7 +16167,7 @@ function razaoDoBotaoDeToque(id) {
 // direito (podeAgrupar, podeDesagrupar): fazem o mesmo que o Cmd+G e o Shift+Cmd+G.
 function botaoDeToqueDisponivel(id) {
     if (id === 'juntar') return true;
-    if (id === 'tudo') return placedObjects.length > 0;
+    if (id === 'tudo') return semBloqueadas(placedObjects).length > 0;   // sem as das camadas bloqueadas
     if (id === 'colar' || id === 'colarSitio') return areaTransferencia.length > 0;
     if (id === 'agrupar') return podeAgrupar();
     if (id === 'desagrupar') return podeDesagrupar();
@@ -9934,8 +16206,17 @@ function desenharBarraDeToque() {
     }
     textStyle(NORMAL);
     pop();
+}
 
-    // A nota, por cima da barra; desvanece no fim.
+// A nota, por cima da barra; desvanece no fim. Desenha-se depois das notas da
+// coluna da direita e da Print list aberta (ver desenharNotasDaPrancheta), que
+// pode chegar a 8 da barra e tapava a parte da nota que lhe caísse em cima. É
+// muitas vezes a única explicação de um botão que não fez nada («No room to
+// paste here»). Revisão de 6/Dez.
+function desenharNotaDaBarraDeToque() {
+    var b = barraDeToque();
+    if (!b) return;
+    var g = globalScale;
     if (avisoDaBarra && millis() < avisoDaBarra.ate) {
         var resta = avisoDaBarra.ate - millis();
         var op = min(1, resta / 300);
@@ -9989,11 +16270,18 @@ function mouseWheel(event) {
     // Com a avaliação (ou o portão) por cima, a roda é da janela. Sem isto,
     // fazia andar o Guide ou a lista de letras escondidos por trás, e a janela
     // não se deslocava: o return false impede o browser de a mover.
-    if (interfaceBloqueada()) return;
+    if (interfaceBloqueada() && !guideNaPagina) return;
 
     // Com o modal aberto, a roda faz scroll ao manual
     if (showShortcutsModal) {
         modalScrollY = constrain(modalScrollY + event.delta, 0, modalMaxScroll);
+        return false;
+    }
+
+    // Por cima da caixa das camadas, rola a lista dela, se não couber toda
+    // (ver rolagemDasCamadas); e nunca mexe noutra coisa.
+    if (sobreCamadas()) {
+        rolarCamadas(event.delta);
         return false;
     }
 
@@ -10015,16 +16303,15 @@ function setVisualTheme(theme) {
         modules = modulesFill;
         moduleSVGStrings = moduleSVGStringsFill;
         redModules = redModulesFill;
-        blueModules = blueModulesFill;
     } else if (theme === 'dotted') {
         modules = modulesDotted;
         moduleSVGStrings = moduleSVGStringsDotted;
         redModules = redModulesDotted;
-        blueModules = blueModulesDotted;
     }
 }
 
-function drawSegmentedControl(cx, cy, w, h, options, selectedIdx) {
+// `parado` (opcional): a cinzento e sem realce; a escolha continua a ler-se.
+function drawSegmentedControl(cx, cy, w, h, options, selectedIdx, parado) {
     var segW = w / options.length;
     var startX = cx - w / 2;
 
@@ -10040,7 +16327,7 @@ function drawSegmentedControl(cx, cy, w, h, options, selectedIdx) {
         if (i === selectedIdx) {
             fill(255); stroke(238); strokeWeight(0.75);
             rect(segCX, cy, segW - 4 * globalScale, h - 4 * globalScale, 4 * globalScale);
-        } else if (isHover && !showShortcutsModal) {
+        } else if (isHover && !showShortcutsModal && !parado) {
             fill(235); noStroke();
             rect(segCX, cy, segW - 4 * globalScale, h - 4 * globalScale, 4 * globalScale);
         }
@@ -10053,7 +16340,7 @@ function drawSegmentedControl(cx, cy, w, h, options, selectedIdx) {
 
         // Texto
         noStroke();
-        fill(i === selectedIdx ? [0, 200, 0] : 120);
+        fill(parado ? CINZENTO_PARADO : (i === selectedIdx ? [0, 200, 0] : 120));
         textStyle(i === selectedIdx ? BOLD : NORMAL);
         textSize(10.5 * globalScale);
         text(options[i], segCX, cy);
@@ -10061,24 +16348,82 @@ function drawSegmentedControl(cx, cy, w, h, options, selectedIdx) {
     textStyle(NORMAL);
 }
 
+// A GRELHA NUM CONTROLO SÓ (pedido do Ângelo, 8/Dez): a palavra «Grid», a escolha
+// entre Line e Dot, e o olho, que a mostra e a esconde. Até aí eram dois: o Line
+// grid | Dot grid, neste lugar e com a mesma largura, e o Toggle Grid, na linha das
+// ferramentas. A palavra só diz o que é, como «Type guides» por baixo das folhas, e
+// o olho alterna como o de lá: aberto com a grelha à vista, riscado com ela
+// escondida. O estilo e a vista são independentes: com a grelha escondida, o Line e
+// o Dot trocam na mesma, e vê-se ao abrir o olho. Entre os grupos, o separador mais
+// comprido, como no controlo da folha, ao lado. O desenho e os cliques usam os
+// mesmos limites: o Line e o Dot têm uma coluna cada um (45) e encontram-se ao meio.
+function limitesDaGrelha(cx, w) {
+    var coluna = 45 * globalScale;
+    return [cx - w / 2, cx - coluna, cx, cx + coluna, cx + w / 2];
+}
+
+// A parte debaixo do ponteiro: 0 a palavra, 1 Line, 2 Dot, 3 o olho.
+function parteDaGrelha(cx, w) {
+    var l = limitesDaGrelha(cx, w);
+    return mouseX < l[1] ? 0 : (mouseX < l[2] ? 1 : (mouseX < l[3] ? 2 : 3));
+}
+
+function drawControloDaGrelha(cx, cy, w, h, parado) {   // `parado`: como no drawSegmentedControl
+    var g = globalScale, l = limitesDaGrelha(cx, w);
+    fill(249); stroke(238); strokeWeight(0.75);
+    rect(cx, cy, w, h, 6 * g);
+
+    var sobre = !parado && !showShortcutsModal && mouseY > cy - h / 2 && mouseY < cy + h / 2 &&
+                mouseX > l[0] && mouseX < l[4] ? parteDaGrelha(cx, w) : -1;
+    for (var i = 0; i < 4; i++) {
+        var pcx = (l[i] + l[i + 1]) / 2, pw = l[i + 1] - l[i];
+        var escolhida = (i === 1 && currentGridStyle === 'lines') || (i === 2 && currentGridStyle === 'dots');
+        if (escolhida) {
+            fill(255); stroke(238); strokeWeight(0.75);
+            rect(pcx, cy, pw - 4 * g, h - 4 * g, 4 * g);
+        } else if (i > 0 && i === sobre) {
+            fill(235); noStroke();
+            rect(pcx, cy, pw - 4 * g, h - 4 * g, 4 * g);
+        }
+        if (i > 0) {
+            var entreGrupos = (i !== 2);
+            stroke(entreGrupos ? 225 : 238); strokeWeight(0.75);
+            var meia = entreGrupos ? h / 2 - 3 * g : h / 3;
+            line(l[i], cy - meia, l[i], cy + meia);
+        }
+        if (i === 3) {
+            // O olho, a 20 como os ícones da barra (a função é a da pílula das
+            // guias, onde ele tem 14).
+            desenharIconeDasGuias(showSmallGrid ? 1 : 2, pcx, cy,
+                                  color(parado ? CINZENTO_PARADO : (i === sobre ? 40 : 80)), g * 20 / 14);
+            continue;
+        }
+        noStroke(); textSize(10.5 * g);
+        fill(parado ? color(CINZENTO_PARADO) : (i === 0 ? color(80) : (escolhida ? color(0, 200, 0) : color(120))));
+        textStyle(i === 0 || escolhida ? BOLD : NORMAL);
+        text(['Grid', 'Line', 'Dot'][i], pcx, cy);
+    }
+    textStyle(NORMAL);
+}
+
 // A FOLHA NUM CONTROLO SÓ: formato e orientação são a mesma coisa — a folha
 // em que se desenha. Seis segmentos, F1 · F2 · F3 ‖ ao alto · deitada ‖ papel A,
 // com uma escolha em cada um dos dois primeiros grupos; o último liga e desliga
-// a linha do papel A. A largura é a de antes, alinhada com o zoom por baixo.
-// Os cliques usam segmentoDaFolha.
+// a linha do papel A. A largura é a de antes, cinco colunas. Os cliques usam
+// segmentoDaFolha.
 var SEGMENTOS_DA_FOLHA = 6;
 
 function segmentoDaFolha(cx, w) {
     return constrain(Math.floor((mouseX - (cx - w / 2)) / (w / SEGMENTOS_DA_FOLHA)), 0, SEGMENTOS_DA_FOLHA - 1);
 }
 
-function drawControloDaFolha(cx, cy, w, h) {
+function drawControloDaFolha(cx, cy, w, h, parado) {   // `parado`: como no drawSegmentedControl
     var segW = w / SEGMENTOS_DA_FOLHA;
     var startX = cx - w / 2;
     fill(249); stroke(238); strokeWeight(0.75);
     rect(cx, cy, w, h, 6 * globalScale);
 
-    var sobre = !showShortcutsModal && mouseY > cy - h / 2 && mouseY < cy + h / 2 &&
+    var sobre = !parado && !showShortcutsModal && mouseY > cy - h / 2 && mouseY < cy + h / 2 &&
                 mouseX > startX && mouseX < startX + w ? segmentoDaFolha(cx, w) : -1;
     for (var i = 0; i < SEGMENTOS_DA_FOLHA; i++) {
         var segCX = startX + (i * segW) + (segW / 2);
@@ -10098,27 +16443,30 @@ function drawControloDaFolha(cx, cy, w, h) {
             line(startX + i * segW, cy - meia, startX + i * segW, cy + meia);
         }
         if (i < 3) {
-            noStroke(); fill(escolhido ? color(0, 200, 0) : color(120));
+            noStroke(); fill(parado ? color(CINZENTO_PARADO) : (escolhido ? color(0, 200, 0) : color(120)));
             textStyle(escolhido ? BOLD : NORMAL); textSize(10.5 * globalScale);
             text('F' + (i + 1), segCX, cy);
         } else {
-            // A folha desenhada, ao alto ou deitada, na proporção das folhas
-            // (cerca de 0,7), com o cinzento dos ícones da barra; escolhida,
-            // fica verde como uma ferramenta activa. O traço tem a mesma tinta
-            // que o deles: os Phosphor têm 16 em 256 a 20 px (1,25 px), mas são
-            // imagens ampliadas e a suavização dá-lhes uns 0,4 px a mais.
-            // Medido a 0,48 e a 1 de escala, num ecrã Retina.
-            // O papel A é a mesma folha ao alto, a tracejado como a linha que
-            // mostra; ligado, fica verde como as escolhas ao lado.
-            var curto = 10.5 * globalScale, longo = 15 * globalScale;
+            // A folha: o rectangle da Phosphor (escolha do Ângelo, 30/Nov),
+            // deitado no Landscape e rodado um quarto de volta no Portrait; o
+            // papel A é o rectangle-dashed, ao alto como a folha que mostra.
+            // No cinzento dos ícones da barra, a 20 como eles; escolhida, fica
+            // verde como uma ferramenta activa.
             var deitada = (i === 4);
-            noFill(); strokeJoin(ROUND);
-            stroke(escolhido ? color(0, 200, 0) : (i === sobre ? color(40) : color(80)));
-            strokeWeight(globalScale + 0.4);
-            if (i === 5) drawingContext.setLineDash([2.5 * globalScale, 2 * globalScale]);
-            rect(segCX, cy, deitada ? longo : curto, deitada ? curto : longo, 1.5 * globalScale);
-            drawingContext.setLineDash([]);
-            strokeJoin(MITER);
+            var corFolha = parado ? color(CINZENTO_PARADO) : (escolhido ? color(0, 200, 0) : (i === sobre ? color(40) : color(80)));
+            var imgFolha = (i === 5) ? toolIcons.folhaTracejada : toolIcons.folha;
+            if (!desenharIconeDaPasta(imgFolha, segCX, cy, 20 * globalScale, corFolha, deitada ? 0 : 90)) {
+                // Sem o ficheiro, a folha desenhada de antes, na proporção das
+                // folhas (cerca de 0,7), com o traço dos ícones da barra.
+                var curto = 10.5 * globalScale, longo = 15 * globalScale;
+                noFill(); strokeJoin(ROUND);
+                stroke(corFolha);
+                strokeWeight(globalScale + 0.4);
+                if (i === 5) drawingContext.setLineDash([2.5 * globalScale, 2 * globalScale]);
+                rect(segCX, cy, deitada ? longo : curto, deitada ? curto : longo, 1.5 * globalScale);
+                drawingContext.setLineDash([]);
+                strokeJoin(MITER);
+            }
         }
     }
     textStyle(NORMAL);
@@ -10135,8 +16483,9 @@ function reporEstadoDoRato() {
     // O diálogo engole o largar: uma caixa de selecção a meio ficava presa ao
     // rato. Acaba aqui, sem juntar à selecção o que ela apanhava (como no
     // recusarPasso, que a cancela). As teclas já não chegam a meio dela (ver
-    // outroGestoEmCurso); fica por segurança.
+    // outroGestoEmCurso); fica por segurança. A lupa, o mesmo.
     selectionBox.active = false;
+    arrastoDoZoom = null;
 }
 
 function avisar(mensagem) {
@@ -10160,17 +16509,19 @@ function pedirTexto(mensagem, valor) {
 // --- VOLTAR AO SITE (com aviso de trabalho por guardar) ---
 function hasUnsavedWork() {
     saveCharacter(currentChar); // a letra atual pode ainda não estar na memória
-    var telas = listaDeTelas();
+    var telas = todasAsTelas();   // as versões também: trabalho só na A.2 também é trabalho
     for (var i = 0; i < telas.length; i++) {
         var store = storedCharacters[telas[i]];
         if (store && store.objects.length > 0) return true;
     }
+    // Os outros projectos, se o browser não os deixou guardar (ou na demonstração).
+    for (var k in soNaMemoria) if (eChaveDeDesenho(k)) return true;
     return false;
 }
 
-// Rede de segurança: a app não guarda nada em disco, por isso um Cmd+R
-// distraído, um fechar de separador ou um clique no "voltar" apagavam o
-// alfabeto inteiro sem aviso. Isto dá ao browser motivo para perguntar antes.
+// Rede de segurança para quando o trabalho não está guardado no browser: um
+// Cmd+R distraído, um fechar de separador ou um clique no "voltar" apagavam os
+// projectos todos sem aviso. Isto dá ao browser motivo para perguntar antes.
 var saidaIntencional = false;
 
 window.addEventListener('beforeunload', function (e) {
@@ -10182,25 +16533,31 @@ window.addEventListener('beforeunload', function (e) {
     return '';
 });
 
+// O ← da ferramenta e o botão da página dos projectos.
 function goToSite() {
+    if (avaliacaoAberta) return;
     // Carregar em voltar ao site é a declaração mais clara de "terminei" que
-    // esta ferramenta recebe. Aproveita-se, antes de a pessoa desaparecer.
-    if (podePerguntarAvaliacao() && trabalhoParaAvaliar(1)) { mostrarAvaliacao(true); return; }
+    // esta ferramenta recebe. Aproveita-se, antes de a pessoa desaparecer. Conta
+    // também o que se fez nesta visita noutro projecto.
+    if (podePerguntarAvaliacao() && (trabalhouNestaVisita || trabalhoParaAvaliar(1))) { mostrarAvaliacao(true); return; }
     sairMesmo();
 }
 
 function sairMesmo() {
     if (!autosaveOK && hasUnsavedWork()) {
-        var leave = perguntar("You have work on the canvas that isn't saved.\n\nLeaving now will discard it — use \"Save project (JSON)\" first if you want to keep it.\n\nLeave anyway?");
+        var leave = perguntar("You have work that isn't saved in this browser.\n\nLeaving now will discard it — save your projects as files first (Projects › ··· › Save as file) if you want to keep it.\n\nLeave anyway?");
         if (!leave) return; // fica: a proteção do beforeunload mantém-se ativa
     }
     saidaIntencional = true; // só agora, para não haver dupla pergunta
+    marcarProjectoAberto(''); // voltar cá depois é uma visita nova: começa pela página dos projectos
     window.location.href = 'https://pragmatipo.pt';
 }
 
-// Duas listas com as mesmas peças (tipo, sítio, rotação e grupos), por qualquer ordem.
+// Duas listas com as mesmas peças (tipo, sítio, rotação, grupos e camada), por
+// qualquer ordem. A camada conta desde 30/Nov: um Flip que troca de lado duas
+// peças iguais de camadas diferentes troca-lhes a cor, e é um passo.
 function mesmasPecas(a, b) {
-    function chaves(lista) { return lista.map(function (o) { return [o.type, o.x, o.y, o.rot, gruposDe(o).join('+')].join(','); }).sort().join(' '); }
+    function chaves(lista) { return lista.map(function (o) { return [o.type, o.x, o.y, o.rot, gruposDe(o).join('+'), camadaDe(o)].join(','); }).sort().join(' '); }
     return chaves(a) === chaves(b);
 }
 
@@ -10211,7 +16568,8 @@ function mesmasPecas(a, b) {
 // quadrícula. Para saber se um gesto mudou o desenho, contam pelas quadrículas
 // que ocupam, e não pela rotação e pelo pivô, que mudam ao rodar (os de meia
 // volta, mais o sentido em que estão: `rot % 2`). A rotação continua guardada na
-// peça, e nos dados, como até aqui.
+// peça, e nos dados, como até aqui. A camada também conta (a cor faz parte do
+// aspecto): uma peça levada ao lugar do espelho de outra camada muda o desenho.
 function chaveDoAspecto(o) {
     var x = o.x, y = o.y, rot = o.rot;
     var quartoDeVolta = o.type === 0 || o.type === 15;
@@ -10221,7 +16579,7 @@ function chaveDoAspecto(o) {
         y = Math.min(o.y, o.y + v.p.y * (d.len - 1) + v.s.y * (d.wid - 1));
         rot = quartoDeVolta ? '' : o.rot % 2;
     }
-    return [o.type, x, y, rot, gruposDe(o).join('+')].join(',');
+    return [o.type, x, y, rot, gruposDe(o).join('+'), camadaDe(o)].join(',');
 }
 
 function mesmoAspecto(a, b) {
@@ -10247,12 +16605,12 @@ function fecharPasso(antes) {
 // passo, não havia Cmd+Z que repusesse a ordem, que no Free decide qual fica por
 // cima. Repõe-se com os mesmos objectos, porque é para eles que a selecção aponta;
 // o mapa de colisões continua certo, porque não depende da ordem da lista.
-// Casa-se primeiro pela chave exacta (tipo, sítio, rotação e grupos) e só as
-// que sobram pela do aspecto: com duas peças do mesmo aspecto empilhadas no
-// Free (dois quadrados com rotações diferentes), casar logo pelo aspecto podia
-// trocá-las, e a de baixo passava para cima.
+// Casa-se primeiro pela chave exacta (tipo, sítio, rotação, grupos e camada) e
+// só as que sobram pela do aspecto: com duas peças do mesmo aspecto empilhadas
+// no Free (dois quadrados com rotações diferentes), casar logo pelo aspecto
+// podia trocá-las, e a de baixo passava para cima.
 function reporOrdem(foto) {
-    function exacta(o) { return [o.type, o.x, o.y, o.rot, gruposDe(o).join('+')].join(','); }
+    function exacta(o) { return [o.type, o.x, o.y, o.rot, gruposDe(o).join('+'), camadaDe(o)].join(','); }
     var livres = placedObjects.slice(), porChave = {}, porAspecto = {};
     livres.forEach(function (o, i) {
         var k = exacta(o);
@@ -10278,10 +16636,10 @@ function reporOrdem(foto) {
 // guarda um passo apaga o Refazer e, com o histórico cheio, leva o passo mais
 // antigo: fica tudo no recibo.
 function guardarPassoComRecibo(foto) {
-    var c = storedCharacters[currentChar];
-    var refazer = c.redoHistory, maisAntigo = c.history.length >= 15 ? c.history[0] : null;
+    var h = historicoDe(letraDaTela(currentChar));
+    var refazer = h.refazer, maisAntigo = h.passos.length >= MAX_PASSOS ? h.passos[0] : null;
     if (!fecharPasso(foto)) return null;
-    return { foto: foto, refazer: refazer, maisAntigo: maisAntigo };
+    return { foto: foto, passo: h.passos[h.passos.length - 1], refazer: refazer, maisAntigo: maisAntigo };
 }
 
 // O gesto voltou ao desenho do início e não foi um passo: histórico, Refazer,
@@ -10291,11 +16649,11 @@ function guardarPassoComRecibo(foto) {
 // deixou de estar no topo e fica tudo como está; o Cmd+Z e o Refazer esquecem o
 // recibo (ver undo e redo). Devolve true se o passo foi devolvido.
 function devolverPasso(recibo) {
-    var c = storedCharacters[currentChar];
-    if (!recibo || c.history[c.history.length - 1] !== recibo.foto || !mesmoAspecto(placedObjects, recibo.foto)) return false;
-    c.history.pop();
-    if (recibo.maisAntigo) c.history.unshift(recibo.maisAntigo);
-    c.redoHistory = recibo.refazer;
+    var h = historicoDe(letraDaTela(currentChar));
+    if (!recibo || h.passos[h.passos.length - 1] !== recibo.passo || !mesmoAspecto(placedObjects, recibo.foto)) return false;
+    h.passos.pop();
+    if (recibo.maisAntigo) h.passos.unshift(recibo.maisAntigo);
+    h.refazer = recibo.refazer;
     reporOrdem(recibo.foto);
     return true;
 }
@@ -10366,6 +16724,7 @@ function flipCompositionHorizontal() {
             rot: rotM
         };
         definirGrupos(virada, gruposDe(o));   // virar não desfaz grupos
+        definirCamada(virada, camadaDe(o));   // nem muda a camada (a cor)
         newObjects.push(virada);
     }
 
@@ -10418,25 +16777,6 @@ function flipCompositionHorizontal() {
     if (!allValid) avisar('This composition cannot be flipped: ' + motivo + '.');
 }
 
-function updateSliderFromMouse() {
-    var rawVal = map(mouseX, uiSlider.x, uiSlider.x + uiSlider.w, uiSlider.min, uiSlider.max);
-    rawVal = constrain(rawVal, uiSlider.min, uiSlider.max);
-
-    var steps = Math.round(rawVal / uiSlider.step);
-    var newVal = steps * uiSlider.step;
-
-    if (newVal !== tileSize) {
-        var oldTileSize = tileSize;
-        tileSize = newVal;
-
-        if (placedObjects.length > 0) {
-            var dCenter = getDrawingCenterGrid();
-            panX -= (dCenter.x - GRID_CX) * (tileSize - oldTileSize);
-            panY -= (dCenter.y - GRID_CY) * (tileSize - oldTileSize);
-        }
-        calculateLayout();
-    }
-}
 // ===========================================================================
 // PORTÃO DE ENTRADA — código de coorte, consentimentos e questionário
 // ===========================================================================
@@ -10481,10 +16821,37 @@ var CODIGOS_COORTE = {
     'pragmatipo-teste':        { coorte: 'TESTE',    material: 'nenhum'  },
     'pragmatipo-angelo':       { coorte: 'Angelo',   material: 'nenhum'  },
     'pragmatipo-claude':       { coorte: 'Claude',   material: 'nenhum'  },
+    // Um código por aparelho do Ângelo (pedido dele, 4/Nov; feito a 1/Dez),
+    // para os testes dele ficarem separados por aparelho na folha. Apagam-se
+    // com «Apagar os meus dados», como os do 'Angelo' (ver COORTES_DO_ANGELO
+    // no Apps Script).
+    'pragmatipo-macbookpro':   { coorte: 'Angelo-MBP',  material: 'nenhum' },
+    'pragmatipo-macmini':      { coorte: 'Angelo-Mini', material: 'nenhum' },
+    'pragmatipo-ipad':         { coorte: 'Angelo-iPad', material: 'nenhum' },
 
     'pragmatipo-16et202611':   { coorte: '16ET',     material: 'tipos'   },
     'pragmatipo-fmad202611':   { coorte: 'FMAD',     material: 'tipos'   }
 };
+
+// --- O CÓDIGO DE DEMONSTRAÇÃO (combinado a 4/Nov; feito a 1/Dez, pedido do
+// Ângelo: «podes fazer o pragmatipo-demo») ---
+// Para mostrar o software numa aula ou numa apresentação, ou para testar, sem
+// encher a folha de recolha. Entra-se sem o formulário de inscrição nem os
+// consentimentos, e nada sai para a folha: não há participante nem sessão
+// (nem avaliação), o endereço do Apps Script fica vazio nesta página, e a fila
+// de envio não recebe nada. Também nada fica neste browser: nem o código (é
+// pedido a cada abertura), nem os projectos (vivem só em memória, ver
+// gravarChave, para que um participante a sério que use depois este browser não
+// herde os desenhos da demonstração), nem o «manual já visto». Sair com trabalho
+// por guardar pergunta antes, como quando o browser não deixa guardar; para o
+// levar, Export > Save project (JSON), ou o «···» na página dos projectos.
+// Importar aí o ficheiro de um participante abre as escolhas do portão
+// (continuar como ele, quem é num par, ou começar como si próprio), e continuar
+// com um código acaba a demonstração (ver receberFicheiro e sairDaDemo); também
+// se pode só ver o projecto na demonstração. Não é um código de coorte:
+// fica fora dos CODIGOS_COORTE e não aparece nos dados.
+var CODIGO_DEMO = 'pragmatipo-demo';
+var MODO_DEMO = false;
 
 // Aceita também a forma antiga, só com o nome do grupo — rede de segurança para
 // quando acrescentares um código à pressa antes de uma oficina.
@@ -10504,6 +16871,8 @@ var ENDPOINT_RESPOSTAS = 'https://script.google.com/macros/s/AKfycbwl4nbi9HfWLvn
 // e sem ler nem gravar o trabalho guardado neste browser — no localhost a
 // consulta e a ferramenta partilham a memória do browser.
 var MODO_CONSULTA = !!window.PRAGMATIPO_CONSULTA;
+// O endereço verdadeiro, para o repor quem sai da demonstração (ver adotar).
+var ENDPOINT_DA_FOLHA = ENDPOINT_RESPOSTAS;
 if (MODO_CONSULTA) ENDPOINT_RESPOSTAS = '';
 
 // Endereço de contacto. Aparece no texto do RGPD e no ecrã do código, para
@@ -10526,14 +16895,18 @@ var VERSAO_CONSENTIMENTO_DESENHOS = '2026-10-19';
 // Vai em cada registo enviado (inscrição, sessão, letras, módulos, avaliação),
 // para se saber com que versão do Pragmatipo foi feito cada dado. NÃO segue o
 // ?v= do Cargo nem o do Index.html: esses só servem para o browser não usar
-// ficheiros em cache, e mudam muito mais vezes. Esta só muda quando o script
-// muda de uma forma que importa para os dados — o que se recolhe, ou como a
-// ferramenta se comporta para quem desenha — e sempre por decisão do Ângelo,
-// ou avisando-o. Acrescentar um código de workshop não muda a versão: isso já
+// ficheiros em cache, e mudam muito mais vezes. Esta só muda quando mudam os
+// dados enviados para a folha — dados novos, ou diferentes dos que a versão
+// em curso envia — e só quando o Ângelo o decide (critério dele, 28/Nov/2026).
+// Acrescentar um código de workshop não muda a versão: isso já
 // se vê na `coorte`. Cada versão fica registada no COLUNAS-BASE-DE-DADOS.md, em
 // "Histórico de versões da ferramenta". Numeração simples: v1, v2, v3… (tudo o
 // que foi recolhido antes de existir esta coluna é a v0).
-var VERSAO_FERRAMENTA = 'v2';
+// v3 (decisão do Ângelo, 2/Dez/2026): as versões das letras e dos cartazes, e
+// todas contam — uma linha por versão na Letras e na Desenhos, com o número
+// fixo (`versao`), e as acções com versões na Sessoes (ver AS VERSÕES NA
+// SESSÃO).
+var VERSAO_FERRAMENTA = 'v3';
 
 var CONSENTIMENTOS = [
     { id: 'rgpd', obrigatorio: true,
@@ -10632,6 +17005,7 @@ function enfileirarResposta(resposta) {
 // deixava a fila sem nenhum — ou com dois pontos da mesma sessão.
 function enfileirarVarias(respostas, substitui) {
     if (MODO_CONSULTA) return false;   // a fila é a da ferramenta verdadeira (mesma origem)
+    if (MODO_DEMO) return false;       // na demonstração nada sai, nem fica para sair depois
     var fila = [];
     try { fila = JSON.parse(localStorage.getItem(CHAVE_POR_ENVIAR) || '[]'); } catch (e) {}
     if (substitui) fila = fila.filter(function (r) { return !substitui(r); });
@@ -10761,7 +17135,11 @@ function campoBase() {
              'border-radius': '6px', 'padding': '9px 10px', 'margin': '0', 'outline': 'none' };
 }
 
-function construirPortao() {
+// A caixa do portão, vazia, por cima de tudo: a entrada, e as perguntas sobre
+// quem é (ao importar um ficheiro, ou ao separar-se de um par). Só há uma de cada
+// vez. Por baixo dela, a página dos projectos não responde.
+function abrirCaixaDoPortao() {
+    fecharCaixaDoPortao();
     var ov = document.createElement('div');
     ov.id = 'pragmatipo-portao';
     estilo(ov, {
@@ -10782,9 +17160,18 @@ function construirPortao() {
     ov.appendChild(caixa);
     document.body.appendChild(ov);
     overlayPortao = ov;
-    passoCodigo(caixa);
-    return ov;
+    if (overlayProjectos) overlayProjectos.inert = true;
+    return caixa;
 }
+
+function fecharCaixaDoPortao() {
+    if (!overlayPortao) return;
+    overlayPortao.remove();
+    overlayPortao = null;
+    if (overlayProjectos) overlayProjectos.inert = false;
+}
+
+function construirPortao() { passoCodigo(abrirCaixaDoPortao()); }
 
 function titulo(caixa, t, sub) {
     caixa.innerHTML = '';
@@ -10798,8 +17185,12 @@ function titulo(caixa, t, sub) {
     caixa.appendChild(s);
 }
 
+// A classe é para os atalhos do Cargo, que só poupam quem a tem (ver
+// forceCanvasLayout): com o foco num botão ou numa lista, Shift+A e Shift+E
+// abriam o editor dele. Os campos de texto já estão a salvo.
 function botao(texto) {
     var b = document.createElement('button');
+    b.classList.add('mcforms-wrapper');
     b.textContent = texto;
     estilo(b, {
         'width': '100%', 'padding': '12px', 'margin': '18px 0 0', 'cursor': 'pointer',
@@ -10816,6 +17207,29 @@ function erro(caixa, msg) {
     caixa.appendChild(e);
     return e;
 }
+
+// O «Back» e o «Cancel», por baixo dos botões.
+function ligacaoDeTexto(texto, aoClicar) {
+    var a = document.createElement('a');
+    a.href = '#';
+    a.classList.add('mcforms-wrapper');
+    a.textContent = texto;
+    estilo(a, { 'display': 'block', 'text-align': 'center', 'margin': '14px 0 0',
+                'font': '400 12px ' + PILHA_DE_FONTES, 'color': '#888', 'text-decoration': 'underline', 'cursor': 'pointer' });
+    a.addEventListener('click', function (ev) { ev.preventDefault(); aoClicar(); });
+    return a;
+}
+
+function notaDaCaixa(texto) {
+    var n = document.createElement('div');
+    n.textContent = texto;
+    estilo(n, { 'font': '400 12px ' + PILHA_DE_FONTES, 'color': '#888', 'line-height': '1.5', 'margin': '12px 0 0' });
+    return n;
+}
+
+// O botão que acaba a inscrição: quem já tem um projecto à espera (o que está
+// aberto, ou o do ficheiro) vai desenhar; os outros ainda lhe vão dar um nome.
+function textoDeEntrar(par) { return ((par || ficheiroPorAbrir) && !overlayProjectos) ? 'Start drawing' : 'Continue'; }
 
 // --- PASSO 1: CÓDIGO DE COORTE --------------------------------------------
 
@@ -10860,6 +17274,8 @@ function passoCodigo(caixa) {
 
     function tentar() {
         var codigo = (inp.value || '').trim().toLowerCase();
+        // A demonstração entra já, sem formulário (ver CODIGO_DEMO).
+        if (codigo === CODIGO_DEMO) { entrarEmDemo(); return; }
         var grupo = resolverCodigo(codigo);
         if (!grupo) {
             if (!msg) msg = erro(caixa, 'That code is not recognised. Check it and try again.');
@@ -10894,7 +17310,7 @@ function passoFormulario(caixa, grupo, par) {
 
     if (par) {
         var notaPar = document.createElement('div');
-        notaPar.textContent = 'You worked on this project with someone else. ' +
+        notaPar.textContent = 'You worked here with someone else. ' +
             'Answer for yourself: you will get your own code, and the drawings come with you. ' +
             'The code ' + par.importadoDe + ' keeps the work you did together.';
         estilo(notaPar, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#0a0',
@@ -10920,7 +17336,7 @@ function passoFormulario(caixa, grupo, par) {
         notaDoPar.textContent = 'Two people, one computer: each of you answers this form for yourself, one at a time. ' +
             'You get three codes \u2014 one for the pair, which keeps what you make together here, and one for each of you. ' +
             'Afterwards, each of you can also continue alone: one on this computer, the other on another computer, ' +
-            'by importing the project file.';
+            'by importing the project files.';
         estilo(notaDoPar, { 'display': 'none', 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#0a0',
                             'line-height': '1.55', 'margin': '0 0 18px', 'padding': '10px 12px',
                             'background': '#f2fff2', 'border': '0.75px solid #b8e0b8', 'border-radius': '6px' });
@@ -10949,11 +17365,11 @@ function passoFormulario(caixa, grupo, par) {
     // diz a quem passa o computador.
     function rotularPelaAlcunha() {
         colA.rotular(emPar ? alcunhas.a() : '');
-        b.textContent = !emPar ? 'Start drawing' : alcunhas.b() ? 'Next \u2014 ' + alcunhas.b() : 'Next';
+        b.textContent = !emPar ? textoDeEntrar(par) : alcunhas.b() ? 'Next — ' + alcunhas.b() : 'Next';
     }
 
     var msg = null;
-    var b = botao('Start drawing');
+    var b = botao(textoDeEntrar(par));
     caixa.appendChild(b);
 
     b.addEventListener('click', function () {
@@ -10967,20 +17383,10 @@ function passoFormulario(caixa, grupo, par) {
             return;
         }
         if (emPar) { passoDoColega(caixa, grupo, a.respostas, alcunhas.a(), alcunhas.b()); return; }
-        if (par) fecharSessaoDoPar();
         concluirPortao(grupo, a.respostas, par, alcunhas.a());
     });
 
-    if (par && par.aoCancelar) {
-        var cancelar = document.createElement('a');
-        cancelar.href = '#';
-        cancelar.textContent = 'Cancel';
-        estilo(cancelar, { 'display': 'block', 'text-align': 'center', 'margin': '14px 0 0',
-                           'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                           'color': '#888', 'text-decoration': 'underline', 'cursor': 'pointer' });
-        cancelar.addEventListener('click', function (ev) { ev.preventDefault(); par.aoCancelar(); });
-        caixa.appendChild(cancelar);
-    }
+    if (par && par.aoCancelar) caixa.appendChild(ligacaoDeTexto('Cancel', par.aoCancelar));
 }
 
 // Num par: o computador passa para a segunda pessoa, que lê o texto do
@@ -11001,7 +17407,7 @@ function passoDoColega(caixa, grupo, respostasA, alcunhaA, alcunhaB) {
         var colB = colunaDoQuestionario(alcunhaB);
         caixa.appendChild(colB.el);
         var msg = null;
-        var b = botao('Start drawing');
+        var b = botao(textoDeEntrar());
         caixa.appendChild(b);
         b.addEventListener('click', function () {
             var r = colB.ler();
@@ -11085,7 +17491,12 @@ function nomeDe(m) {
     var inscritoEmPar = m.papel && (!m.importadoDe || m.membros);
     return m.id + (!inscritoEmPar ? '' : m.papel === 'computador' ? ' (signed up first)' : ' (signed up second)');
 }
-function quemE(p) { return p.alcunha ? p.alcunha + ' (' + p.id + ')' : 'participant ' + p.id; }
+// As alcunhas de quem é: uma, ou as duas de um par que ainda trabalha junto.
+function alcunhasDe(p) {
+    var l = (p.membros && p.membros.length && !p.importadoDe) ? p.membros : [p];
+    return l.map(function (m) { return m.alcunha || ''; }).filter(function (t) { return t; }).join(' & ');
+}
+function quemE(p) { var a = alcunhasDe(p); return a ? a + ' (' + p.id + ')' : 'participant ' + p.id; }
 
 // Para o Guide (Your data): este browser é ainda o de um par que trabalha
 // junto? E as pessoas dele, pela ordem da inscrição (0 respondeu primeiro).
@@ -11124,6 +17535,7 @@ function colunaDoQuestionario(rotulo) {
         var el;
         if (p.tipo === 'escolha') {
             el = document.createElement('select');
+            el.classList.add('mcforms-wrapper');   // ver botao
             var vazio = document.createElement('option');
             vazio.value = ''; vazio.textContent = '\u2014';
             el.appendChild(vazio);
@@ -11197,6 +17609,7 @@ function segmentado(opcoes, inicial, aoMudar) {
     var botoes = opcoes.map(function (texto, i) {
         var b = document.createElement('button');
         b.type = 'button';
+        b.classList.add('mcforms-wrapper');   // ver botao
         b.textContent = texto;
         b.addEventListener('click', function () { marcar(i); aoMudar(i); });
         el.appendChild(b);
@@ -11225,12 +17638,13 @@ function segmentado(opcoes, inicial, aoMudar) {
 // as linhas da folha não as levam. O papel diz só a ordem: 'computador' é
 // quem respondeu primeiro, 'colega' quem respondeu depois.
 function concluirPortaoPar(grupo, respostasA, respostasB, alcunhaA, alcunhaB) {
+    sairDaDemo();   // vindo de um ficheiro importado na demonstração (ver receberFicheiro)
     var quando = new Date().toISOString();
     var idPar = novoIdParticipante(), idA = novoIdParticipante(), idB = novoIdParticipante();
     var membros = [{ id: idA, papel: 'computador', alcunha: alcunhaA || '' },
                    { id: idB, papel: 'colega', alcunha: alcunhaB || '' }];
-    participante = { id: idPar, coorte: grupo.coorte, material: grupo.material, quando: quando,
-                     versaoConsentimento: VERSAO_CONSENTIMENTO, membros: membros };
+    entrarComo({ id: idPar, coorte: grupo.coorte, material: grupo.material, quando: quando,
+                 versaoConsentimento: VERSAO_CONSENTIMENTO, membros: membros }, '');
     function base(id) {
         return { participante: id, coorte: grupo.coorte, material: grupo.material, quando: quando,
                  versaoConsentimento: VERSAO_CONSENTIMENTO, versaoFerramenta: VERSAO_FERRAMENTA,
@@ -11245,47 +17659,44 @@ function concluirPortaoPar(grupo, respostasA, respostasB, alcunhaA, alcunhaB) {
 
     enfileirarVarias([rA, rB, rPar]);   // guardar antes de enviar, sempre
     escoarFila();
-    try { localStorage.setItem(CHAVE_PARTICIPANTE, JSON.stringify(participante)); } catch (e) {}
     abrirPortao();
 }
 
 // --- SEPARAR DO PAR ---------------------------------------------------------
 // Duas pessoas num computador ficam com um código só. Depois, cada uma pode
 // passar a ter o seu: quem fica com o computador pelo botão do manual (Your
-// data), quem leva o projecto ao importá-lo noutro computador. O código do par
+// data), quem leva os projectos ao importá-los noutro computador. O código do par
 // fica só com o trabalho feito em conjunto; os novos guardam de onde vieram
 // (importadoDe), na inscrição e nos desenhos.
 
-// Quem começa do zero no que é da pessoa (sessões, colocações acumuladas,
-// primeira letra, avaliação): esses valores eram do par e ficam com ele. O
-// desenho continua, e sai no primeiro envio como ponto de partida (ver
-// iniciarSessao).
-function recomecarDaPessoa() {
-    usosAcumulados = {}; usosPorLetra = {}; primeiroCaractere = null;
-    avaliacaoVistaNestaSessao = false;
-    adiamentos = { n: 0, em: 0 };
-    try {
-        localStorage.setItem(CHAVE_N_SESSOES, '0');
-        localStorage.setItem(CHAVE_USOS, '{}');
-        localStorage.setItem(CHAVE_USOS_LETRA, '{}');
-        localStorage.removeItem(CHAVE_PRIMEIRO);
-        localStorage.removeItem(CHAVE_AVALIACAO);
-        localStorage.setItem(CHAVE_DESENHO_DO_PAR, participante.id);
-    } catch (e) {}
+// Quem se separa neste computador fica com os projectos feitos a dois, que são os
+// mesmos: o código, o número e o nome não mudam. As contagens começam do zero
+// (eram do par, e ficam com ele), e o desenho de cada um sai como ponto de
+// partida desta pessoa quando ela o abrir (ver iniciarSessao).
+function passarProjectosDoPar(codigo) {
+    var ix = lerProjectos(), usados = numerosDe(ix, participante.id), doPar = numerosDe(ix, codigo);
+    ix.lista.forEach(function (p) {
+        if (p.dono !== codigo) return;
+        if (usados.indexOf(p.n) > -1) p.n = Math.max.apply(null, usados.concat(doPar)) + 1;   // já tinha um com esse número
+        usados.push(p.n);
+        p.dono = participante.id;
+        p.partida = { origem: 'do-par', importadoDe: codigo };
+        [CHAVE_USOS, CHAVE_USOS_LETRA, CHAVE_VAZIAS_NA_FOLHA].forEach(function (k) { tirarDoProjecto(k, p.id); });
+    });
+    ix.numeros[participante.id] = usados.concat(doPar.filter(function (n) { return usados.indexOf(n) < 0; }));
+    gravarProjectos(ix);
+    refrescarProjectoAberto();
 }
 
 // Este browser passa a ser uma das pessoas de um par inscrito a dois. Sem
-// questionário: cada uma respondeu ao seu na inscrição. A sessão do par fecha
-// aqui, com o desenho de agora.
+// questionário: cada uma respondeu ao seu na inscrição.
 function tornarMembro(par, membro) {
-    fecharSessaoDoPar();
-    participante = { id: membro.id, coorte: par.coorte || '', material: par.material || '',
-                     quando: par.quando || new Date().toISOString(),
-                     versaoConsentimento: par.versaoConsentimento || '',
-                     importadoDe: par.id, consentimentoDoPar: par.versaoConsentimento || '',
-                     papel: membro.papel, membros: par.membros, alcunha: membro.alcunha || '' };
-    recomecarDaPessoa();
-    try { localStorage.setItem(CHAVE_PARTICIPANTE, JSON.stringify(participante)); } catch (e) {}
+    sairDaDemo();   // vindo de um ficheiro importado na demonstração (ver receberFicheiro)
+    entrarComo({ id: membro.id, coorte: par.coorte || '', material: par.material || '',
+                 quando: par.quando || new Date().toISOString(),
+                 versaoConsentimento: par.versaoConsentimento || '',
+                 importadoDe: par.id, consentimentoDoPar: par.versaoConsentimento || '',
+                 papel: membro.papel, membros: par.membros, alcunha: membro.alcunha || '' }, par.id);
     abrirPortao();
 }
 
@@ -11295,22 +17706,21 @@ function continuarSozinho() {
     if (!participante || !participante.membros || participante.importadoDe) return;
     showShortcutsModal = false;
     portaoAberto = false;   // a ferramenta não responde por trás da escolha
-    var ov = construirPortao();
-    escolherMembro({ participante: participante }, function () {}, ov.firstChild, {
+    escolherMembro({ participante: participante }, function () {}, abrirCaixaDoPortao(), {
         titulo: 'Continue alone on this computer',
         sub: 'Who stays on this computer? What you made together stays under the pair code ' + participante.id +
-             '. The other can continue on another computer by importing the project file \u2014 ' +
-             'save it first (Export \u203a Save project (JSON)).',
+             '. The other can continue on another computer by importing the project files — ' +
+             'save each one first, in Projects.',
         semJuntos: true,
         soONome: true,
-        aoVoltar: function () { if (overlayPortao) { overlayPortao.remove(); overlayPortao = null; } portaoAberto = true; }
+        aoVoltar: function () { fecharCaixaDoPortao(); portaoAberto = true; }
     });
 }
 
-// Quem é, de um par inscrito a dois — ao importar o projecto dele, ou no
+// Quem é, de um par inscrito a dois — ao importar um projecto dele, ou no
 // "Continue alone" do manual. Um botão por pessoa, com a alcunha (ou o código,
 // num par inscrito antes das alcunhas). `opcoes`: { titulo, sub, semJuntos,
-// antes, aoVoltar, soONome }.
+// soONome, copia: { texto, accao }, nota, aoVoltar }.
 function escolherMembro(e, continuar, caixa, opcoes) {
     opcoes = opcoes || {};
     var p = e.participante;
@@ -11318,31 +17728,27 @@ function escolherMembro(e, continuar, caixa, opcoes) {
     var par = { id: p.importadoDe || p.id, coorte: p.coorte, material: p.material, quando: p.quando,
                 versaoConsentimento: p.consentimentoDoPar || p.versaoConsentimento, membros: p.membros };
     titulo(caixa, opcoes.titulo || 'This project was made by a pair', opcoes.sub || 'Who are you?');
+    function juntar(texto, accao) {
+        var b = botao(texto);
+        b.addEventListener('click', accao);
+        caixa.appendChild(b);
+    }
     p.membros.forEach(function (m) {
-        var b = botao(opcoes.soONome ? nomeDe(m) : 'I am ' + nomeDe(m));
-        b.addEventListener('click', function () {
-            if (opcoes.antes) opcoes.antes();
+        juntar(opcoes.soONome ? nomeDe(m) : 'I am ' + nomeDe(m), function () {
             if (m.id === p.id) continuar();   // o ficheiro já é desta pessoa
             else tornarMembro(par, m);
         });
-        caixa.appendChild(b);
     });
-    if (doPar && !opcoes.semJuntos) {
-        var junto = botao('We are still working together');
-        junto.addEventListener('click', function () { if (opcoes.antes) opcoes.antes(); continuar(); });
-        caixa.appendChild(junto);
-    }
-    var voltar = document.createElement('a');
-    voltar.href = '#';
-    voltar.textContent = 'Back';
-    estilo(voltar, { 'display': 'block', 'text-align': 'center', 'margin': '14px 0 0',
-                     'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                     'color': '#888', 'text-decoration': 'underline', 'cursor': 'pointer' });
-    voltar.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        if (opcoes.aoVoltar) opcoes.aoVoltar(); else passoCodigo(caixa);
-    });
-    caixa.appendChild(voltar);
+    if (doPar && !opcoes.semJuntos) juntar('We are still working together', function () { continuar(); });
+    if (opcoes.copia) juntar(opcoes.copia.texto, opcoes.copia.accao);
+    if (opcoes.nota) caixa.appendChild(notaDaCaixa(opcoes.nota));
+    caixa.appendChild(ligacaoDeTexto('Back', opcoes.aoVoltar || voltarAoCodigo));
+}
+
+// No portão: volta-se ao código de acesso, sem o ficheiro.
+function voltarAoCodigo() {
+    ficheiroPorAbrir = null;
+    if (overlayPortao) passoCodigo(overlayPortao.firstChild);
 }
 
 // O botão do manual, para quem se inscreveu como uma pessoa só e afinal
@@ -11352,17 +17758,17 @@ function pedirParaDividir() {
     var codigoDoPar = participante.id;
     var consentimentoDoPar = participante.versaoConsentimento || '';
     var ok = perguntar('Start as yourself?\n\n' +
-        'You will answer a few questions and get your own participant code. The drawings stay here. ' +
+        'You will answer a few questions and get your own participant code. Your projects stay here. ' +
         'The code ' + codigoDoPar + ' keeps the work you did together.\n\n' +
-        'If one of you is taking the project home, save it first (Export \u203a Save project (JSON)).\n\n' +
-        'Do this only if you worked on this project with someone else.');
+        'If one of you is taking the projects home, save each one first, in Projects.\n\n' +
+        'Do this only if you worked here with someone else.');
     if (!ok) return;
     showShortcutsModal = false;
     // Enquanto o formulário está aberto, a ferramenta não responde (sem isto,
     // escrever nas respostas disparava os atalhos de teclado por trás).
     portaoAberto = false;
     abrirInscricaoDoPar({ coorte: participante.coorte || '', material: participante.material || '' }, codigoDoPar,
-        function () { if (overlayPortao) { overlayPortao.remove(); overlayPortao = null; } portaoAberto = true; },
+        function () { fecharCaixaDoPortao(); portaoAberto = true; },
         consentimentoDoPar, 'computador');
 }
 
@@ -11370,45 +17776,18 @@ function pedirParaDividir() {
 // `consentimentoDoPar`: a versão que o par aceitou. O desenho de partida é do
 // par — só sai se o par também tiver aceitado que os desenhos são recolhidos.
 function abrirInscricaoDoPar(grupo, importadoDe, aoCancelar, consentimentoDoPar, papel) {
-    if (overlayPortao) { overlayPortao.remove(); overlayPortao = null; }
-    var ov = construirPortao();
-    passoFormulario(ov.firstChild, grupo, { importadoDe: importadoDe, aoCancelar: aoCancelar,
-                                           consentimentoDoPar: consentimentoDoPar || '', papel: papel || '' });
+    passoFormulario(abrirCaixaDoPortao(), grupo, { importadoDe: importadoDe, aoCancelar: aoCancelar,
+                                                   consentimentoDoPar: consentimentoDoPar || '', papel: papel || '' });
 }
 
-// Fecha a sessão deste código sem desenhos: o que está no ecrã veio de um
-// ficheiro de outra pessoa, não foi desenhado aqui. (O que se desenhou antes de
-// importar já saiu, no início da importação.)
-function fecharSessaoSemDesenhos() {
-    if (!sessao) return;
-    if (sessao.desenhou) {
-        copiarEntradaParaSessao();
-        sessao.desenhos = [];
-        despacharSessao(sessao);
-    }
-    try { localStorage.removeItem(CHAVE_SESSAO); } catch (e) {}
-    sessao = null;
-}
-
-// A sessão do par fecha aqui, com o desenho de agora — a partir do próximo
-// gesto o trabalho já é da pessoa nova.
-function fecharSessaoDoPar() {
-    if (!sessao) return;
-    if (sessao.desenhou) {
-        copiarEntradaParaSessao();
-        if (podeRecolherDesenhos()) sessao.desenhos = linhasDeDesenho();
-        despacharSessao(sessao);
-    }
-    try { localStorage.removeItem(CHAVE_SESSAO); } catch (e) {}
-    sessao = null;
-}
-
-// Ao importar no portão um projecto com identidade: é da própria pessoa, ou
-// foi feito a dois? Em vez do OK/Cancelar, as duas respostas por extenso.
-function escolherDonoDoProjecto(e, continuar) {
-    var caixa = overlayPortao && overlayPortao.firstChild;
-    if (caixa && e.participante.membros && e.participante.membros.length) { escolherMembro(e, continuar, caixa); return; }
-    if (!caixa) { if (perguntar('This file belongs to ' + quemE(e.participante) + '.\n\nContinue as that participant on this computer?')) continuar(); return; }
+// Ao importar, sem ninguém inscrito, um projecto com identidade: é da própria
+// pessoa, ou foi feito a dois? Em vez do OK/Cancelar, as duas respostas por
+// extenso. `opcoes`: { copia: { texto, accao }, aoVoltar } (a demonstração).
+function escolherDonoDoProjecto(e, continuar, opcoes) {
+    opcoes = opcoes || {};
+    var caixa = overlayPortao ? overlayPortao.firstChild : abrirCaixaDoPortao();
+    if (e.participante.membros && e.participante.membros.length) { escolherMembro(e, continuar, caixa, opcoes); return; }
+    var aoVoltar = opcoes.aoVoltar || voltarAoCodigo;
     var id = e.participante.id;
     // Um ficheiro guardado por quem JÁ se separou traz o código dessa pessoa,
     // não o do par: quem era a outra metade liga-se ao par, nunca a ela.
@@ -11423,52 +17802,46 @@ function escolherDonoDoProjecto(e, continuar) {
     // pergunta: começar por si serve às duas pessoas, também à dona do
     // ficheiro (o código dela fica a ser o do par). Com o nome, só quando ela
     // já se separou — aí quem importa é mesmo a outra pessoa.
-    var b1 = botao(doPar ? 'I am ' + nome + ' \u2014 continue' : 'Alone \u2014 continue as ' + nome);
-    b1.addEventListener('click', continuar);
+    var b1 = botao(doPar ? 'I am ' + nome + ' — continue' : 'Alone — continue as ' + nome);
+    b1.addEventListener('click', function () { continuar(); });
     caixa.appendChild(b1);
 
-    var b2 = botao(doPar ? 'I worked with ' + nome + ' \u2014 start as myself' : 'With someone else \u2014 start as myself');
+    var b2 = botao(doPar ? 'I worked with ' + nome + ' — start as myself' : 'With someone else — start as myself');
     b2.addEventListener('click', function () {
-        abrirInscricaoDoPar({ coorte: e.participante.coorte || '', material: e.participante.material || '' }, codigoDoPar,
-            function () { var c = overlayPortao && overlayPortao.firstChild; if (c) passoCodigo(c); },
+        abrirInscricaoDoPar({ coorte: e.participante.coorte || '', material: e.participante.material || '' }, codigoDoPar, aoVoltar,
             // O consentimento do PAR: num ficheiro de quem já se separou, é o
             // que essa pessoa trouxe do par; senão, o do próprio ficheiro.
             doPar ? (e.participante.consentimentoDoPar || '') : (e.participante.versaoConsentimento || ''),
             'colega');
     });
     caixa.appendChild(b2);
+    if (opcoes.copia) {
+        var b3 = botao(opcoes.copia.texto);
+        b3.addEventListener('click', opcoes.copia.accao);
+        caixa.appendChild(b3);
+    }
 
-    var voltar = document.createElement('a');
-    voltar.href = '#';
-    voltar.textContent = 'Back';
-    estilo(voltar, { 'display': 'block', 'text-align': 'center', 'margin': '14px 0 0',
-                     'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                     'color': '#888', 'text-decoration': 'underline', 'cursor': 'pointer' });
-    voltar.addEventListener('click', function (ev) { ev.preventDefault(); passoCodigo(caixa); });
-
-    var nota = document.createElement('div');
-    nota.textContent = 'If you shared a computer, each of you starts as yourself: you answer the questions for yourself, ' +
-                       'get your own code, and the drawings come with you.';
-    estilo(nota, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#888',
-                   'line-height': '1.5', 'margin': '12px 0 0' });
-    caixa.appendChild(nota);
-    caixa.appendChild(voltar);
+    caixa.appendChild(notaDaCaixa('If you shared a computer, each of you starts as yourself: you answer the questions for yourself, ' +
+                                  'get your own code, and the drawings come with you.'));
+    caixa.appendChild(ligacaoDeTexto('Back', aoVoltar));
 }
 
 // --- CONCLUSÃO -------------------------------------------------------------
 
 function concluirPortao(grupo, respostas, par, alcunha) {
+    sairDaDemo();   // vindo de um ficheiro importado na demonstração (ver receberFicheiro)
     // A versão do consentimento fica com o participante (e viaja no ficheiro do
     // projecto): é ela que diz se os desenhos desta pessoa podem sair. A
     // alcunha também, mas não vai no registo.
-    participante = { id: novoIdParticipante(), coorte: grupo.coorte,
-                     material: grupo.material, quando: new Date().toISOString(),
-                     versaoConsentimento: VERSAO_CONSENTIMENTO, alcunha: alcunha || '' };
+    var nova = { id: novoIdParticipante(), coorte: grupo.coorte,
+                 material: grupo.material, quando: new Date().toISOString(),
+                 versaoConsentimento: VERSAO_CONSENTIMENTO, alcunha: alcunha || '' };
     if (par && par.importadoDe) {
-        participante.importadoDe = par.importadoDe;
-        participante.consentimentoDoPar = par.consentimentoDoPar || '';
-        participante.papel = par.papel || '';
+        nova.importadoDe = par.importadoDe;
+        nova.consentimentoDoPar = par.consentimentoDoPar || '';
+        nova.papel = par.papel || '';
     }
+    entrarComo(nova, nova.importadoDe || '');
 
     var registo = {
         participante: participante.id,
@@ -11487,22 +17860,61 @@ function concluirPortao(grupo, respostas, par, alcunha) {
         registo.inscricao = 'membro';
         registo.par = participante.importadoDe;
         registo.papel = participante.papel || '';
-        recomecarDaPessoa();
     }
 
     enfileirarResposta(registo);   // guardar antes de enviar, sempre
     escoarFila();
 
-    try { localStorage.setItem(CHAVE_PARTICIPANTE, JSON.stringify(participante)); } catch (e) {}
-
     abrirPortao();
 }
 
+// Já se sabe quem é. Com um ficheiro à espera, é ele que abre; quem se separou de
+// um par continua no projecto que tinha aberto, já com o seu código; os outros
+// vão para a página dos projectos, logo com a caixa do nome se não têm nenhum.
 function abrirPortao() {
     portaoAberto = true;
-    if (overlayPortao) { overlayPortao.remove(); overlayPortao = null; }
-    iniciarSessao();
-    mostrarManualNaPrimeiraVisita();
+    fecharCaixaDoPortao();
+    darDonoAosSemDono();
+    var f = ficheiroPorAbrir;
+    ficheiroPorAbrir = null;
+    if (f) porFicheiroNosProjectos(f);
+    else if (projectoAberto) {
+        iniciarSessao();
+        if (overlayProjectos) mostrarProjectos();   // separou-se no Guide da página: agora é de outra pessoa
+    }
+    else mostrarProjectos({ pedirNome: !projectosDaPessoa().length });
+}
+
+// Entrar com o código de demonstração (ver CODIGO_DEMO): o portão abre sem
+// participante, e por isso sem sessão nem avaliação; o envio fica sem
+// endereço nesta página. Os projectos dela vivem só em memória, e o aviso ao
+// sair passa a valer (autosaveOK falso: sair com trabalho pergunta). Uma nota em
+// baixo diz que é uma demonstração. Entra-se logo num projecto, sem dar nome.
+function entrarEmDemo() {
+    MODO_DEMO = true;
+    ENDPOINT_RESPOSTAS = '';
+    soNaMemoria = {};
+    autosaveOK = false;
+    portaoAberto = true;
+    fecharCaixaDoPortao();
+    var f = ficheiroPorAbrir;   // um sem código, escolhido antes no portão
+    ficheiroPorAbrir = null;
+    if (f) porFicheiroNosProjectos(f);
+    else abrirProjecto(criarEntrada({}).id);
+}
+
+// Sair da demonstração (ao continuar com um código, vindo de um ficheiro
+// importado nela: ver receberFicheiro): volta o endereço, e volta-se aos
+// projectos deste browser. Os da demonstração ficam por aqui, como ela diz.
+function sairDaDemo() {
+    if (!MODO_DEMO) return;
+    projectoAberto = null;
+    esvaziarMemoria();
+    MODO_DEMO = false;
+    ENDPOINT_RESPOSTAS = ENDPOINT_DA_FOLHA;
+    soNaMemoria = {};
+    autosaveOK = true;
+    lerProjectos();   // o índice do browser (o nome das chaves depende dele)
 }
 
 // Chamado no setup(). Quem já respondeu não volta a ser interrogado.
@@ -11510,24 +17922,1376 @@ function iniciarPortao() {
     if (MODO_CONSULTA) { portaoAberto = true; mostrarAvisoDeConsulta(); return; }
     try {
         var guardado = JSON.parse(localStorage.getItem(CHAVE_PARTICIPANTE) || 'null');
-        if (guardado && guardado.id) {
-            participante = guardado;
-            portaoAberto = true;
-            escoarFila();            // resgata respostas que não chegaram a sair
-            iniciarSessao();
-            mostrarManualNaPrimeiraVisita();
-            return;
-        }
+        if (guardado && guardado.id) participante = guardado;
     } catch (e) {
         // localStorage bloqueado: pergunta na mesma, e a resposta perde-se ao
         // fechar. Preferível a deixar entrar sem consentimento.
     }
-    construirPortao();
+    prepararProjectos();
+    if (!participante) { construirPortao(); return; }
+    portaoAberto = true;
+    despacharSessoesPendentes();   // as que ficaram por fechar, de qualquer projecto
+    escoarFila();                  // resgata respostas que não chegaram a sair
+    entrarNosProjectos();
+}
+
+// ===========================================================================
+// PROJECTOS (pedido do Ângelo, 7/Dez)
+// ===========================================================================
+// Cada pessoa pode ter vários projectos neste browser, cada um com o seu
+// alfabeto, os seus cartazes, as suas guias e as suas contagens. Entra-se pela
+// página dos projectos (mostrarProjectos): uma miniatura por projecto, o «+»,
+// que pede um nome, e o Import, que traz sempre MAIS um projecto e nunca troca
+// o que está aberto. No «···» de cada cartão (ou com o botão direito, desde
+// 8/Dez) muda-se o nome, duplica-se, guarda-se em ficheiro e apaga-se. Na
+// ferramenta, volta-se a ela pelo botão Projects (onde estava o Import) ou com o
+// Shift+O.
+//
+// Como está guardado:
+// - o índice (CHAVE_PROJECTOS), com uma entrada por projecto. O nome só vive
+//   aqui e no ficheiro do projecto, e nunca sai para a folha (o consentimento
+//   diz que o que se escreve a desenhar não é recolhido): para ela vão o
+//   número (`n`: 1, 2, 3…, pela ordem em que a pessoa os criou) e o código fixo
+//   (`id`: um J e oito caracteres). O `dono` é o código de quem o tem (o do
+//   par, enquanto trabalham juntos), e a página só mostra os de quem está. A
+//   `partida` é o desenho com que o projecto chegou, quando não começou do zero
+//   (ver iniciarSessao);
+// - as chaves de cada projecto (chavesDoProjecto): o nome de sempre, com o id a
+//   seguir. O trabalho que já estava num browser quando isto apareceu passou a
+//   ser o primeiro projecto sem ser copiado: ficou com os nomes de sempre, sem
+//   id (o `antigo` do índice; ver prepararProjectos), e não há espaço nem
+//   cópia a meio que o ponham em risco;
+// - o que o browser não deixar gravar (cheio, ou numa janela privada), e tudo o
+//   que é da demonstração, fica só em memória (soNaMemoria), e o aviso ao sair
+//   volta a fazer falta (autosaveOK).
+//
+// Na memória só está um projecto de cada vez (projectoAberto), como sempre
+// esteve o alfabeto. A página é uma folha por cima dele: ir lá e voltar ao
+// mesmo deixa tudo como estava (a sessão, o Cmd+Z, o zoom). Só abrir outro, ou
+// apagar o aberto, o fecha (fecharProjecto): grava-se, a sessão fecha, e o
+// seguinte entra numa memória igual à de uma página acabada de abrir
+// (esvaziarMemoria). Cada sessão é de um só projecto.
+var CHAVE_PROJECTOS = 'pragmatipo-projectos';
+var CHAVE_PROJECTO_ABERTO = 'pragmatipo-projecto-aberto';   // no sessionStorage: ao recarregar, volta-se a ele
+var MAX_PROJECTOS = 20;              // por pessoa, em cada computador (combinado com o Ângelo, 7/Dez)
+var TAMANHO_NOME_PROJECTO = 40;
+// O que tem de sobrar no browser para começar mais um projecto, em caracteres:
+// a fila do que está por enviar vive no mesmo espaço (uns 5 milhões por site;
+// um alfabeto completo são uns 75 mil), e cheio perdiam-se dados.
+var FOLGA_DE_ESPACO = 500000;
+
+var projectoAberto = null;           // a entrada do índice do projecto que está na memória
+var overlayProjectos = null;         // a página, quando está à vista
+var guideNaPagina = null;            // com o Guide aberto por cima dela (ver abrirGuideNaPagina)
+var cartaoDoUltimoClique = { id: '', t: 0 };   // ver cliqueNoCartao
+var paginaAbertaEm = 0, paginaFechadaEm = 0;
+var caixaDoNome = null;              // a caixa «New project» ou «Rename», aberta por cima da página
+var ficheiroPorAbrir = null;         // um ficheiro lido, à espera de se saber quem é (ver receberFicheiro)
+var partidaPorEnviar = null;         // ver iniciarSessao e registarActividade
+var trabalhouNestaVisita = false;    // noutro projecto, antes deste (ver goToSite)
+var soNaMemoria = {};                // chave → texto: o que o browser não tem
+var projectoDasChavesAntigas = '';   // o id do projecto que ficou com os nomes de sempre
+
+// --- LER E GRAVAR ----------------------------------------------------------
+
+function lerChave(chave) {
+    if (!chave) return null;
+    if (Object.prototype.hasOwnProperty.call(soNaMemoria, chave)) return soNaMemoria[chave];
+    if (MODO_DEMO || MODO_CONSULTA) return null;
+    try { return localStorage.getItem(chave); } catch (e) { return null; }
+}
+
+// Devolve se ficou no browser. Se não ficou, o texto fica em memória: enquanto
+// a página durar, nada se perde ao ir de um projecto para o outro.
+function gravarChave(chave, texto) {
+    if (!chave || MODO_CONSULTA) return false;
+    var ok = false;
+    if (!MODO_DEMO) { try { localStorage.setItem(chave, texto); ok = true; } catch (e) {} }
+    if (ok) delete soNaMemoria[chave]; else soNaMemoria[chave] = texto;
+    autosaveOK = trabalhoNoBrowser();
+    return ok;
+}
+
+function tirarChave(chave) {
+    if (!chave) return;
+    delete soNaMemoria[chave];
+    if (!MODO_DEMO && !MODO_CONSULTA) { try { localStorage.removeItem(chave); } catch (e) {} }
+    autosaveOK = trabalhoNoBrowser();
+}
+
+function eChaveDeDesenho(k) { return k === CHAVE_AUTOSAVE || k.indexOf(CHAVE_AUTOSAVE + '-') === 0; }
+
+// Os desenhos e a lista dos projectos estão todos no browser? (O autosaveOK.)
+function trabalhoNoBrowser() {
+    if (MODO_DEMO) return false;
+    for (var k in soNaMemoria) if (k === CHAVE_PROJECTOS || eChaveDeDesenho(k)) return false;
+    return true;
+}
+
+// O que ficou só em memória volta a ser tentado quando pode haver espaço: ao
+// abrir a página e depois de apagar um projecto.
+function tentarGravarOutraVez() {
+    if (MODO_DEMO || MODO_CONSULTA) return;
+    Object.keys(soNaMemoria).forEach(function (k) { gravarChave(k, soNaMemoria[k]); });
+}
+
+// O que é de cada projecto. O resto é da pessoa ou do browser: quem é, a fila
+// por enviar, quantas sessões já fez, a primeira letra que desenhou alguma vez,
+// a avaliação e o manual já visto.
+function chavesDoProjecto() {
+    return [CHAVE_AUTOSAVE, CHAVE_GUIAS, CHAVE_ULTIMOS_NUMEROS, CHAVE_ULTIMO_CARTAZ,
+            CHAVE_USOS, CHAVE_USOS_LETRA, CHAVE_SESSAO, CHAVE_VAZIAS_NA_FOLHA];
+}
+
+// O nome de uma delas num projecto; sem `id`, no que está aberto (null: nenhum).
+function chaveDoProjecto(chave, id) {
+    id = id || (projectoAberto && projectoAberto.id);
+    if (!id) return null;
+    return id === projectoDasChavesAntigas ? chave : chave + '-' + id;
+}
+function lerDoProjecto(chave, id) { return lerChave(chaveDoProjecto(chave, id)); }
+function gravarNoProjecto(chave, texto, id) { return gravarChave(chaveDoProjecto(chave, id), texto); }
+function tirarDoProjecto(chave, id) { tirarChave(chaveDoProjecto(chave, id)); }
+function jsonDoProjecto(chave, id) {
+    try { return JSON.parse(lerDoProjecto(chave, id) || 'null'); } catch (e) { return null; }
+}
+// Uma contagem do projecto aberto (módulo → vezes); um registo estragado é vazia.
+function contagemGravada(chave) {
+    var c = jsonDoProjecto(chave);
+    return (c && typeof c === 'object' && !Array.isArray(c)) ? c : {};
+}
+
+// Cabe mais um projecto com `tamanho` caracteres? Experimenta-se, que é a única
+// maneira de o saber. Um browser que não deixa guardar nada (uma janela
+// privada) não é falta de espaço: o projecto vive em memória, e a página di-lo.
+function haEspacoPara(tamanho) {
+    if (MODO_DEMO) return true;
+    var chave = 'pragmatipo-espaco', cabe = true;
+    try { localStorage.setItem(chave, '1'); } catch (e) {
+        try { return localStorage.length === 0; } catch (e2) { return true; }
+    }
+    try { localStorage.setItem(chave, new Array((tamanho || 0) + FOLGA_DE_ESPACO + 1).join('x')); } catch (e) { cabe = false; }
+    try { localStorage.removeItem(chave); } catch (e) {}
+    return cabe;
+}
+
+// --- O ÍNDICE --------------------------------------------------------------
+// { v, lista, numeros, antigo, apagados, pessoas }. Lê-se sempre outra vez antes
+// de escrever: outro separador pode ter mexido nele. Os números e os ids nunca
+// se repetem: `numeros` tem os que cada pessoa já usou neste browser, e
+// `apagados` os ids dos projectos apagados. `pessoas` guarda as contas de quem
+// já não está (ver guardarContasDaPessoa).
+
+function idDeProjectoValido(id) { return typeof id === 'string' && /^J[0-9A-Z]{8}$/.test(id); }
+function numeroDeProjectoValido(n) { return typeof n === 'number' && isFinite(n) && n >= 1 && n === Math.floor(n); }
+function donoActual() { return participante ? participante.id : ''; }
+
+function lerProjectos() {
+    var r = null, vistos = [];
+    try { r = JSON.parse(lerChave(CHAVE_PROJECTOS) || 'null'); } catch (e) {}
+    if (!r || typeof r !== 'object' || Array.isArray(r)) r = {};
+    function mapa(m) { return (m && typeof m === 'object' && !Array.isArray(m)) ? m : {}; }
+    var ix = { v: 1, lista: [], numeros: mapa(r.numeros), antigo: '', apagados: [], pessoas: mapa(r.pessoas) };
+    (Array.isArray(r.lista) ? r.lista : []).forEach(function (p) {
+        if (!p || !idDeProjectoValido(p.id) || vistos.indexOf(p.id) > -1) return;
+        vistos.push(p.id);
+        if (!numeroDeProjectoValido(p.n)) p.n = 1;
+        if (typeof p.dono !== 'string') p.dono = '';
+        if (typeof p.criado !== 'number' || !isFinite(p.criado)) p.criado = 0;
+        p.nome = limparNomeDeProjecto(p.nome) || 'Project ' + p.n;
+        ix.lista.push(p);
+    });
+    if (vistos.indexOf(r.antigo) > -1) ix.antigo = r.antigo;
+    if (Array.isArray(r.apagados)) ix.apagados = r.apagados.filter(idDeProjectoValido);
+    projectoDasChavesAntigas = ix.antigo;
+    return ix;
+}
+
+function gravarProjectos(ix) {
+    projectoDasChavesAntigas = ix.antigo;
+    return gravarChave(CHAVE_PROJECTOS, JSON.stringify(ix));
+}
+
+function projectosDaPessoa(ix) {
+    var dono = donoActual();
+    return (ix || lerProjectos()).lista.filter(function (p) { return p.dono === dono; });
+}
+
+function entradaDoProjecto(id, ix) {
+    var l = (ix || lerProjectos()).lista;
+    for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i];
+    return null;
+}
+
+// Um nome escrito pela pessoa, ou vindo de um ficheiro: sem espaços a mais e
+// até 40 caracteres (o Array.from não parte um emoji a meio).
+function limparNomeDeProjecto(t, max) {
+    t = (typeof t === 'string' ? t : '').replace(/\s+/g, ' ').trim();
+    return Array.from(t).slice(0, max || TAMANHO_NOME_PROJECTO).join('').trim();
+}
+
+// O mesmo nome duas vezes não ajudava a distinguir: um projecto importado fica
+// com a data em que o ficheiro foi guardado («First alphabet (3 Dec)»), e, se
+// nem assim, com um número.
+function nomeSemRepetir(ix, nome, data) {
+    var usados = projectosDaPessoa(ix).map(function (p) { return p.nome.toLowerCase(); });
+    function livre(t) { return usados.indexOf(t.toLowerCase()) < 0; }
+    function com(sufixo) { return limparNomeDeProjecto(nome, TAMANHO_NOME_PROJECTO - sufixo.length - 3) + ' (' + sufixo + ')'; }
+    if (livre(nome)) return nome;
+    if (data && livre(com(data))) return com(data);
+    var i = 2;
+    while (!livre(com(String(i)))) i++;
+    return com(String(i));
+}
+
+function idLivre(id, ix) {
+    // JAN, JUN e JUL só com algarismos a seguir liam-se como datas numa folha de cálculo.
+    return idDeProjectoValido(id) && !/^J(AN|UN|UL)\d+$/.test(id) && !entradaDoProjecto(id, ix) && ix.apagados.indexOf(id) < 0;
+}
+
+// O id do projecto que uma pessoa já tinha antes de haver vários: tirado do
+// código dela, para ser o mesmo neste browser e num ficheiro que ela guardou
+// nessa altura e abra noutro computador.
+function idDoProjectoDeAntes(codigo) { return 'J' + String(codigo || '').slice(1); }
+
+function numerosDe(ix, dono) {
+    var l = (Array.isArray(ix.numeros[dono]) ? ix.numeros[dono] : []).filter(numeroDeProjectoValido);
+    ix.lista.forEach(function (p) { if (p.dono === dono && l.indexOf(p.n) < 0) l.push(p.n); });
+    return l;
+}
+
+// Uma entrada nova no índice, de quem está. `d`: { nome, id, n, origem, partida,
+// criado, dataDoNome, antigo }, tudo opcional; o id e o número pedidos (os do
+// ficheiro) só ficam se estiverem livres. A `origem` ('importado', 'duplicado')
+// é só para o que o cartão diz.
+function criarEntrada(d) {
+    var ix = lerProjectos(), dono = donoActual(), usados = numerosDe(ix, dono);
+    var n = (numeroDeProjectoValido(d.n) && usados.indexOf(d.n) < 0) ? d.n : Math.max.apply(null, usados.concat(0)) + 1;
+    var id = d.id;
+    while (!idLivre(id, ix)) id = 'J' + novoIdParticipante().slice(1);
+    var nome = limparNomeDeProjecto(d.nome) || 'Project ' + n;
+    if (d.origem) nome = nomeSemRepetir(ix, nome, d.dataDoNome);
+    var p = { id: id, n: n, nome: nome, dono: dono, criado: d.criado || Date.now(), origem: d.origem || '' };
+    if (d.partida) p.partida = d.partida;
+    ix.lista.push(p);
+    ix.numeros[dono] = usados.concat(n);
+    if (d.antigo) ix.antigo = id;
+    gravarProjectos(ix);
+    return p;
+}
+
+// A entrada do projecto aberto, com o que mudou nela (o nome, o dono).
+function refrescarProjectoAberto() {
+    var p = projectoAberto && entradaDoProjecto(projectoAberto.id);
+    if (p) projectoAberto = p;
+}
+
+// Apagado noutro separador, mas aberto (e a ser desenhado) neste: volta a ter
+// entrada, com os nomes das chaves com que se está a gravar.
+function porNoIndiceSeFaltar() {
+    if (!projectoAberto) return;
+    var eraOAntigo = projectoDasChavesAntigas === projectoAberto.id;
+    var ix = lerProjectos(), id = projectoAberto.id;
+    if (entradaDoProjecto(id, ix)) return;
+    ix.lista.push(projectoAberto);
+    ix.apagados = ix.apagados.filter(function (a) { return a !== id; });
+    if (eraOAntigo && !ix.antigo) ix.antigo = id;
+    gravarProjectos(ix);
+}
+
+// O desenho de partida já seguiu (ou não há nenhum para seguir).
+function esquecerPartida(id) {
+    var ix = lerProjectos(), p = entradaDoProjecto(id, ix);
+    if (projectoAberto && projectoAberto.id === id) delete projectoAberto.partida;
+    if (!p || !p.partida) return;
+    delete p.partida;
+    gravarProjectos(ix);
+}
+
+// Os que ainda não tinham dono (o trabalho que estava no browser sem ninguém
+// inscrito) ficam com quem entra, como o desenho sempre ficou.
+function darDonoAosSemDono() {
+    if (!participante) return;
+    var ix = lerProjectos(), mudou = false;
+    ix.lista.forEach(function (p) {
+        if (p.dono) return;
+        var usados = numerosDe(ix, participante.id);
+        if (usados.indexOf(p.n) > -1) p.n = Math.max.apply(null, usados) + 1;
+        p.dono = participante.id;
+        ix.numeros[participante.id] = usados.concat(p.n);
+        mudou = true;
+    });
+    if (mudou) gravarProjectos(ix);
+}
+
+// As contas que são da pessoa e não do projecto vivem em chaves do browser, que
+// só têm lugar para uma pessoa. Quando outra fica com ele, as de quem sai
+// guardam-se no índice, para o caso de voltar (com um ficheiro dela).
+function guardarContasDaPessoa() {
+    if (!participante || MODO_DEMO) return;
+    var ix = lerProjectos();
+    ix.pessoas[participante.id] = { sessoes: lerNumero(CHAVE_N_SESSOES), primeiro: lerTexto(CHAVE_PRIMEIRO) || '',
+                                    avaliou: !!lerTexto(CHAVE_AVALIACAO) };
+    gravarProjectos(ix);
+}
+
+// Corre uma vez ao abrir a página, com o participante já lido.
+// 1. O trabalho que este browser já tinha passa a ser o primeiro projecto. Não
+//    se copia nada: fica onde está, com os nomes de sempre. Conta um desenho, ou
+//    só as contagens e os números já dados (quem apagou tudo); as guias
+//    sozinhas não. A partida 'anterior' faz sair o desenho inteiro com a
+//    primeira mudança, já com o código do projecto: até aqui ia sem ele.
+// 2. Um desenho com o id de um projecto que o índice não tem (o índice perdido
+//    ou estragado): volta à lista, com outro nome.
+function prepararProjectos() {
+    if (MODO_CONSULTA || MODO_DEMO) return;
+    var ix = lerProjectos();
+    if (!ix.antigo && haTrabalhoDeAntes()) {
+        var reg = null;
+        try { reg = JSON.parse(lerChave(CHAVE_AUTOSAVE) || 'null'); } catch (e) {}
+        var gravado = (reg && typeof reg.quando === 'number') ? reg.quando : 0;
+        var inscrito = (participante && Date.parse(participante.quando || '')) || 0;
+        var doPar = !!participante && !!participante.importadoDe && lerChave(CHAVE_DESENHO_DO_PAR) === participante.id;
+        criarEntrada({
+            id: participante ? idDoProjectoDeAntes(participante.id) : '',
+            criado: Math.min(inscrito || gravado || Date.now(), gravado || Infinity),
+            partida: doPar ? { origem: 'do-par', importadoDe: participante.importadoDe } : { origem: 'anterior', importadoDe: '' },
+            antigo: true
+        });
+    }
+    tirarChave(CHAVE_DESENHO_DO_PAR);   // desde 7/Dez é a `partida` de cada projecto que o diz
+
+    var perdidos = [];
+    try {
+        for (var i = 0; i < localStorage.length; i++) {
+            var k = localStorage.key(i) || '';
+            if (k.indexOf(CHAVE_AUTOSAVE + '-') === 0) perdidos.push(k.slice(CHAVE_AUTOSAVE.length + 1));
+        }
+    } catch (e) {}
+    ix = lerProjectos();
+    perdidos = perdidos.filter(function (id) { return idLivre(id, ix); });
+    if (!perdidos.length) return;
+    perdidos.forEach(function (id) {
+        var d = jsonDoProjecto(CHAVE_AUTOSAVE, id);
+        if (!d || !d.chars) return;
+        var dono = typeof d.participante === 'string' ? d.participante : donoActual();
+        var n = Math.max.apply(null, numerosDe(ix, dono).concat(0)) + 1;
+        ix.lista.push({ id: id, n: n, nome: 'Recovered project ' + n, dono: dono, criado: d.quando || Date.now(), origem: '' });
+        ix.numeros[dono] = numerosDe(ix, dono);
+    });
+    gravarProjectos(ix);
+}
+
+function haTrabalhoDeAntes() {
+    function objecto(chave) {
+        try { var o = JSON.parse(lerChave(chave) || 'null'); return !!o && typeof o === 'object' && Object.keys(o).length > 0; } catch (e) { return false; }
+    }
+    return objecto(CHAVE_AUTOSAVE) || objecto(CHAVE_USOS) || objecto(CHAVE_USOS_LETRA) || objecto(CHAVE_ULTIMOS_NUMEROS) ||
+           (parseInt(lerChave(CHAVE_ULTIMO_CARTAZ) || '1', 10) || 1) > 1;
+}
+
+// --- A MEMÓRIA -------------------------------------------------------------
+// Tudo o que, na memória da página, é do projecto aberto: o desenho, a vista, o
+// que está escolhido, os gestos a meio e as contagens da sessão. Uma variável
+// nova que guarde alguma coisa de um projecto tem de entrar aqui, senão passa
+// para o seguinte. De fora, de propósito: o tema (Fill ou Dot), a grelha e o
+// papel A, o que foi copiado com Cmd+C (cola-se noutro projecto) e o
+// contadorDeGrupos, que nunca volta atrás.
+var MEMORIA_DO_PROJECTO = [
+    // o desenho
+    'placedObjects', 'storedCharacters', 'modoCartaz', 'charAntesDoCartaz', 'cartazAtual', 'formatoAlfabeto', 'currentChar',
+    'currentArtboardIdx', 'isLandscape', 'telaPorEscolher', 'letraReferencia', 'jaAvisouDaFolha', 'showGuides', 'guiasBloqueadas',
+    'guidesY', 'guidesX', 'historicos',
+    // a vista
+    'tileSize', 'panX', 'panY', 'alphabetScrollY', 'cartazScrollY', 'modalScrollY', 'categoriasAbertas', 'showShortcutsModal',
+    'showWordPreview', 'previewText', 'previewSpacing', 'showAlphabetPreview', 'escalaDoAlfabeto', 'listaImpressaoAberta',
+    'camadasEscolhidas', 'rolagemDasCamadas', 'chaveDaRolagem', 'camadaDaPaletaAberta', 'dicaDaPeca', 'dicaDasVersoes',
+    'dicaDasCamadas', 'dicaDaCamadaBloqueada', 'veuDasFolhas', 'comandosDasFolhas', 'folhaApontada', 'botaoCarregado',
+    '_cachedGlobalBounds', '_cachedFrameBounds',
+    // a ferramenta e os gestos (o modo volta ao Letterpress, como ao abrir a página)
+    'isOverlapMode', 'isMirrorModeV', 'isMirrorModeH', 'showCenterV', 'showCenterH', 'selectedModule', 'currentRotation',
+    'arrastoDoZoom', 'zCarregado', 'draggedGuide', 'guiaArrastadaTela', 'guiaArrastoDesde', 'isRotatingSelection', 'rotateLastAngle',
+    'rotateAccum', 'rotateStepsApplied', 'rotateOriginals', 'rotateHandleAngle', 'hoveringRotateHandle', 'selectedObjects',
+    'isDraggingSelection', 'dragStartGrid', 'dragOriginals', 'dragOrigemIntacta', 'dragEspelhosLevantados', 'dragParceirosPorPeca',
+    'dragSelecaoLevantada', 'altAgora', 'selectionBox', 'arrastoDeCamada', 'arrastoDeQuadrado', 'modoJuntar', 'avisoDaBarra', 'barraPremida',
+    // a cadeia dos cliques
+    'suppressDrawUntilRelease', 'cliqueFechouSobreposicao', 'shiftNoClique', 'cliqueRepetido', 'arrastoComecouNaTela', 'altNoClique',
+    'soEstaPecaNoClique', 'snapshotAntesDoArrasto', 'snapshotAntesDoPunho', 'passoDoPunho', 'ultimoCliqueFoiDeVersao',
+    'cliqueAnteriorFoiDeVersao', 'letraDoUltimoClique', 'letraDoCliqueAnterior',
+    'ultimoCliqueAbriuLetra', 'cliqueAnteriorAbriuLetra', 'cartazDoPrimeiroClique', 'ultimoNudge', 'passoDaRajada',
+    // o que está gravado e as contagens
+    'ultimaAssinatura', 'ultimaAssinaturaFolha', 'avisoRecuperado', 'recuperouAlgoQueSeVe', 'conteudoGuardado', 'quandoGuardado',
+    'usosAcumulados', 'usosPorLetra', 'baseSessao', 'ultimaContagem', 'baseLetra', 'ultimaLetra', 'ultimaRecusa', 'baseDesenho',
+    'vaziasNaFolha', 'visitadosNaSessao', 'sequenciaDesenho', 'acontecimentosDasVersoes', 'vezesLigadaNaSessao',
+    'versoesApagadasNaSessao', 'partidaPorEnviar'
+];
+var memoriaLimpa = null;   // nome → JSON: cada uma como estava ao abrir a página
+
+// No começo do setup, antes de alguma coisa mexer nelas.
+function fotografarMemoria() {
+    memoriaLimpa = {};
+    MEMORIA_DO_PROJECTO.forEach(function (v) { memoriaLimpa[v] = JSON.stringify(window[v]); });
+}
+
+// A memória como no fim do setup, sem projecto nenhum.
+function esvaziarMemoria() {
+    MEMORIA_DO_PROJECTO.forEach(function (v) { window[v] = memoriaLimpa[v] === undefined ? undefined : JSON.parse(memoriaLimpa[v]); });
+    toque.folha = null;   // os comandos que um toque mostrou eram de uma folha do projecto de antes
+    collisionMap = createCollisionMap();
+    updateArtboardBounds();
+    calculateLayout();
+    initAllCharacters();
+    loadCharacter('A');
+    miniaturasDeOutroProjecto();
+    if (previewInput) previewInput.value = '';
+}
+
+// Corre `fn` com a memória limpa, sem sessão nem projecto aberto, e no fim volta
+// tudo ao que estava: é assim que se lê um ficheiro para um projecto novo, e
+// que se guarda em ficheiro um projecto que não está aberto, sem tocar no que
+// está. Guarda-se a própria memória, e não uma cópia: a selecção aponta para as
+// peças do tabuleiro.
+function comMemoriaLimpa(fn) {
+    var valores = MEMORIA_DO_PROJECTO.map(function (v) { return window[v]; });
+    var mapa = collisionMap, aberto = projectoAberto, s = sessao;
+    sessao = null;
+    projectoAberto = null;
+    try {
+        esvaziarMemoria();
+        return fn();
+    } finally {
+        MEMORIA_DO_PROJECTO.forEach(function (v, i) { window[v] = valores[i]; });
+        collisionMap = mapa;
+        projectoAberto = aberto;
+        sessao = s;
+        updateArtboardBounds();
+        calculateLayout();
+        miniaturasDeOutroProjecto();
+        if (previewInput) previewInput.value = previewText;
+    }
+}
+
+// O projecto do projectoAberto passa do browser para a memória, que tem de
+// estar limpa. No fim, o que está na memória é o que está gravado: sem nada
+// desenhado a seguir, não há nada para gravar nem para contar.
+function carregarProjecto() {
+    usosAcumulados = contagemGravada(CHAVE_USOS);
+    usosPorLetra = contagemGravada(CHAVE_USOS_LETRA);
+    recuperarGuias();   // antes do trabalho, que não as traz (o encaixe vem depois dele)
+    var reg = jsonDoProjecto(CHAVE_AUTOSAVE);
+    quandoGuardado = (reg && typeof reg.quando === 'number') ? reg.quando : 0;
+    recuperarTrabalho();
+    calculateLayout();
+    // As guias dentro da folha do alfabeto, que só agora se sabe qual é: o
+    // trabalho pode tê-la mudado e pode ter aberto num cartaz (por isso conta o
+    // formato do alfabeto, e não o da folha aberta). Mesmo sem trabalho, pode
+    // haver guias guardadas de outra folha.
+    if (encaixarGuiasNaFolha()) guardarGuias();
+    guardarTrabalho(true);   // só mede (ver conteudoGuardado)
+    ultimaAssinatura = assinaturaDoTrabalho();
+    ultimaAssinaturaFolha = assinaturaDaFolha();
+}
+
+// --- ABRIR E FECHAR --------------------------------------------------------
+
+// Qual é o projecto a que se volta ao recarregar a página ('' : nenhum, e
+// aparece a página dos projectos). É deste separador, e acaba com ele: uma
+// visita nova começa sempre pela página.
+function marcarProjectoAberto(id) {
+    if (MODO_DEMO) return;
+    try {
+        if (id) sessionStorage.setItem(CHAVE_PROJECTO_ABERTO, id);
+        else sessionStorage.removeItem(CHAVE_PROJECTO_ABERTO);
+    } catch (e) {}
+}
+
+function abrirProjecto(id, aoRecarregar) {
+    var p = entradaDoProjecto(id);
+    if (!p || p.dono !== donoActual()) { mostrarProjectos(); return; }   // apagado noutro separador
+    // O que já está na memória continua exactamente como ficou.
+    if (projectoAberto && projectoAberto.id === id && !gravadoNoutroSeparador()) {
+        projectoAberto = p;
+        tirarPaginaDosProjectos();
+        marcarProjectoAberto(id);
+        return;
+    }
+    try {
+        fecharProjecto();
+        esvaziarMemoria();
+        projectoAberto = p;
+        carregarProjecto();
+        // A nota de que o trabalho voltou, só ao recarregar: quem o escolheu na
+        // página já sabe. E só quando voltou alguma coisa que se veja.
+        if (aoRecarregar && recuperouAlgoQueSeVe) avisoRecuperado = 300;   // ~5 segundos
+        ajustarZoomDeArranque();
+        iniciarSessao();
+    } catch (err) {
+        sessao = null;
+        projectoAberto = null;
+        esvaziarMemoria();
+        avisar('This project could not be opened. It is still saved on this computer.');
+        mostrarProjectos();
+        return;
+    }
+    tirarPaginaDosProjectos();
+    marcarProjectoAberto(id);
+    mostrarManualNaPrimeiraVisita();
+}
+
+// O que mudou desde o último tique grava-se e conta já (ver verificarAutosave):
+// antes de ir à página, de fechar o projecto e de fechar a página do browser. A
+// meio de um arrasto não se grava, porque há peças fora do tabuleiro.
+function registarOQueFalta() {
+    if (!projectoAberto) return;
+    var a = assinaturaDoTrabalho();
+    if (a === ultimaAssinatura) return;
+    if (!isDraggingSelection) guardarTrabalho();
+    ultimaAssinatura = a;   // depois de gravar (ver guardarTrabalho)
+    var aFolha = assinaturaDaFolha();
+    if (aFolha === ultimaAssinaturaFolha) return;
+    ultimaAssinaturaFolha = aFolha;
+    registarActividade();
+}
+
+// Grava e fecha o projecto aberto, com o código de quem o tem: corre sempre
+// antes de a pessoa mudar. A memória só se esvazia com o projectoAberto já a
+// null: um projecto nunca fica, nem por um instante, com a memória de outro.
+function fecharProjecto() {
+    if (!projectoAberto) return;
+    registarOQueFalta();
+    guardarTrabalho();
+    fecharSessao();
+    projectoAberto = null;
+    esvaziarMemoria();
+    escoarFila();
+}
+
+// O botão Projects (e o Shift+O, e o toque). Na consulta, que não tem
+// projectos, é o Import.
+function irParaProjectos() {
+    if (MODO_CONSULTA) { importProjectJSON(); return; }
+    if (interfaceBloqueada() || overlayPortao || !podeTrocarDeTela()) return;
+    fecharMenu();
+    if (previewInput) previewInput.blur();
+    registarOQueFalta();
+    if (projectoAberto) guardarTrabalho();
+    enviarNumaPausa();
+    marcarProjectoAberto('');   // recarregar a página dos projectos mostra-a a ela
+    mostrarProjectos();
+    posicionarCampoPreview();   // o campo da palavra esconde-se: por baixo da página, o draw não corre
+}
+
+// Com a página tirada, a ferramenta é desenhada antes de se ver.
+function tirarPaginaDosProjectos() {
+    if (!overlayProjectos) return;
+    var ov = overlayProjectos;
+    fecharMenu();
+    fecharCaixaDoNome();
+    fecharGuideNaPagina();
+    overlayProjectos = null;
+    paginaFechadaEm = Date.now();
+    try { redraw(); } finally { ov.remove(); }
+}
+
+// Um clique (ou um toque) logo a seguir a `quando` é ainda do mesmo gesto: o 2.º
+// de um duplo clique, que cai no que acabou de aparecer.
+function seguiuSeA(quando, evento) {
+    return Date.now() - quando < ((evento && evento.detail > 1) ? 700 : 350);
+}
+
+// Um 3.º clique, depois do duplo clique que abriu um projecto, cai já na
+// ferramenta: não escolhe nem pousa nada.
+function cliqueDeQuemAbriuOProjecto(evento) {
+    return seguiuSeA(paginaFechadaEm, evento);
+}
+
+// À entrada, com a pessoa já conhecida: o projecto em que estava, ao recarregar;
+// senão a página, logo com a caixa do nome se ainda não tem nenhum.
+function entrarNosProjectos() {
+    var id = null;
+    try { id = sessionStorage.getItem(CHAVE_PROJECTO_ABERTO); } catch (e) {}
+    var p = id && entradaDoProjecto(id);
+    if (p && p.dono === donoActual()) abrirProjecto(id, true);
+    else mostrarProjectos({ pedirNome: !projectosDaPessoa().length });
+}
+
+// --- A PÁGINA --------------------------------------------------------------
+// HTML por cima do canvas, com os estilos por JS (o Cargo esvazia o CSS) e com as
+// medidas da ferramenta (pedido do Ângelo, 7/Dez: «está tudo muito solto»): 13
+// até às bordas, 11 entre os cartões, e os botões, os tamanhos de letra e os
+// cinzentos das barras. O que também há na ferramenta está no sítio que lá tem
+// (no mesmo dia: «é bom criarmos estas previsibilidades»). Por baixo dos menus,
+// do portão e da avaliação. Só age no clique, nunca ao carregar: assim o largar
+// do rato já não cai na ferramenta que aparece a seguir.
+
+function elemento(etiqueta, estilos, texto) {
+    var el = document.createElement(etiqueta);
+    if (estilos) estilo(el, estilos);
+    if (texto !== undefined) el.textContent = texto;
+    return el;
+}
+
+// Um botão sem o aspecto do browser, e com a seta, como os da ferramenta. A
+// classe é para os atalhos do Cargo, que só poupam quem a tem (ver
+// forceCanvasLayout): com o foco num botão, Shift+A e Shift+E abriam o editor dele.
+function botaoSimples(estilos, aoClicar) {
+    var b = elemento('button', {
+        'appearance': 'none', '-webkit-appearance': 'none', 'background': 'transparent', 'border': '0', 'border-radius': '0',
+        'box-shadow': 'none', 'box-sizing': 'border-box', 'margin': '0', 'padding': '0', 'cursor': 'default', 'color': 'inherit',
+        'font': 'inherit', 'letter-spacing': 'normal', 'text-align': 'left', 'text-transform': 'none', 'touch-action': 'manipulation'
+    });
+    b.type = 'button';
+    b.classList.add('mcforms-wrapper');
+    estilo(b, estilos);
+    b.addEventListener('click', aoClicar);
+    return b;
+}
+
+// O Guide e o pragmatipo.pt: os botões do rodapé da barra lateral da ferramenta,
+// com o tamanho e as cores deles (ver btnAtalhos e btnHome). Ao passar, mais escuro
+// do que lá: aqui o fundo é o cinzento da página, e com o 235 o botão sumia-se.
+function botaoDaPagina(texto, dica, aoClicar) {
+    var fora = { 'background': '#f9f9f9', 'color': '#969696' };
+    var b = botaoSimples({ 'width': '124px', 'height': '34px', 'border-radius': '6px', 'display': 'flex', 'align-items': 'center',
+        'justify-content': 'center', 'white-space': 'nowrap', 'font': '700 9.5px ' + PILHA_DE_FONTES },
+        function () { estilo(b, fora); aoClicar(); });   // o que ele abre pode tapá-lo: não fica aceso
+    b.textContent = texto;
+    b.title = dica;
+    estilo(b, fora);
+    b.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch') estilo(b, { 'background': '#e0e0e0', 'color': '#505050' }); });
+    b.addEventListener('pointerleave', function () { estilo(b, fora); });
+    return b;
+}
+
+// Os dois primeiros cartões, a tracejado: começar um projecto novo, ou trazer um
+// de um ficheiro (pedido do Ângelo, 7/Dez: «à beira do New project»). Os sinais
+// são os do plus.svg e do importar.svg, do mesmo tamanho; como imagens só saíam a
+// preto.
+var SINAL_DE_MAIS = 'M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z';
+var SINAL_DE_IMPORTAR = 'M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34Z' +
+    'M160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-42.34-61.66a8,8,0,0,1,0,11.32l-24,24a8,8,0,0,1-11.32,0l-24-24' +
+    'a8,8,0,0,1,11.32-11.32L120,164.69V120a8,8,0,0,1,16,0v44.69l10.34-10.35A8,8,0,0,1,157.66,154.34Z';
+function cartaoDeJuntar(texto, tracado, aoClicar) {
+    var b = botaoSimples({ 'height': ALTURA_DO_CARTAO + 'px', 'width': '100%', 'border': '1px dashed #bdbdbd', 'border-radius': '6px', 'display': 'flex',
+        'flex-direction': 'column', 'align-items': 'center', 'justify-content': 'center', 'gap': '6px',
+        'font': '700 11px ' + PILHA_DE_FONTES, 'color': '#0a0' }, aoClicar);
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    svg.setAttribute('viewBox', '0 0 256 256');
+    p.setAttribute('d', tracado);
+    svg.appendChild(estilo(p, { 'fill': 'currentColor' }));
+    b.appendChild(estilo(svg, { 'display': 'block', 'width': '32px', 'height': '32px' }));
+    b.appendChild(elemento('span', null, texto));
+    b.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch') estilo(b, { 'border-color': '#009600' }); });
+    b.addEventListener('pointerleave', function () { estilo(b, { 'border-color': '#bdbdbd' }); });
+    return b;
+}
+
+// «Maria · P7K2M4QX9»; num par, as duas alcunhas e o código do par.
+function quemEstaNaPagina() {
+    if (MODO_DEMO) return 'Demo';
+    if (!participante) return '';
+    var nomes = alcunhasDe(participante);
+    return (nomes ? nomes + ' \u00a0·\u00a0 ' : '') + participante.id;
+}
+
+function dataCurta(ms) {
+    var d = new Date(ms), meses = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return d.getDate() + ' ' + meses[d.getMonth()] + (d.getFullYear() === new Date().getFullYear() ? '' : ' ' + d.getFullYear());
+}
+
+function quandoFoi(ms) {
+    var dia = new Date(ms).toDateString(), ontem = new Date();
+    if (dia === new Date().toDateString()) return 'today';
+    ontem.setDate(ontem.getDate() - 1);
+    return dia === ontem.toDateString() ? 'yesterday' : dataCurta(ms);
+}
+
+// `opcoes` (opcional): { realcar: o id do cartão acabado de chegar, pedirNome:
+// abre logo a caixa do nome }. Com a página já à vista, refá-la no mesmo sítio.
+// A barra de cima e os botões do fundo ficam parados, como na ferramenta; o
+// título e os cartões rolam.
+function mostrarProjectos(opcoes) {
+    opcoes = opcoes || {};
+    fecharMenu();
+    fecharCaixaDoNome();
+    fecharGuideNaPagina();
+    tentarGravarOutraVez();
+    var antes = overlayProjectos, rolado = antes ? antes.querySelector('[data-rola]').scrollTop : 0;
+
+    var ov = elemento('div', {
+        'position': 'fixed', 'left': '0', 'top': '0', 'width': '100%', 'height': '100%', 'z-index': '2147481000',
+        'background': '#eee', 'overflow': 'hidden', 'touch-action': 'pan-y', 'display': 'flex', 'flex-direction': 'column',
+        'box-sizing': 'border-box', 'margin': '0', 'padding': '0', 'font': '400 11px ' + PILHA_DE_FONTES, 'line-height': '1.25',
+        'color': '#111', 'outline': 'none', 'cursor': 'default', 'text-align': 'left', 'user-select': 'none', '-webkit-user-select': 'none'
+    });
+    ov.id = 'pragmatipo-projectos';
+    ov.tabIndex = -1;
+    ov.classList.add('mcforms-wrapper');
+
+    // Com o menu de um cartão aberto, carregar noutro sítio só o fecha, como na
+    // ferramenta. E o 2.º clique de um duplo clique no botão Projects (ou no
+    // Start, num cartão novo…) cai já na página: não conta.
+    var engolir = false;
+    ov.addEventListener('pointerdown', function () { engolir = !!menuAberto; fecharMenu(); }, true);
+    ov.addEventListener('click', function (e) {
+        var cedo = e.detail > 0 && seguiuSeA(paginaAbertaEm, e);
+        if (engolir || cedo) { e.preventDefault(); e.stopPropagation(); }
+        engolir = false;
+    }, true);
+    ov.addEventListener('click', function (e) { if (!e.target.closest('button')) escolherCartao(''); });
+    ov.addEventListener('keydown', function (e) {
+        engolir = false;
+        e.stopPropagation();   // os atalhos do Cargo estão na janela
+        if (e.key === 'Tab') fecharMenu();   // o foco passa a outro cartão, e o menu era do anterior
+        // O Enter abre o projecto a verde, se o foco não estiver num botão.
+        if (e.key === 'Enter' && !e.repeat && !ov.inert && !menuAberto && !e.target.closest('button') && cartaoEscolhido &&
+            ov.querySelector('[data-projecto="' + cartaoEscolhido + '"]')) {
+            e.preventDefault();
+            abrirProjecto(cartaoEscolhido);
+        }
+    });
+
+    // --- A BARRA DE CIMA: só o nome e, do lado oposto, de quem são os projectos.
+    var ix = lerProjectos(), meus = projectosDaPessoa(ix);
+    var topo = elemento('div', { 'flex': '0 0 auto', 'box-sizing': 'border-box', 'min-height': (34 + 2 * MARGEM_DA_JANELA) + 'px', 'background': '#f9f9f9',
+        'display': 'flex', 'align-items': 'center', 'justify-content': 'space-between', 'gap': '14px', 'padding': MARGEM_DA_JANELA + 'px' });
+    topo.appendChild(elemento('div', { 'font': '700 20px ' + PILHA_DE_FONTES, 'letter-spacing': '-0.2px' }, 'Pragmatipo'));
+    topo.appendChild(elemento('div', { 'color': '#969696', 'text-align': 'right', 'min-width': '0', 'overflow-wrap': 'anywhere' }, quemEstaNaPagina()));
+    ov.appendChild(topo);
+
+    // --- NA PARTE CINZENTA, o título e os cartões: 13 até às bordas, 11 entre eles.
+    var rola = elemento('div', { 'flex': '1 1 0', 'min-height': '0', 'overflow-x': 'hidden', 'overflow-y': 'auto', 'overscroll-behavior': 'contain',
+        'touch-action': 'pan-y', 'outline': 'none' });
+    rola.setAttribute('data-rola', '');
+    rola.tabIndex = -1;
+    rola.addEventListener('scroll', function () { if (menuDeQuem === 'projecto') fecharMenu(); });
+    var nomeDaPagina = elemento('div', { 'display': 'flex', 'flex-wrap': 'wrap', 'align-items': 'baseline', 'column-gap': '14px',
+        'padding': MARGEM_DA_JANELA + 'px ' + MARGEM_DA_JANELA + 'px 0' });
+    nomeDaPagina.appendChild(elemento('span', { 'font': '700 14px ' + PILHA_DE_FONTES }, 'Your projects'));
+    if (meus.length) nomeDaPagina.appendChild(elemento('span', { 'color': '#6e6e6e' }, dicaDeAbrirProjecto()));
+    rola.appendChild(nomeDaPagina);
+    var grelha = elemento('div', { 'display': 'grid', 'gap': '11px', 'padding': '11px ' + MARGEM_DA_JANELA + 'px 0', 'box-sizing': 'border-box',
+        'grid-template-columns': 'repeat(auto-fill, minmax(min(' + LARGURA_DO_CARTAO + 'px, 100%), 1fr))' });
+    grelha.appendChild(cartaoDeJuntar('New project', SINAL_DE_MAIS, pedirProjectoNovo));
+    grelha.appendChild(cartaoDeJuntar('Import project', SINAL_DE_IMPORTAR, function () {
+        paginaAbertaEm = Date.now();   // o 2.º clique de um duplo clique não abre outra escolha de ficheiro
+        if (podeHaverMaisUm(0)) importProjectJSON();
+    }));
+
+    // O mais recente primeiro: o que se mudou, criou ou trouxe há menos tempo.
+    meus.map(function (p) {
+        var d = jsonDoProjecto(CHAVE_AUTOSAVE, p.id);
+        var mudou = (d && typeof d.quando === 'number') ? d.quando : 0;
+        return { p: p, d: d, mudou: mudou, ordem: Math.max(mudou, p.criado) };
+    }).sort(function (a, b) { return (b.ordem - a.ordem) || (b.p.n - a.p.n); }).forEach(function (i) {
+        grelha.appendChild(cartaoDoProjecto(i.p, i.d, i.mudou));
+    });
+    rola.appendChild(grelha);
+    ov.appendChild(rola);
+
+    // --- AO FUNDO, no mesmo cinzento: o Guide e o pragmatipo.pt, no sítio que têm
+    // na barra lateral da ferramenta (ver btnAtalhos e btnHome), e a nota à direita.
+    var pe = elemento('div', { 'flex': '0 0 auto', 'box-sizing': 'border-box', 'min-height': ALTURA_RODAPE_LATERAL + 'px', 'display': 'flex',
+        'align-items': 'flex-end', 'justify-content': 'space-between', 'gap': '14px', 'padding': '10px ' + MARGEM_DA_JANELA + 'px 8px',
+        'border-top': '1px solid transparent' });
+    var botoes = elemento('div', { 'flex': '0 0 auto', 'display': 'flex', 'flex-direction': 'column', 'gap': '9px' });
+    botoes.appendChild(botaoDaPagina('Guide', 'Guide & keyboard shortcuts', abrirGuideNaPagina));
+    botoes.appendChild(botaoDaPagina('pragmatipo.pt', 'Back to pragmatipo.pt', function () { fecharMenu(); goToSite(); }));
+    pe.appendChild(botoes);
+    var nota = elemento('div', { 'color': '#6e6e6e', 'line-height': '16px', 'min-width': '0', 'padding': '9px 0', 'text-align': 'right', 'text-wrap': 'balance' }, MODO_DEMO
+        ? 'Demo: your projects are not saved or sent. To keep one, save it as a file.'
+        : autosaveOK
+        ? 'Projects stay in this browser, even if you refresh or close this tab.'
+        : 'This browser is not letting Pragmatipo save, and the latest changes are lost when you close this page. Save your projects as files.');
+    if (!autosaveOK && !MODO_DEMO) estilo(nota, { 'color': '#c00' });
+    pe.appendChild(nota);
+    ov.appendChild(pe);
+    // Com cartões escondidos por baixo, um traço, como o do cimo desse rodapé.
+    var verSeHaMais = function () {
+        estilo(pe, { 'border-top-color': rola.scrollHeight - rola.clientHeight - rola.scrollTop > 1 ? '#ddd' : 'transparent' });
+    };
+    rola.addEventListener('scroll', verSeHaMais);
+    if (window.ResizeObserver) new ResizeObserver(verSeHaMais).observe(rola);   // corre logo, e com a janela a mudar de tamanho
+
+    document.body.appendChild(ov);
+    overlayProjectos = ov;
+    if (antes) { rola.scrollTop = rolado; antes.remove(); }
+    paginaAbertaEm = Date.now();
+    cartaoDoUltimoClique = { id: '', t: 0 };
+    escolherCartao(opcoes.realcar || (antes ? cartaoEscolhido : ''));
+    var chegou = opcoes.realcar && ov.querySelector('[data-projecto="' + opcoes.realcar + '"]');
+    if (chegou && chegou.scrollIntoView) chegou.scrollIntoView({ block: 'nearest' });
+    if (!overlayPortao) { try { rola.focus({ preventScroll: true }); } catch (e) {} }
+    if (opcoes.pedirNome) pedirProjectoNovo();
+}
+
+// No toque, dois toques. Antes do primeiro ponteiro, o que o aparelho diz ser.
+function dicaDeAbrirProjecto() {
+    return (ponteiroDaDica ? dicaDeToque() : ecraTatil) ? 'Double-tap a project to open it' : 'Double-click a project to open it';
+}
+
+// Um cartão são dois botões: a miniatura com o nome, que escolhe e abre o
+// projecto (ver cliqueNoCartao), e o «···». `d`: o registo do trabalho (null:
+// nada desenhado). Um registo estragado não pode levar a página inteira atrás.
+// Os contornos são os das letras da Preview alphabet, que também se abrem com um
+// duplo clique: mais escuro ao passar, verde no escolhido.
+var LARGURA_DO_CARTAO = 220, ALTURA_DO_CARTAO = 200;   // a largura é a menor: os cartões enchem a linha
+function cartaoDoProjecto(p, d, mudou) {
+    var cartao = elemento('div', { 'position': 'relative', 'height': ALTURA_DO_CARTAO + 'px', 'min-width': '0', 'box-sizing': 'border-box',
+        'background': '#fff', 'border': '1px solid #e2e2e2', 'border-radius': '6px', 'overflow': 'hidden' });
+    cartao.setAttribute('data-projecto', p.id);
+
+    var abrir = botaoSimples({ 'display': 'flex', 'flex-direction': 'column', 'align-items': 'stretch', 'width': '100%', 'height': '100%',
+        'outline': 'none' }, function (e) { cliqueNoCartao(p.id, e, abrir); });
+    abrir.addEventListener('focus', function () { escolherCartao(p.id); });   // também com o Tab
+    var mini = elemento('span', { 'flex': '1 1 0', 'min-height': '0', 'display': 'flex', 'align-items': 'center', 'justify-content': 'center',
+        'padding': '10px', 'box-sizing': 'border-box' });
+    var svg = '', contas = [];
+    try { svg = svgDaMiniatura(d, 240, 150); contas = contasDoRegisto(d); } catch (e) { svg = ''; }
+    if (svg) {
+        var url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+        var img = elemento('img', { 'display': 'block', 'max-width': '100%', 'max-height': '100%', 'width': 'auto', 'height': 'auto', 'pointer-events': 'none' });
+        img.alt = '';
+        img.draggable = false;
+        img.onload = img.onerror = function () { URL.revokeObjectURL(url); };
+        img.src = url;
+        mini.appendChild(img);
+    } else {
+        mini.appendChild(elemento('span', { 'color': '#aaa' }, 'Nothing drawn yet'));
+    }
+    abrir.appendChild(mini);
+
+    var pe = elemento('span', { 'flex': '0 0 auto', 'display': 'block', 'border-top': '1px solid #eee', 'padding': '8px 44px 9px 10px' });
+    var corta = { 'display': 'block', 'overflow': 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' };
+    var nome = elemento('span', corta, p.nome);
+    estilo(nome, { 'font': '700 12px ' + PILHA_DE_FONTES, 'line-height': '16px', 'margin': '0 0 1px' });
+    // Uma folga para o relógio: o registo de um projecto acabado de chegar é
+    // gravado logo a seguir à entrada dele.
+    var quando = (mudou > p.criado + 2000) ? 'edited ' + quandoFoi(mudou)
+               : (p.origem === 'importado' ? 'imported ' : p.origem === 'duplicado' ? 'duplicated ' : 'created ') + quandoFoi(p.criado);
+    var meta = elemento('span', corta, contas.concat(quando).join(' · '));
+    estilo(meta, { 'color': '#969696', 'font-size': '10px', 'line-height': '14px' });
+    pe.appendChild(nome);
+    pe.appendChild(meta);
+    abrir.appendChild(pe);
+    abrir.title = p.nome;
+    cartao.appendChild(abrir);
+
+    var pontos = botaoSimples({ 'position': 'absolute', 'right': '7px', 'bottom': '7px', 'width': '34px', 'height': '34px', 'border-radius': '6px',
+        'display': 'flex', 'align-items': 'center', 'justify-content': 'center', 'color': '#969696',
+        'font': '700 15px ' + PILHA_DE_FONTES, 'letter-spacing': '1px' }, function () { escolherCartao(p.id); abrirMenuDoProjecto(p.id, pontos); });
+    pontos.textContent = '···';
+    pontos.setAttribute('aria-label', 'More options for ' + p.nome);
+    pontos.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch') estilo(pontos, { 'background': '#ebebeb', 'color': '#505050' }); });
+    pontos.addEventListener('pointerleave', function () { estilo(pontos, { 'background': 'transparent', 'color': '#969696' }); });
+    cartao.appendChild(pontos);
+    // O botão direito abre o mesmo menu, no ponteiro, como na prancheta (decisão
+    // do Ângelo, 8/Dez; até aí abria o do browser). Com o dedo, segurar não é
+    // pedir um menu (ver aoMenuDeContexto): há o «···».
+    cartao.addEventListener('contextmenu', function (e) {
+        e.preventDefault();
+        if ((e.pointerType || ultimoPonteiro) === 'touch') return;
+        escolherCartao(p.id);
+        abrirMenuNoPonto('projecto', itensDoProjecto(p.id), e.clientX, e.clientY);
+    });
+
+    cartao.pintar = function (paira) {
+        var este = cartaoEscolhido === p.id;
+        estilo(cartao, { 'border-color': este ? '#009600' : paira ? '#bebebe' : '#e2e2e2' });
+        estilo(pe, { 'background': este ? '#dcffdc' : 'transparent', 'border-top-color': este ? '#c4ecc4' : '#eee' });
+        estilo(nome, { 'color': este ? '#008200' : '#111' });
+    };
+    cartao.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch') cartao.pintar(true); });
+    cartao.addEventListener('pointerleave', function () { cartao.pintar(false); });
+    return cartao;
+}
+
+// O cartão escolhido, só um de cada vez, a verde ('' tira a escolha).
+var cartaoEscolhido = '';
+function escolherCartao(id) {
+    cartaoEscolhido = id;
+    if (overlayProjectos) overlayProjectos.querySelectorAll('[data-projecto]').forEach(function (c) { c.pintar(false); });
+}
+
+// Um clique escolhe o cartão; o 2.º seguido no mesmo abre o projecto (pedido do
+// Ângelo, 7/Dez: «para entrar nos projetos põe duplo clique»; até aí bastava um).
+// Com o rato, quem diz que é o 2.º é o browser, com a velocidade escolhida no
+// sistema; no toque, é o tempo, como nas letras das previews (ver
+// segundoCliqueNaLetra). Com o teclado (Enter, ou a barra de espaço: sem
+// detail), abre logo: por isso o cartão escolhido fica com o foco, que o Safari
+// não dá aos botões.
+function cliqueNoCartao(id, e, botaoDele) {
+    var antes = cartaoDoUltimoClique, agora = Date.now();
+    var segundo = antes.id === id && (e.detail > 1 || agora - antes.t < DURACAO_DUPLO_TOQUE);
+    if (e.detail === 0 || segundo) { abrirProjecto(id); return; }
+    cartaoDoUltimoClique = { id: id, t: agora };
+    escolherCartao(id);
+    try { botaoDele.focus({ preventScroll: true }); } catch (err) {}
+}
+
+// --- O GUIDE, POR CIMA DA PÁGINA -------------------------------------------
+// O mesmo da ferramenta, desenhado no canvas, que enquanto ele está aberto passa
+// para cima da página (pedido do Ângelo, 7/Dez: um botão Guide também aqui). Vai
+// para o fim do body, e não só para um z-index maior: no Cargo está dentro de um
+// bloco que fica sempre por baixo dela. A página continua à vista por trás,
+// escurecida, e não responde. Os cliques, a roda, os toques e o Esc são do Guide
+// (ver guideNaPagina no mousePressed, no mouseWheel e no zonaDoToque).
+function abrirGuideNaPagina() {
+    var tela = document.querySelector('canvas.p5Canvas');
+    if (guideNaPagina || !overlayProjectos || !tela) return;
+    fecharMenu();
+    abrirManual();
+    guideNaPagina = { tela: tela, pai: tela.parentNode, irmao: tela.nextSibling, aberto: Date.now() };
+    overlayProjectos.inert = true;
+    redraw();   // antes de o canvas se ver: ainda tem a ferramenta, ou nada
+    document.body.appendChild(tela);
+    tela.style.setProperty('z-index', '2147481500', 'important');
+}
+
+function desenharGuideNaPagina() {
+    acompanharDensidadeDoEcra();
+    cursor(ARROW);
+    clear();
+    drawShortcutsModal();
+}
+
+// O canvas volta para onde estava. O 2.º clique de um duplo clique no ✕ (ou
+// fora do Guide) cai já na página: não conta.
+function fecharGuideNaPagina() {
+    if (!guideNaPagina) return;
+    var g = guideNaPagina;
+    guideNaPagina = null;
+    showShortcutsModal = false;
+    g.tela.style.setProperty('z-index', '9998', 'important');
+    g.pai.insertBefore(g.tela, g.irmao && g.irmao.parentNode === g.pai ? g.irmao : null);
+    paginaAbertaEm = Date.now();
+    if (overlayProjectos && !overlayPortao) {
+        overlayProjectos.inert = false;
+        try { overlayProjectos.querySelector('[data-rola]').focus({ preventScroll: true }); } catch (e) {}
+    }
+}
+
+// O menu de um cartão: o do «···» e o do botão direito.
+function itensDoProjecto(id) {
+    return [
+        { texto: 'Rename', icone: 'pencil.svg', accao: function () { mudarNomeDoProjecto(id); } },
+        { texto: 'Duplicate', icone: 'copy.svg', accao: function () { duplicarProjecto(id); } },
+        { texto: 'Save as file (JSON)', icone: 'guardar.svg', accao: function () { guardarProjectoEmFicheiro(id); } },
+        { separador: true },
+        { texto: 'Delete', icone: 'limpar-alfabeto.svg', perigo: true, accao: function () { apagarProjecto(id); } }
+    ];
+}
+
+function abrirMenuDoProjecto(id, pontos) {
+    abrirMenu('projecto', itensDoProjecto(id), 0, 0);
+    // Por baixo do «···», encostado à direita dele; se não couber, por cima.
+    var r = pontos.getBoundingClientRect(), m = menuAberto.getBoundingClientRect();
+    var topo = (r.bottom + 4 + m.height + 6 <= window.innerHeight) ? r.bottom + 4 : Math.max(6, r.top - 4 - m.height);
+    var esquerda = Math.max(6, Math.min(r.right - m.width, window.innerWidth - m.width - 6));
+    estilo(menuAberto, { 'left': Math.round(esquerda) + 'px', 'top': Math.round(topo) + 'px' });
+}
+
+// O Esc na página: com o Guide ou a caixa do nome abertos, fecha-os; senão, volta
+// ao projecto que está na memória, se houver um. (O de um menu aberto trata dele
+// o teclaComMenuDeContexto.)
+window.addEventListener('keydown', function (e) {
+    if (!overlayProjectos || overlayPortao || avaliacaoAberta || menuAberto) return;
+    if (e.key !== 'Escape' && e.key !== 'Esc' || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (guideNaPagina) fecharGuideNaPagina();
+    else if (caixaDoNome) caixaDoNome.cancelar();
+    else if (projectoAberto) abrirProjecto(projectoAberto.id);
+}, true);
+
+// O browser já tem outra pessoa inscrita, que não é a desta página: inscreveu-se,
+// ou o par separou-se, noutro separador ou noutra página.
+function mudouAPessoa() {
+    var outra = null;
+    try { outra = JSON.parse(lerChave(CHAVE_PARTICIPANTE) || 'null'); } catch (e) {}
+    return !!(outra && outra.id && outra.id !== donoActual());
+}
+
+// Outro separador criou, apagou ou mudou o nome a um projecto: a página fica em
+// dia, se não houver nada a meio por cima dela.
+window.addEventListener('storage', function (e) {
+    if (MODO_DEMO || MODO_CONSULTA) return;
+    // Ou mudou lá a pessoa deste computador (ver mudouAPessoa). Continuar aqui com
+    // a de antes escondia-lhe os projectos: duas inscrições, ou um projecto novo em
+    // nome do par. Recarrega e fica com a mesma.
+    if (e.key === CHAVE_PARTICIPANTE) {
+        if (mudouAPessoa()) window.location.reload();
+        return;
+    }
+    if (e.key !== CHAVE_PROJECTOS && e.key !== null) return;
+    refrescarProjectoAberto();
+    if (overlayProjectos && !overlayPortao && !avaliacaoAberta && !menuAberto && !caixaDoNome && !guideNaPagina) mostrarProjectos();
+});
+
+// --- CRIAR, MUDAR O NOME, DUPLICAR, APAGAR ---------------------------------
+
+// Há lugar para mais um, com `tamanho` caracteres? Se não há, diz porquê.
+function podeHaverMaisUm(tamanho) {
+    if (projectosDaPessoa().length >= MAX_PROJECTOS) {
+        avisar('You already have ' + MAX_PROJECTOS + ' projects on this computer, which is the limit.\n\n' +
+               'To make room, save one you no longer need as a file and delete it here.');
+        return false;
+    }
+    if (!haEspacoPara(tamanho)) {
+        avisar('This browser has no room for another project.\n\n' +
+               'To make room, save one you no longer need as a file and delete it here.');
+        return false;
+    }
+    return true;
+}
+
+function pedirProjectoNovo() {
+    if (!podeHaverMaisUm(0)) return;
+    var ix = lerProjectos();
+    pedirNome({
+        titulo: 'New project', sub: 'Give it a name. You can change it later.', botao: 'Start',
+        // Sem nome escrito, fica este, que se vê a cinzento no campo.
+        sugestao: 'Project ' + (Math.max.apply(null, numerosDe(ix, donoActual()).concat(0)) + 1),
+        aoConfirmar: function (nome) { if (podeHaverMaisUm(0)) abrirProjecto(criarEntrada({ nome: nome }).id); }
+    });
+}
+
+function mudarNomeDoProjecto(id) {
+    var p = entradaDoProjecto(id);
+    if (!p) { mostrarProjectos(); return; }
+    pedirNome({
+        titulo: 'Rename project', sub: '', botao: 'Save', valor: p.nome, sugestao: p.nome,
+        aoConfirmar: function (nome) {
+            var ix = lerProjectos(), q = entradaDoProjecto(id, ix);
+            if (q && nome && nome !== q.nome) { q.nome = nome; gravarProjectos(ix); refrescarProjectoAberto(); }
+            mostrarProjectos();
+        }
+    });
+}
+
+// A caixa do nome, com o aspecto da do portão. `o`: { titulo, sub, botao, valor,
+// sugestao, aoConfirmar }. Enquanto está aberta, a página por baixo não responde.
+function pedirNome(o) {
+    fecharMenu();
+    fecharCaixaDoNome();
+    var veu = elemento('div', { 'position': 'fixed', 'left': '0', 'top': '0', 'width': '100%', 'height': '100%', 'z-index': '2147482500',
+        'background': 'rgba(0,0,0,0.5)', 'display': 'flex', 'align-items': 'center', 'justify-content': 'center', 'overflow': 'auto',
+        'padding': '24px', 'box-sizing': 'border-box' });
+    veu.id = 'pragmatipo-nome-do-projecto';
+    var caixa = elemento('div', { 'width': '100%', 'max-width': '520px', 'background': '#fff', 'border-radius': '16px', 'padding': '34px',
+        'box-sizing': 'border-box', 'font': '400 13px ' + PILHA_DE_FONTES, 'color': '#111' });
+    titulo(caixa, o.titulo, o.sub);
+    var campo = document.createElement('input');
+    campo.type = 'text';
+    campo.maxLength = TAMANHO_NOME_PROJECTO;
+    campo.setAttribute('autocomplete', 'off');
+    campo.setAttribute('placeholder', o.sugestao || '');
+    campo.setAttribute('aria-label', 'Project name');
+    campo.value = o.valor || '';
+    estilo(campo, campoBase());
+    // Com menos de 16 px, o Safari do iPad aproxima a página ao pôr o foco no campo.
+    estilo(campo, { 'font': '400 16px ' + PILHA_DE_FONTES, 'padding': '12px', 'border-color': '#0a0' });
+    caixa.appendChild(campo);
+    var ok = botao(o.botao);
+    caixa.appendChild(ok);
+    var cancelar = ligacaoDeTexto('Cancel', fecharCaixaDoNome);
+    caixa.appendChild(cancelar);
+    veu.appendChild(caixa);
+
+    function confirmar() {
+        var nome = limparNomeDeProjecto(campo.value) || limparNomeDeProjecto(o.sugestao);
+        fecharCaixaDoNome();
+        o.aoConfirmar(nome);
+    }
+    ok.addEventListener('click', confirmar);
+    campo.addEventListener('keydown', function (e) {
+        // A meio de um acento ou de uma palavra de outra escrita, o Enter é do teclado.
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if (!e.repeat) confirmar(); }
+    });
+    veu.addEventListener('keydown', function (e) { e.stopPropagation(); });
+    var abertaEm = Date.now();
+    veu.addEventListener('click', function (e) { if (e.detail > 0 && seguiuSeA(abertaEm, e)) { e.preventDefault(); e.stopPropagation(); } }, true);
+
+    document.body.appendChild(veu);
+    if (overlayProjectos) overlayProjectos.inert = true;
+    caixaDoNome = { veu: veu, cancelar: fecharCaixaDoNome };
+    campo.focus();
+    campo.select();
+}
+
+function fecharCaixaDoNome() {
+    if (!caixaDoNome) return;
+    caixaDoNome.veu.remove();
+    caixaDoNome = null;
+    paginaAbertaEm = Date.now();
+    if (overlayProjectos) {
+        overlayProjectos.inert = false;
+        try { overlayProjectos.querySelector('[data-rola]').focus({ preventScroll: true }); } catch (e) {}
+    }
+}
+
+// Uma cópia, ao lado do original: o desenho, as guias e os números já dados. As
+// contagens começam do zero, porque copiar não é colocar.
+function duplicarProjecto(id) {
+    var p = entradaDoProjecto(id);
+    if (!p) { mostrarProjectos(); return; }
+    var copiar = [CHAVE_AUTOSAVE, CHAVE_GUIAS, CHAVE_ULTIMOS_NUMEROS, CHAVE_ULTIMO_CARTAZ];
+    var textos = copiar.map(function (k) { return lerDoProjecto(k, id); });
+    if (!podeHaverMaisUm(textos.reduce(function (s, t) { return s + (t ? t.length : 0); }, 0))) return;
+    // Um original que ainda não mandou o desenho com que chegou (importado, do
+    // par) e onde nada se mudou: a cópia vem do mesmo sítio que ele.
+    // (Se ele é o mesmo projecto a continuar noutro computador, o importadoDe dele
+    // vem vazio, e é dele que a cópia vem.)
+    var partida = (p.partida && p.partida.origem !== 'anterior') ? { origem: p.partida.origem, importadoDe: p.partida.importadoDe || id }
+                                                                 : { origem: 'duplicado', importadoDe: id };
+    var c = criarEntrada({ nome: limparNomeDeProjecto(p.nome, TAMANHO_NOME_PROJECTO - 5) + ' copy', origem: 'duplicado', partida: partida });
+    copiar.forEach(function (k, i) { if (textos[i]) gravarNoProjecto(k, textos[i], c.id); });
+    mostrarProjectos({ realcar: c.id });
+}
+
+function apagarProjecto(id) {
+    var p = entradaDoProjecto(id);
+    if (!p) { mostrarProjectos(); return; }
+    if (!perguntar('Delete the project “' + p.nome + '”?\n\n' +
+                   'Its letters, numbers and posters are deleted from this computer. This cannot be undone.\n\n' +
+                   'If you might need it again, choose Cancel and save it as a file first.')) return;
+    if (projectoAberto && projectoAberto.id === id) fecharProjecto();
+    tirarProjecto(id);
+    tentarGravarOutraVez();   // pode haver espaço, agora
+    escoarFila();
+    mostrarProjectos();
+}
+
+// Sai do browser: as chaves dele e a entrada. O que ele ainda tinha por mandar
+// (uma sessão que não coube na fila) vai já, com o espaço do desenho livre.
+function tirarProjecto(id) {
+    chavesDoProjecto().forEach(function (k) { if (k !== CHAVE_SESSAO) tirarDoProjecto(k, id); });
+    despacharPendente(chaveDoProjecto(CHAVE_SESSAO, id));
+    chavesDoProjecto().forEach(function (k) { tirarDoProjecto(k, id); });   // antes do índice, que diz os nomes delas
+    var ix = lerProjectos();
+    ix.lista = ix.lista.filter(function (p) { return p.id !== id; });
+    ix.apagados = ix.apagados.concat(id).slice(-300);
+    if (ix.antigo === id) ix.antigo = '';
+    gravarProjectos(ix);
+    if (partidaPorEnviar && !projectoAberto) partidaPorEnviar = null;
+}
+
+// --- FICHEIROS -------------------------------------------------------------
+
+// «Save as file» no cartão. O aberto vai como no Export; outro lê-se para uma
+// memória à parte, e o aberto não dá por nada.
+function guardarProjectoEmFicheiro(id) {
+    var p = entradaDoProjecto(id);
+    if (!p) { mostrarProjectos(); return; }
+    if (projectoAberto && projectoAberto.id === id && !gravadoNoutroSeparador()) { exportProjectJSON(); return; }
+    var texto = '';
+    try {
+        texto = comMemoriaLimpa(function () {
+            projectoAberto = p;
+            carregarProjecto();
+            return JSON.stringify(dadosDoProjecto());
+        });
+    } catch (e) { avisar('This project could not be saved as a file.'); return; }
+    descarregarProjecto(texto, p.nome);
+}
+
+function descarregarProjecto(texto, nome) {
+    descarregarFicheiro(new Blob([texto], { type: 'application/json' }), 'pragmatipo-' + nomeParaFicheiro(nome || '', 'project') + '.json');
+}
+
+// O nome de um projecto que chega num ficheiro: o que o ficheiro diz; nos de
+// antes, que não o dizem, o nome do próprio ficheiro, sem o que o browser lhe
+// põe («… (1)»). O nome que todos tinham até 7/Dez não diz nada, e fica o número.
+function nomeVindoDoFicheiro(f) {
+    var nome = limparNomeDeProjecto(f.data.projeto && f.data.projeto.nome);
+    if (nome) return nome;
+    nome = String(f.nome || '').replace(/\.json$/i, '').replace(/[ _-]?\(\d+\)$/, '').replace(/^pragmatipo-/i, '');
+    return /^meu-alfabeto-modular/i.test(nome) ? '' : limparNomeDeProjecto(nome);
+}
+
+// Um ficheiro já lido passa a ser mais um projecto de quem está. `f`: { data,
+// nome, quando, modo }, e o modo diz de quem é (ver receberFicheiro):
+// - 'proprio': da própria pessoa. Fica com o id, o número e as contagens que
+//   tinha, se este browser ainda não os tem: é o mesmo projecto, a continuar
+//   aqui. Se já os tem (o original, ou um que se apagou), é outro, e começa do zero;
+// - 'dopar': feito a dois, e quem o abre já é uma das pessoas. O mesmo projecto,
+//   com as contagens a zero (as que traz são do par);
+// - 'semdono' e 'alheio': um projecto novo com aquele desenho.
+// Devolve a entrada, ou null se não deu (e já disse porquê).
+function criarProjectoDoFicheiro(f) {
+    var data = f.data, tamanho = 0;
+    for (var k in data.characters) {
+        var t = data.characters[k];
+        if (t && Array.isArray(t.objects)) tamanho += JSON.stringify(t.objects).length;
+    }
+    if (!podeHaverMaisUm(tamanho)) return null;
+    var doFicheiro = (data.projeto && typeof data.projeto === 'object') ? data.projeto : {};
+    var e = data.estadoParticipante || {}, codigo = (e.participante && e.participante.id) || '';
+    var id = idDeProjectoValido(doFicheiro.id) ? doFicheiro.id : idDoProjectoDeAntes(codigo);
+    var oMesmo = (f.modo === 'proprio' || f.modo === 'dopar') && idLivre(id, lerProjectos());
+    // Guardado antes de o desenho com que chegou ter seguido para a folha: a
+    // origem é a que ele já trazia.
+    var antes = doFicheiro.partida, origens = ['duplicado', 'importacao', 'importacao-alheia', 'do-par'];
+    if (!antes || origens.indexOf(antes.origem) < 0 || typeof antes.importadoDe !== 'string') antes = null;
+    var partida = f.modo === 'dopar' ? { origem: 'do-par', importadoDe: (participante && participante.importadoDe) || codigo }
+                : f.modo === 'alheio' ? { origem: 'importacao-alheia', importadoDe: codigo }
+                : (f.modo === 'proprio' && antes) ? { origem: antes.origem, importadoDe: antes.importadoDe || (oMesmo ? '' : id) }
+                : { origem: 'importacao', importadoDe: (f.modo === 'proprio' && !oMesmo) ? id : '' };
+    var guardado = Date.parse(doFicheiro.guardadoEm || '') || f.quando || 0;
+    var p = criarEntrada({ id: oMesmo ? id : '', n: oMesmo ? doFicheiro.numero : 0, nome: nomeVindoDoFicheiro(f),
+                           dataDoNome: guardado ? dataCurta(guardado) : '', origem: 'importado', partida: partida });
+    try {
+        comMemoriaLimpa(function () {
+            projectoAberto = p;
+            lerFicheiroParaAMemoria(data);
+            guardarGuias();
+            guardarTrabalho();
+            if (oMesmo && f.modo === 'proprio') {
+                if (e.usos && typeof e.usos === 'object') gravarNoProjecto(CHAVE_USOS, JSON.stringify(e.usos));
+                if (e.usosPorLetra && typeof e.usosPorLetra === 'object') gravarNoProjecto(CHAVE_USOS_LETRA, JSON.stringify(e.usosPorLetra));
+            }
+        });
+    } catch (err) {
+        tirarProjecto(p.id);
+        avisar('Error reading the JSON file.');
+        return null;
+    }
+    return p;
+}
+
+// O ficheiro chegou a ser um projecto: pedido na página, fica lá, realçado;
+// pedido no portão, abre logo.
+function porFicheiroNosProjectos(f) {
+    var p = criarProjectoDoFicheiro(f);
+    if (p && !f.naPagina) abrirProjecto(p.id);
+    else mostrarProjectos(p ? { realcar: p.id } : null);
+}
+
+// --- A MINIATURA DO CARTÃO -------------------------------------------------
+// As letras e os números já desenhados, por ordem e a preto, como as miniaturas
+// da ferramenta; sem nenhum, o primeiro cartaz com desenho, na folha dele. Um
+// SVG tirado do registo do trabalho (`d`), sem abrir o projecto nem guardar
+// imagens no browser. '' se não há nada para mostrar.
+
+// As peças de uma letra ou de um cartaz: as da versão ligada ou, se estiver
+// vazia, as da primeira que tenha desenho. Só peças que se possam desenhar.
+function pecasNoRegisto(d, c) {
+    var tem = Object.prototype.hasOwnProperty, chaves = [(d.ligadas && d.ligadas[c]) || c, c];
+    for (var n = 2; n <= 9; n++) chaves.push(c + '.' + n);
+    for (var i = 0; i < chaves.length; i++) {
+        var k = chaves[i];
+        if (k !== c && !(chaveDeVersaoValida(k) && letraDaTela(k) === c)) continue;
+        var l = (tem.call(d.chars, k) && Array.isArray(d.chars[k])) ? d.chars[k] : [];
+        l = l.filter(function (o) {
+            return o && MODULE_DIMS[o.type] && moduleSVGStringsFill[o.type] && typeof o.x === 'number' && typeof o.y === 'number' &&
+                   [0, 1, 2, 3].indexOf(o.rot) > -1;
+        });
+        if (l.length) return l;
+    }
+    return [];
+}
+
+function cartazesNoRegisto(d) {
+    var l = (Array.isArray(d.cartazes) && d.cartazes.length) ? d.cartazes : [{ k: CHAVE_CARTAZ }];
+    return l.filter(function (c) { return c && chaveDeCartazValida(c.k); });
+}
+
+// «9 letters», «3 numbers», «36 characters» (com os dois) e «1 poster».
+function contasDoRegisto(d) {
+    if (!d || !d.chars || typeof d.chars !== 'object') return [];
+    var letras = 0, numeros = 0, cartazes = 0, contas = [];
+    characters.forEach(function (c) { if (pecasNoRegisto(d, c).length) { if (c >= '0' && c <= '9') numeros++; else letras++; } });
+    cartazesNoRegisto(d).forEach(function (c) { if (pecasNoRegisto(d, c.k).length) cartazes++; });
+    function junta(n, um) { if (n) contas.push(n + ' ' + um + (n === 1 ? '' : 's')); }
+    if (letras && numeros) junta(letras + numeros, 'character');
+    else { junta(letras, 'letter'); junta(numeros, 'number'); }
+    junta(cartazes, 'poster');
+    return contas;
+}
+
+function svgDaMiniatura(d, larg, alt) {
+    if (!d || !d.chars || typeof d.chars !== 'object') return '';
+    var itens = characters.map(function (c) { return pecasNoRegisto(d, c); }).filter(function (p) { return p.length > 0; });
+    var m = null, folha = null;
+    if (itens.length) {
+        // A mesma caixa para todas, a que abrange todas, com uma margem, como na
+        // Preview alphabet: as letras ficam à mesma escala e na mesma linha.
+        itens.forEach(function (p) {
+            var c = caixaDasPecas(p);
+            if (!m) m = c;
+            else {
+                m.minX = Math.min(m.minX, c.minX); m.maxX = Math.max(m.maxX, c.maxX);
+                m.minY = Math.min(m.minY, c.minY); m.maxY = Math.max(m.maxY, c.maxY);
+            }
+        });
+        var mg = Math.max(1, Math.round((m.maxY - m.minY) * MARGEM_DO_ALFABETO));
+        m.minX -= mg; m.maxX += mg; m.minY -= mg; m.maxY += mg;
+    } else {
+        cartazesNoRegisto(d).some(function (c) {
+            var p = pecasNoRegisto(d, c.k);
+            if (!p.length) return false;
+            var proprio = c.formato === 0 || c.formato === 1 || c.formato === 2;
+            folha = dimensoesDaFolha(proprio ? c.formato : d.artboard, proprio ? !!c.landscape : !!d.landscape);
+            itens = [p];
+            m = { minX: GRID_CX - Math.floor(folha.w / 2), minY: GRID_CY - Math.floor(folha.h / 2) };
+            m.maxX = m.minX + folha.w;
+            m.maxY = m.minY + folha.h;
+            return true;
+        });
+        if (!itens.length) return '';
+    }
+    // As colunas que deixam as letras maiores.
+    var mw = m.maxX - m.minX, mh = m.maxY - m.minY, n = itens.length, melhor = null;
+    for (var cols = 1; cols <= n; cols++) {
+        var lin = Math.ceil(n / cols), e = Math.min(larg / (cols * mw), alt / (lin * mh));
+        if (!melhor || e > melhor.e) melhor = { cols: cols, lin: lin, e: e };
+    }
+    // px por quadrícula: com poucas letras não crescem até encher o cartão.
+    var esc = folha ? melhor.e * 0.98 : Math.min(melhor.e, 5.75);
+    var vw = larg / esc, vh = alt / esc, x0 = (vw - melhor.cols * mw) / 2, y0 = (vh - melhor.lin * mh) / 2;
+    var defs = {}, corpo = '';
+    itens.forEach(function (p, j) {
+        var cx = x0 + (j % melhor.cols) * mw - m.minX, cy = y0 + Math.floor(j / melhor.cols) * mh - m.minY;
+        p.forEach(function (o) {
+            if (!defs[o.type]) {
+                var t = moduleSVGStringsFill[o.type].join(' '), vb = viewBoxDoSVG(t), dm = getModuleDims(o.type);
+                defs[o.type] = '<g id="m' + o.type + '" transform="translate(-0.5 -0.5) scale(' + dm.len / vb.w + ' ' + dm.wid / vb.h + ')">' +
+                    t.substring(t.indexOf('>', t.indexOf('<svg')) + 1, t.lastIndexOf('</svg>')).replace(/<!--[\s\S]*?-->/g, '') + '</g>';
+            }
+            // Também o xlink:href: o Safari de antes do 12.1 só conhece esse.
+            corpo += '<use href="#m' + o.type + '" xlink:href="#m' + o.type + '" transform="translate(' + (cx + o.x + 0.5) + ' ' + (cy + o.y + 0.5) +
+                     ') rotate(' + o.rot * 90 + ')"/>';
+        });
+    });
+    // Desenhado duas vezes: tapa as linhas finas entre peças encostadas.
+    return '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="' + larg + '" height="' + alt +
+        '" viewBox="0 0 ' + vw + ' ' + vh + '"><defs>' + Object.keys(defs).map(function (t) { return defs[t]; }).join('') + '</defs>' +
+        (folha ? '<rect x="' + x0 + '" y="' + y0 + '" width="' + mw + '" height="' + mh + '" fill="#fff" stroke="#cdcdcd" stroke-width="' + 1 / esc + '"/>' : '') +
+        '<g id="t">' + corpo + '</g><use href="#t" xlink:href="#t"/></svg>';
+}
+
+// O nome do projecto aberto, por baixo do botão Projects. Cortado se não couber;
+// devolve a dica com ele inteiro, para quando o rato passa por cima.
+function desenharNomeDoProjecto() {
+    if (MODO_CONSULTA || !projectoAberto) return null;
+    var g = globalScale, b = btnProjectos, x = b.x - b.w / 2 + 10 * g, y = LINHA_MODULOS * g, larg = b.w - 12 * g;
+    push();
+    noStroke(); fill(138);
+    textAlign(LEFT, CENTER); textStyle(NORMAL); textSize(11 * g);
+    var texto = encurtar(projectoAberto.nome, larg);
+    text(texto, x, y);
+    pop();
+    var sobre = !showShortcutsModal && !menuAberto && !interfaceBloqueada() && pairaLivre() && !ponteiroForaDaJanela &&
+                mouseX > x && mouseX < x + larg && mouseY > y - 10 * g && mouseY < y + 10 * g;
+    return (sobre && texto !== projectoAberto.nome) ? { texto: projectoAberto.nome, x: b.x, y: y + 34 * g } : null;
 }
 
 // --- SESSÕES ---------------------------------------------------------------
 // Conta quantas vezes cada participante voltou *para desenhar*. Abrir a página
 // e não tocar em nada não conta — senão a métrica media curiosidade, não uso.
+// Desde 7/Dez, cada sessão é de um só projecto: quem passa de um para outro na
+// mesma visita faz uma em cada um (ver PROJECTOS). Ir à página dos projectos e
+// voltar ao mesmo não a interrompe.
 //
 // O resumo vai sendo gravado no browser enquanto se trabalha, e é despachado
 // no fim (sendBeacon) ou, se o separador morrer sem aviso, no arranque
@@ -11540,7 +19304,7 @@ function iniciarPortao() {
 // entram no artboard por doze caminhos diferentes (desenhar, colar, duplicar,
 // espelho, rollback…) e hooká-los um a um seria frágil. Comparar contagens
 // apanha-os todos, venham de onde vierem.
-var CHAVE_USOS = 'pragmatipo-usos';        // colocações acumuladas, por participante
+var CHAVE_USOS = 'pragmatipo-usos';        // colocações acumuladas, por projecto (até 7/Dez cada participante só tinha um)
 var usosAcumulados = {};                   // nunca desce
 var baseSessao = {};                       // fotografia no início da sessão
 var ultimaContagem = {};                   // fotografia do tique anterior
@@ -11552,16 +19316,25 @@ var acoes = {
     ptrRato: 0, ptrToque: 0, ptrCaneta: 0,   // toques na prancheta, por tipo de ponteiro
     undos: 0,
     preview: 0,          // vezes que abriu o Preview word
+    previewAlfabeto: 0,  // vezes que abriu a Preview alphabet (desde 6/Dez, na v3)
     expLetra: 0, expAlfabeto: 0, expZip: 0, expProjeto: 0,
-    trocasDeModo: 0
+    expVersoes: 0,       // a letra ou o cartaz com todas as versões (desde 7/Dez, na v3)
+    trocasDeModo: 0,
+    // As acções com versões (fase 4; ver AS VERSÕES NA SESSÃO): cada uma com
+    // a parte dos cartazes ao lado, como as recusas e as recusasCartaz.
+    versoesNovas: 0, versoesNovasCartaz: 0,
+    versoesDuplicadas: 0, versoesDuplicadasCartaz: 0,
+    versoesApagadas: 0, versoesApagadasCartaz: 0,
+    trocasDeLigada: 0, trocasDeLigadaCartaz: 0,
+    trocasDeVersao: 0, trocasDeVersaoCartaz: 0
 };
 var tempoModo = { letterpress: 0, livre: 0 };   // segundos em cada modo
 var modoDesde = Date.now();
-var ultimaRecusa = '';       // desduplica recusas repetidas na mesma célula
+var ultimaRecusa = '';       // desduplica recusas repetidas na mesma célula da mesma versão (o id dela: ver attemptSetTile)
 var CHAVE_PRIMEIRO = 'pragmatipo-primeiro-caractere';
 var primeiroCaractere = null;
 
-var CHAVE_USOS_LETRA = 'pragmatipo-usos-letra';   // o mesmo, desdobrado por caractere
+var CHAVE_USOS_LETRA = 'pragmatipo-usos-letra';   // o mesmo, desdobrado por versão de cada caractere (pelo id: 'A#3|05'; 'A|05' é a versão 1)
 var usosPorLetra = {};
 var baseLetra = {};
 var ultimaLetra = {};
@@ -11572,6 +19345,7 @@ var sessao = null;
 
 function contarTrabalho() {
     var letras = 0, numeros = 0, modulos = 0, cartaz = 0, cartazes = 0;
+    var versoes = 0, versoesCartaz = 0;
 
     // Contagem por módulo, com o NOME DO FICHEIRO (00.svg -> "00"), não com a
     // etiqueta da interface. O ficheiro é identificador estável; a etiqueta é
@@ -11581,14 +19355,31 @@ function contarTrabalho() {
     var porModulo = {};
     for (var m = 0; m < modules.length; m++) porModulo[nf(m, 2)] = 0;
 
-    // Contagem desdobrada por caractere: chaves "A|00", "7|21". Só entram as
-    // combinações usadas, para não guardar 792 zeros a cada segundo.
+    // Contagem desdobrada por versão de cada caractere: chaves "A|00" (a
+    // versão número 1 do A, o nome que a folha sempre lhe deu), "A#3|00" (a
+    // A.3), "7|21", "@CARTAZ2#4|06" — o id do número fixo, e não a chave
+    // interna (ver idDaVersao): um «+» ou um apagar mudam as chaves das
+    // versões à direita, e as peças delas passavam a contar como colocações
+    // noutra. Só entram as combinações usadas, para não guardar milhares de
+    // zeros a cada segundo.
     var porLetra = {};
 
     // Rotações usadas, por módulo. Um módulo usado nas quatro orientações
     // rende quatro vezes mais ao sistema do que um preso a uma só.
     var porRotacao = {};
 
+    // O que as linhas da Letras precisam de cada versão que existe, vazias
+    // incluídas (pelo id: a chave interna, a letra, o número, a posição, se é
+    // a ligada, quantas peças tem e de que versão é cópia), e os ids pela
+    // ordem lado a lado (ver linhasPorCaractere).
+    var porVersao = {}, ids = [];
+    var comDesenho = {};   // as letras, os números e os cartazes com peças em alguma versão
+
+    // Todas as versões de todas as letras e cartazes (fase 4, decisão do
+    // Ângelo, 2/Dez: «com um A com 3 versões, recolhemos os dados das 3
+    // versões e não só da que está ligada»; até aí, só a versão 1 de cada um).
+    // Os módulos contam-se em todas; as letras, os números e os cartazes, uma
+    // vez cada (o A com três versões com desenho é uma letra).
     // Os cartazes entram nas contagens de módulos — um módulo usado num cartaz
     // foi usado na mesma — mas não contam como letra nem como número. Ficam
     // separados em `cartaz` (as peças de todos) e `cartazes` (quantos têm
@@ -11596,20 +19387,31 @@ function contarTrabalho() {
     // O eCartaz e não uma comparação com '@CARTAZ': '@' vem depois do '9', e o
     // segundo cartaz caía no ramo das letras.
     // A tela aberta pelo pecasDoDesenho: a meio de um arrasto, o desenho de antes dele.
-    var telas = listaDeTelas();
+    var telas = todasAsTelas();
     for (var i = 0; i < telas.length; i++) {
-        var c = telas[i];
-        var objs = (c === currentChar) ? pecasDoDesenho()
-                 : (storedCharacters[c] ? storedCharacters[c].objects : []);
-        if (!objs || !objs.length) continue;
-        if (eCartaz(c)) { cartaz += objs.length; cartazes++; }
-        else if (c >= '0' && c <= '9') numeros++;
-        else letras++;
-        modulos += objs.length;
-        for (var k = 0; k < objs.length; k++) {
+        var kv = telas[i], c = letraDaTela(kv), id = idDaVersao(kv), e = storedCharacters[kv];
+        var objs = (kv === currentChar) ? pecasDoDesenho() : (e ? e.objects : []);
+        var n = (objs && objs.length) ? objs.length : 0;
+        porVersao[id] = { chave: kv, base: c, numero: numeroDaVersao(kv), posicao: posicaoDaVersao(kv),
+                          ligada: telaLigada(c) === kv, total: n,
+                          copiaDe: (e && numeroValido(e.copiaDe)) ? e.copiaDe : '',
+                          // a cor (ver A COR NA FOLHA DE RECOLHA)
+                          cor: corLigadaNaFolha(kv), pecasPorTinta: pecasPorTintaDe(kv, objs) };
+        ids.push(id);
+        if (!n) continue;
+        versoes++;
+        if (eCartaz(c)) { cartaz += n; versoesCartaz++; }
+        if (!comDesenho[c]) {
+            comDesenho[c] = true;
+            if (eCartaz(c)) cartazes++;
+            else if (c >= '0' && c <= '9') numeros++;
+            else letras++;
+        }
+        modulos += n;
+        for (var k = 0; k < n; k++) {
             var ficheiro = nf(objs[k].type, 2);
             if (porModulo[ficheiro] !== undefined) porModulo[ficheiro]++;
-            var chave = c + '|' + ficheiro;
+            var chave = id + '|' + ficheiro;
             porLetra[chave] = (porLetra[chave] || 0) + 1;
             var kr = ficheiro + '|' + (objs[k].rot % 4);
             porRotacao[kr] = (porRotacao[kr] || 0) + 1;
@@ -11617,7 +19419,149 @@ function contarTrabalho() {
     }
     return { letras: letras, numeros: numeros, desenhados: letras + numeros,
              cartaz: cartaz, cartazes: cartazes, modulos: modulos,
-             porModulo: porModulo, porLetra: porLetra, porRotacao: porRotacao };
+             versoes: versoes, versoesCartaz: versoesCartaz,
+             porModulo: porModulo, porLetra: porLetra, porRotacao: porRotacao,
+             porVersao: porVersao, ids: ids };
+}
+
+// --- AS VERSÕES NA SESSÃO (fase 4 das versões, decisões do Ângelo, 2/Dez) ---
+// Todas as versões contam, e o que se faz com elas também: as acções vão
+// para a Sessoes (versoesNovas, versoesDuplicadas, versoesApagadas,
+// trocasDeLigada e trocasDeVersao, cada uma com a parte dos cartazes ao lado,
+// em `acoes`), e cada versão tem a sua linha na Letras e na Desenhos. Uma
+// versão vazia só tem linha na Letras na sessão em que nasceu, foi duplicada,
+// foi ligada ou foi apagada; uma apagada tem nessa sessão uma linha
+// `apagada`, e sai uma vez na Desenhos com o desenho que tinha.
+// O que é preciso guardar para isso fica nestas variáveis, e não no `sessao`
+// (que vira a linha da Sessoes: uma lista ou um mapa chegava lá como
+// «[object Object]»). Postas a zero no iniciarSessao, como o
+// visitadosNaSessao: são da sessão em curso, e a pessoa nova de um par
+// começa do zero. Sem sessão (a demonstração, a consulta, antes do portão),
+// nada se conta nem se guarda. (O que a folha Desenhos já tem de cada versão
+// vazia passa de uma sessão para a outra: ver vaziasNaFolha.)
+var acontecimentosDasVersoes = {};   // id → { copiaDe }: nasceu, foi duplicada, foi ligada ou foi apagada nesta sessão
+var vezesLigadaNaSessao = {};        // id → vezes que foi ligada com o interruptor nesta sessão
+var versoesApagadasNaSessao = [];    // as apagadas nesta sessão, com o que tinham (ver guardarVersaoApagada)
+
+// O id da versão de uma linha da Letras ou da Desenhos (o caractere e a versao).
+function idDaLinha(l) { return l.versao === 1 ? String(l.caractere) : l.caractere + '#' + l.versao; }
+
+// Um acontecimento das versões nos contadores da sessão: `nome` conta todos,
+// e `nome` + 'Cartaz' a parte dos cartazes (a convenção das recusas).
+function contarNasVersoes(nome, c) {
+    if (!sessao) return;
+    acoes[nome] = (acoes[nome] || 0) + 1;
+    if (eCartaz(c)) acoes[nome + 'Cartaz'] = (acoes[nome + 'Cartaz'] || 0) + 1;
+}
+
+// Uma versão que existe teve um acontecimento («+», duplicar, ligar): tem linha
+// na Letras nesta sessão, mesmo vazia, e também se desaparecer a seguir (ver
+// linhasPorCaractere). Por isso guarda-se já o copiaDe dela, que vai em todas
+// as linhas da versão: nessa altura a entrada já não existe.
+function marcarAcontecimento(id) {
+    if (!sessao) return;
+    var copiaDe = '';
+    versoesDaLetra(baseDoId(id)).forEach(function (k) {
+        var e = storedCharacters[k];
+        if (idDaVersao(k) === id && e && numeroValido(e.copiaDe)) copiaDe = e.copiaDe;
+    });
+    acontecimentosDasVersoes[id] = { copiaDe: copiaDe };
+}
+
+// Uma versão que vai ser apagada (o lixo dela, o cartaz inteiro, o Cmd+Z que a
+// fez nascer): o que ela tinha, enquanto a entrada ainda existe e tem a
+// chave dela — o id, o número, o lugar, de que versão é cópia, a folha e as
+// peças (as da aberta, do tabuleiro). Dá a linha `apagada` da Letras e, uma
+// vez, a da Desenhos, com o desenho (ver linhasPorCaractere e linhasDeDesenho).
+function guardarVersaoApagada(k) {
+    if (!sessao || !temTela(k)) return;
+    var e = storedCharacters[k], f = folhaDaTela(k), id = idDaVersao(k);
+    var copiaDe = numeroValido(e.copiaDe) ? e.copiaDe : '';
+    var pecas = pecasDaTela(k, f), cor = corParaAFolha(k, pecas);
+    versoesApagadasNaSessao.push({
+        id: id, base: letraDaTela(k), numero: numeroDaVersao(k), posicao: posicaoDaVersao(k),
+        copiaDe: copiaDe,
+        folha: { idx: f.idx, landscape: f.landscape }, pecas: pecas,
+        // a cor que tinha (desde 13/Dez; os registos de antes não a têm)
+        cor: cor.cor, tintas: cor.tintas, sobreimpressao: cor.sobreimpressao,
+        enviada: false   // já saiu na Desenhos (ver enfileirarDesenhos)
+    });
+    acontecimentosDasVersoes[id] = { copiaDe: copiaDe };
+}
+
+// Depois de um acontecimento das versões («+», duplicar, apagar, ligar, abrir
+// outra versão com um clique; o Cmd+Z e o Redo de um destes passos, desde
+// 3/Dez; duplicar e apagar um cartaz). Se mudou o que vai para a folha (duplicar
+// ou apagar uma versão com peças), é trabalho: conta já, como no tique, e abre a
+// sessão. Senão, com a
+// sessão já aberta, as linhas da Letras e os desenhos por enviar ficam em dia
+// (o lugar, a ligada, as vezes ligada e as apagadas mudam sem mudar peças),
+// sem mexer no `fim`: não é trabalho, e por si só não faz sair um ponto (vai
+// no seguinte, ou no fecho). Sem a sessão aberta, os contadores e os registos
+// ficam à espera do primeiro trabalho, que é desta sessão.
+// O Cmd+Z e o Redo destes passos (`paraOTique`, desde 6/Dez) não contam já:
+// se a folha mudou, fica tudo para o tique, como num passo do desenho. Até
+// aí, cada volta de uma versão com peças contava logo: apagar uma de 3 peças
+// e, no mesmo segundo, Cmd+Z, Redo e Cmd+Z davam 9 colocações; agora dão 6,
+// como apagar e Cmd+Z. Mas quando, nesse segundo, sai uma versão (o Cmd+Z do
+// «+» ou do Duplicate, o Redo de um apagar), o passo que a tira regista antes
+// o que mudou desde o último tique, e o que volta depois conta outra vez: uma
+// versão com peças que volta e torna a sair no mesmo segundo (Cmd+Z e Redo de
+// um apagar, ou Redo e Cmd+Z de um Duplicate) conta as peças outra vez, como
+// antes (ver o bloco pendente do aplicarPasso). Sem mudança na folha, as
+// linhas ficam em dia, como para os outros.
+function depoisDeMexerNasVersoes(paraOTique) {
+    if (!sessao) return;
+    var aFolha = assinaturaDaFolha();
+    if (aFolha !== ultimaAssinaturaFolha) {
+        // Fica para o tique, que tem de registar mesmo que, até lá, a folha
+        // volte à assinatura do último registo: a borracha nas peças da versão
+        // que voltou, ou o Cmd+Z seguinte, no mesmo segundo, que lhas tira (a
+        // versão viva e vazia tem a assinatura da apagada). Sem isto, a linha
+        // da versão ficava apagada, embora ela esteja viva (verificação de
+        // 6/Dez). Por isso, um Cmd+Z e um Redo de um destes passos no mesmo
+        // segundo, sem saldo, contam como actividade (o `fim` e os `segundos`),
+        // ao contrário dos de um passo do desenho. A gravação, essa, já ficou
+        // pedida ao tique pelo guardarTrabalho do aplicarPasso.
+        if (paraOTique) { ultimaAssinatura = ''; ultimaAssinaturaFolha = ''; return; }
+        ultimaAssinaturaFolha = aFolha;
+        // Como no tique, a assinatura do trabalho passa a ser a de agora com a
+        // da folha. Sem isto, ficava a do último tique: se o desenho voltasse
+        // a ele antes do tique seguinte (um Cmd+Z, noutra versão ou noutra
+        // letra), o tique e o fecho (pagehide) davam-no por contado e a
+        // sessão ficava com o desenho do meio; no fecho, a Sessoes e a Letras
+        // não batiam com a Desenhos (revisão do Cmd+Z sequencial, 3/Dez). E
+        // grava-se o trabalho quando a assinatura muda, como no tique: quem
+        // chama já o gravou, mas assim não depende disso.
+        var a = assinaturaDoTrabalho();
+        if (a !== ultimaAssinatura) {
+            if (!isDraggingSelection) guardarTrabalho();
+            ultimaAssinatura = a;   // depois de gravar (ver guardarTrabalho)
+        }
+        registarActividade();
+        return;
+    }
+    if (!sessao.desenhou) return;
+    var t = contarTrabalho();
+    sessao.versoes = t.versoes;
+    sessao.versoesCartaz = t.versoesCartaz;
+    copiarEntradaParaSessao();
+    sessao.linhas = linhasPorCaractere(t);
+    if (podeRecolherDesenhos()) sessao.desenhos = linhasDeDesenho();
+    guardarSessao();
+}
+
+// O tipo de um caractere nas linhas: 'letra', 'numero' ou 'cartaz'.
+function tipoDoCaractere(c) {
+    return eCartaz(c) ? 'cartaz' : (c >= '0' && c <= '9') ? 'numero' : 'letra';
+}
+
+// A ordem das letras e dos cartazes nas linhas: A–Z, 0–9 e os cartazes pelo
+// número, também os que já não existem (um cartaz apagado nesta sessão).
+function ordemDaBase(c) {
+    var i = characters.indexOf(c);
+    if (i > -1) return i;
+    return characters.length + (eCartaz(c) ? numeroDoCartaz(c) : 1e6);
 }
 
 // Copia uma contagem, para as fotografias não ficarem ligadas à mesma memória.
@@ -11652,55 +19596,46 @@ function contagemVazia() {
     return out;
 }
 
-// Usado depois de importar um projeto: alinha as referências sem contar nada.
-// Sem isto, abrir um ficheiro com 300 módulos registava 300 colocações.
-function realinharContagens() {
-    var t = contarTrabalho();
-    ultimaContagem = copiaContagem(t.porModulo);
-    baseSessao = copiaContagem(t.porModulo);
-    ultimaLetra = copiaContagem(t.porLetra);
-    baseLetra = copiaContagem(t.porLetra);
-    // Os desenhos NÃO se realinham: a diferença para o último envio sai no
-    // próximo, marcada como importação (ver DESENHOS). Assim a folha Desenhos
-    // continua a ter o que a ferramenta tem.
-    importacaoPendente = true;
-    origemImportacao = 'importacao';
-    codigoImportacao = '';
-}
-
 function guardarSessao() {
-    try { localStorage.setItem(CHAVE_SESSAO, JSON.stringify(sessao)); } catch (e) {}
+    if (sessao) gravarNoProjecto(CHAVE_SESSAO, JSON.stringify(sessao), sessao.projetoId);
 }
 
+// Uma sessão nova, do projecto que está aberto.
 function iniciarSessao() {
-    if (!participante || MODO_CONSULTA) return;
+    if (!participante || !projectoAberto || MODO_CONSULTA) return;
 
-    // Sessão anterior que ficou por fechar: vai agora, com os últimos números
-    // que chegaram a ser gravados.
-    try {
-        var pendente = JSON.parse(localStorage.getItem(CHAVE_SESSAO) || 'null');
-        if (pendente && pendente.desenhou) despacharSessao(pendente);
-    } catch (e) {}
-    try { localStorage.removeItem(CHAVE_SESSAO); } catch (e) {}
+    // As versões vazias que a folha Desenhos já tem deste projecto (ver
+    // vaziasNaFolha): antes da sessão pendente, cujos desenhos as põem em dia.
+    vaziasNaFolha = lerVaziasNaFolha();
 
-    try {
-        usosAcumulados = JSON.parse(localStorage.getItem(CHAVE_USOS) || '{}') || {};
-    } catch (e) { usosAcumulados = {}; }
-    try {
-        usosPorLetra = JSON.parse(localStorage.getItem(CHAVE_USOS_LETRA) || '{}') || {};
-    } catch (e) { usosPorLetra = {}; }
+    // Uma sessão anterior deste projecto que ficou por fechar vai agora. Se não
+    // coube na fila (o browser cheio), espera noutra chave: nesta, a sessão que
+    // começa agora apagava-a.
+    var chaveDaSessao = chaveDoProjecto(CHAVE_SESSAO);
+    despacharPendente(chaveDaSessao);
+    var porEntregar = lerChave(chaveDaSessao);
+    if (porEntregar) { tirarChave(chaveDaSessao); gravarChave(CHAVE_SESSAO_EM_ESPERA + novoIdParticipante(), porEntregar); }
+
+    usosAcumulados = contagemGravada(CHAVE_USOS);
+    usosPorLetra = contagemGravada(CHAVE_USOS_LETRA);
 
     // A base da sessão é o alfabeto tal como chegou — já com o que veio do
     // autosave. Assim o "dif" mede esta sessão e não o histórico todo.
     acoes = { recusas: 0, recusasCartaz: 0, ptrRato: 0, ptrToque: 0, ptrCaneta: 0, undos: 0, preview: 0,
-              expLetra: 0, expAlfabeto: 0, expZip: 0, expProjeto: 0, trocasDeModo: 0,
+              previewAlfabeto: 0, expLetra: 0, expAlfabeto: 0, expZip: 0, expProjeto: 0, expVersoes: 0, trocasDeModo: 0,
               trocasDeCaractere: 0, revisitas: 0,
-              trocasDeFormato: 0, trocasDeOrientacao: 0 };
+              trocasDeFormato: 0, trocasDeOrientacao: 0,
+              versoesNovas: 0, versoesNovasCartaz: 0, versoesDuplicadas: 0, versoesDuplicadasCartaz: 0,
+              versoesApagadas: 0, versoesApagadasCartaz: 0, trocasDeLigada: 0, trocasDeLigadaCartaz: 0,
+              trocasDeVersao: 0, trocasDeVersaoCartaz: 0 };
     visitadosNaSessao = {};
     sequenciaDesenho = [];
+    acontecimentosDasVersoes = {};
+    vezesLigadaNaSessao = {};
+    versoesApagadasNaSessao = [];
     tempoModo = { letterpress: 0, livre: 0 };
     modoDesde = Date.now();
-    try { primeiroCaractere = localStorage.getItem(CHAVE_PRIMEIRO) || null; } catch (e) {}
+    primeiroCaractere = lerTexto(CHAVE_PRIMEIRO) || null;   // da pessoa, em qualquer projecto
 
     var inicial = contarTrabalho();
     baseSessao = copiaContagem(inicial.porModulo);
@@ -11709,8 +19644,6 @@ function iniciarSessao() {
     ultimaLetra = copiaContagem(inicial.porLetra);
     baseDesenho = fotografiaDosDesenhos();
     ultimoEnvioDesenhos = Date.now();
-    importacaoPendente = false;
-    escolhaPendente = false;
     aSair = false;
     ultimoPonto = 0;
     fimDoUltimoPonto = '';
@@ -11721,32 +19654,50 @@ function iniciarSessao() {
         participante: participante.id,
         coorte: participante.coorte,
         material: participante.material || '',
-        numero: null,                        // atribuído ao primeiro módulo
+        numero: null,                        // atribuído ao primeiro módulo; conta as sessões da pessoa, em todos os projectos
+        // De que projecto é (desde 7/Dez, na v3): o número, pela ordem em que a
+        // pessoa os criou neste computador, e o código fixo. O nome nunca vai.
+        projeto: projectoAberto.n,
+        projetoId: projectoAberto.id,
         // A versão com que a sessão correu — fica com ela mesmo que só seja
         // enviada na visita seguinte, já com outra versão no ar.
         versaoFerramenta: VERSAO_FERRAMENTA,
         inicio: new Date().toISOString(),
         fim: null, segundos: 0,
-        desenhou: false, letras: 0, numeros: 0, cartaz: 0, cartazes: 0, modulos: 0
+        desenhou: false, letras: 0, numeros: 0, cartaz: 0, cartazes: 0, modulos: 0,
+        versoes: 0, versoesCartaz: 0      // desde a v3 (ver AS VERSÕES NA SESSÃO)
     };
     acertarRelogioDaAvaliacao();
-    // Quem acabou de se separar de um par: o desenho que trouxe sai já, todo,
-    // como ponto de partida (origem 'do-par'), para a folha Desenhos desta
-    // pessoa se ler sozinha. Sem número de sessão — ainda não desenhou nada.
-    var doPar = '';
-    try { doPar = localStorage.getItem(CHAVE_DESENHO_DO_PAR) || ''; } catch (e) {}
-    if (doPar && doPar === participante.id && participante.importadoDe) {
-        // Só se o par tinha aceitado a recolha dos desenhos (e esta pessoa
-        // também). Senão, parte daqui sem enviar o que era do par. A marca sai
-        // sempre: numa visita seguinte, o desenho já seria trabalho desta pessoa.
+    // Um projecto que não começou do zero traz uma `partida`: de onde veio o
+    // desenho com que chegou. Esse desenho sai uma vez, inteiro e marcado (a
+    // origem), para a folha Desenhos deste projecto se ler sozinha, e para o que
+    // já lá estava não passar por desenho desta sessão.
+    partidaPorEnviar = null;
+    var partida = projectoAberto.partida;
+    if (partida && partida.origem === 'do-par') {
+        // O que se fez a dois sai já, sem número de sessão — ainda não se
+        // desenhou nada. Só se o par tinha aceitado a recolha dos desenhos (e
+        // esta pessoa também). Senão, parte daqui sem enviar o que era do par. A
+        // marca sai sempre: numa visita seguinte, o desenho já seria trabalho
+        // desta pessoa.
         var parAceitou = String(participante.consentimentoDoPar || '') >= VERSAO_CONSENTIMENTO_DESENHOS;
         if (parAceitou && podeRecolherDesenhos()) {
             baseDesenho = {};
             sessao.desenhos = linhasDeDesenho();
-            if (sessao.desenhos.length) enfileirarDesenhos(sessao, 'do-par', participante.importadoDe);
+            if (sessao.desenhos.length) enfileirarDesenhos(sessao, 'do-par', partida.importadoDe);
         }
-        try { localStorage.removeItem(CHAVE_DESENHO_DO_PAR); } catch (e) {}
+        esquecerPartida(projectoAberto.id);
         baseDesenho = fotografiaDosDesenhos();
+    } else if (partida && podeRecolherDesenhos()) {
+        // Os outros (um ficheiro, uma cópia, o trabalho de antes dos projectos)
+        // só com a primeira mudança: abrir e não mexer não é uma sessão.
+        // Guarda-se já o desenho como chegou (ver mandarPartida).
+        var foto = baseDesenho;
+        baseDesenho = {};
+        var linhas = linhasDeDesenho();
+        baseDesenho = foto;
+        if (linhas.length) partidaPorEnviar = { linhas: linhas, origem: partida.origem, importadoDe: partida.importadoDe || '', foto: foto };
+        else esquecerPartida(projectoAberto.id);
     }
 
     escoarFila();
@@ -11772,15 +19723,66 @@ function copiarEntradaParaSessao() {
     sessao.recusasCartaz = acoes.recusasCartaz;
     sessao.undos = acoes.undos;
     sessao.preview = acoes.preview;
+    sessao.previewAlfabeto = acoes.previewAlfabeto || 0;   // desde 6/Dez (v3)
     sessao.expLetra = acoes.expLetra;
     sessao.expAlfabeto = acoes.expAlfabeto;
     sessao.expZip = acoes.expZip;
     sessao.expProjeto = acoes.expProjeto;
+    sessao.expVersoes = acoes.expVersoes || 0;   // desde 7/Dez (v3)
     sessao.trocasDeModo = acoes.trocasDeModo;
     sessao.trocasDeCaractere = acoes.trocasDeCaractere;
     sessao.revisitas = acoes.revisitas;
     sessao.trocasDeFormato = acoes.trocasDeFormato;
     sessao.trocasDeOrientacao = acoes.trocasDeOrientacao;
+    // As acções com versões (desde a v3: ver AS VERSÕES NA SESSÃO). Vão sempre,
+    // com 0 quando não houve nenhuma: o Apps Script, numa linha que já lá
+    // está, só reescreve as colunas que a cópia nova traz.
+    sessao.versoesNovas = acoes.versoesNovas || 0;
+    sessao.versoesNovasCartaz = acoes.versoesNovasCartaz || 0;
+    sessao.versoesDuplicadas = acoes.versoesDuplicadas || 0;
+    sessao.versoesDuplicadasCartaz = acoes.versoesDuplicadasCartaz || 0;
+    sessao.versoesApagadas = acoes.versoesApagadas || 0;
+    sessao.versoesApagadasCartaz = acoes.versoesApagadasCartaz || 0;
+    sessao.trocasDeLigada = acoes.trocasDeLigada || 0;
+    sessao.trocasDeLigadaCartaz = acoes.trocasDeLigadaCartaz || 0;
+    sessao.trocasDeVersao = acoes.trocasDeVersao || 0;
+    sessao.trocasDeVersaoCartaz = acoes.trocasDeVersaoCartaz || 0;
+    // A cor de cada versão (desde 13/Dez) também muda sem mudar o trabalho.
+    actualizarCorNasLinhas();
+}
+
+// A cor de cada versão nas linhas da Letras (`cor` e `pecasPorTinta`, desde
+// 13/Dez: ver A COR NA FOLHA DE RECOLHA). Ligar a cor, mudar uma tinta, o
+// Overprint ou passar peças para outra camada não são trabalho: as linhas
+// refazem-se quando o desenho muda (registarActividade, depoisDeMexerNasVersoes)
+// e no tique a seguir a uma destas mudanças (verificarAutosave). Sem isto, a cor
+// mudada antes desse tique não chegava a um ponto nem ao fecho. Como os
+// contadores acima, fica em dia sempre que a sessão é copiada para sair (o fecho,
+// os pontos, a página dos projectos). Só estas duas colunas, nas versões que
+// existem: quem tem linha, as contagens e as apagadas não mudam. Só numa versão
+// que ainda tem as peças do último registo (o `total` da linha): uma peça pousada
+// depois dele fica para o tique seguinte, que refaz a linha inteira (sem isto, um
+// ponto entre a peça e o tique levava um `pecasPorTinta` que não somava o
+// `total`). Se a cor mudou, as linhas da Desenhos por enviar também se refazem: a
+// sessão guardada no browser, que segue na visita seguinte se o separador morrer
+// sem aviso, leva a mesma cor nas duas folhas.
+function actualizarCorNasLinhas() {
+    if (!sessao || !Array.isArray(sessao.linhas) || !sessao.linhas.length) return;
+    var porId = {}, mudou = false;
+    todasAsTelas().forEach(function (k) { porId[idDaVersao(k)] = k; });
+    sessao.linhas.forEach(function (l) {
+        if (!l || l.apagada) return;
+        var k = porId[numeroValido(l.versao) && l.versao > 1 ? l.caractere + '#' + l.versao : l.caractere];
+        if (!k) return;
+        var e = storedCharacters[k], objs = (k === currentChar) ? pecasDoDesenho() : (e ? e.objects : []);
+        if ((objs ? objs.length : 0) !== l.total) return;
+        var cor = corLigadaNaFolha(k), porTinta = pecasPorTintaDe(k, objs);
+        if (l.cor === cor && l.pecasPorTinta === porTinta) return;
+        l.cor = cor;
+        l.pecasPorTinta = porTinta;
+        mudou = true;
+    });
+    if (mudou && sessao.desenhou && podeRecolherDesenhos()) sessao.desenhos = linhasDeDesenho();
 }
 
 // 'rato', 'toque' ou 'caneta' quando só se usou um; 'misto' quando mais de um.
@@ -11808,7 +19810,7 @@ window.addEventListener('pointerdown', function (e) {
     ultimoPonteiro = e.pointerType; ultimoPonteiroEm = Date.now();
     ponteiroDaDica = e.pointerType;
     if (e.pointerType === 'pen') canetaEmBaixo = true;
-    if (!sessao || !naTela(e)) return;
+    if (!sessao || !naTela(e) || guideNaPagina) return;   // na página dos projectos não é usar a ferramenta
     if (e.pointerType === 'touch') {
         if (canetaEmBaixo || Date.now() - canetaLevantouEm < 1000) return;
         dedosPorConfirmar[e.pointerId] = acoes;
@@ -11853,7 +19855,9 @@ function dicaDeToque() { return ponteiroDaDica === 'touch' || (ponteiroDaDica ==
 // cartaz como '@' (o que sempre foi, para os dados já recolhidos continuarem a
 // ler-se igual) e os seguintes como '@2', '@3'… — o número da chave, que nunca
 // é reaproveitado. Todos como '@' não servia: as repetições seguidas colapsam,
-// e passar do cartaz 1 para o 2 desaparecia do percurso.
+// e passar do cartaz 1 para o 2 desaparecia do percurso. `c` é a letra ou o
+// cartaz, nunca uma versão (fase 4): o A desenhado na A.3 é «A», e duas
+// versões seguidas do A ficam um «A».
 function simboloNaOrdem(c) {
     if (!eCartaz(c)) return c;
     var n = numeroDoCartaz(c);
@@ -11865,8 +19869,8 @@ function registarActividade() {
     if (!sessao) return;
     var t = contarTrabalho();
     // Vazio desde o início não é desenhar. Mas esvaziar o que havia — apagar
-    // o único cartaz com desenho, ou o Clear — é uma mudança: sem isto, a
-    // sessão ficava com a fotografia de antes de apagar.
+    // o único cartaz com desenho, ou o lixo que esvazia a folha — é uma
+    // mudança: sem isto, a sessão ficava com a fotografia de antes de apagar.
     if (t.modulos === 0 && !sessao.desenhou) {
         var havia = false;
         for (var fb in baseSessao) if (baseSessao[fb] > 0) { havia = true; break; }
@@ -11875,18 +19879,20 @@ function registarActividade() {
 
     if (!sessao.desenhou) {
         sessao.desenhou = true;
-        var n = 0;
-        try { n = parseInt(localStorage.getItem(CHAVE_N_SESSOES) || '0', 10) || 0; } catch (e) {}
-        sessao.numero = n + 1;
-        try { localStorage.setItem(CHAVE_N_SESSOES, String(sessao.numero)); } catch (e) {}
+        sessao.numero = lerNumero(CHAVE_N_SESSOES) + 1;
+        gravarChave(CHAVE_N_SESSOES, String(sessao.numero));
     }
     sessao.fim = new Date().toISOString();
     sessao.segundos = Math.round((Date.now() - Date.parse(sessao.inicio)) / 1000);
-    sessao.letras = t.letras;     // A–Z (quantos artboards têm desenho)
+    // Desde a v3 (fase 4), os módulos contam em todas as versões, e as letras,
+    // os números e os cartazes uma vez cada (com desenho em alguma versão).
+    sessao.letras = t.letras;     // A–Z (quantas letras têm desenho)
     sessao.numeros = t.numeros;   // 0–9
     sessao.cartaz = t.cartaz;     // peças nos cartazes, todos somados; 0 = nunca usou o modo
     sessao.cartazes = t.cartazes; // quantos cartazes têm desenho
     sessao.modulos = t.modulos;   // total, cartaz incluído
+    sessao.versoes = t.versoes;   // quantas versões têm desenho, cartazes incluídos
+    sessao.versoesCartaz = t.versoesCartaz;   // a parte delas que é dos cartazes
 
     // B — colocações acumuladas: só as subidas contam. Apagar não desconta,
     // por isso o número mede quantas vezes se pegou no módulo, não o que ficou.
@@ -11896,20 +19902,22 @@ function registarActividade() {
         if (subida > 0) usosAcumulados[fich] = (usosAcumulados[fich] || 0) + subida;
     }
     ultimaContagem = copiaContagem(t.porModulo);
-    try { localStorage.setItem(CHAVE_USOS, JSON.stringify(usosAcumulados)); } catch (e) {}
+    gravarNoProjecto(CHAVE_USOS, JSON.stringify(usosAcumulados), sessao.projetoId);
 
-    // O mesmo raciocínio, desdobrado por caractere. De caminho fica-se a saber
-    // QUAL o caractere que ganhou módulos — ver o uso logo abaixo.
+    // O mesmo raciocínio, desdobrado por versão de cada caractere (pelo id:
+    // ver contarTrabalho). De caminho fica-se a saber QUAL o caractere que
+    // ganhou módulos — ver o uso logo abaixo. É a letra ou o cartaz, e não a
+    // versão: o A desenhado na A.3 é o A (fase 4).
     var ganhou = null;
     for (var chave in t.porLetra) {
         var sobe = t.porLetra[chave] - (ultimaLetra[chave] || 0);
         if (sobe > 0) {
             usosPorLetra[chave] = (usosPorLetra[chave] || 0) + sobe;
-            if (!ganhou) ganhou = chave.split('|')[0];
+            if (!ganhou) ganhou = baseDoId(chave.split('|')[0]);
         }
     }
     ultimaLetra = copiaContagem(t.porLetra);
-    try { localStorage.setItem(CHAVE_USOS_LETRA, JSON.stringify(usosPorLetra)); } catch (e) {}
+    gravarNoProjecto(CHAVE_USOS_LETRA, JSON.stringify(usosPorLetra), sessao.projetoId);
 
     // A primeira letra que a pessoa desenhou, alguma vez. Começar pelo A ou
     // pelo H/O diz coisas diferentes sobre como se aproxima do problema.
@@ -11917,15 +19925,15 @@ function registarActividade() {
     // Atribui-se ao caractere que GANHOU módulos, não ao que está aberto. São
     // coisas diferentes por duas razões: este apuramento corre uma vez por
     // segundo, e nesse intervalo dá tempo de colocar um módulo no A e saltar
-    // para o B — que ficaria com o crédito. E abrir um ficheiro importado
-    // enchia o alfabeto sem ninguém ter desenhado nada; como o realinhamento
-    // põe o ultimaLetra em dia, deixa de haver subida para atribuir.
+    // para o B — que ficaria com o crédito. E um projecto pode abrir já com
+    // desenho sem ninguém ter desenhado nada nesta sessão: como o iniciarSessao
+    // põe o ultimaLetra em dia, não há subida para atribuir.
     //
     // Um cartaz não é um caractere: quem começa por lá continua sem primeira
     // letra até desenhar uma.
     if (!primeiroCaractere && ganhou && !eCartaz(ganhou)) {
         primeiroCaractere = ganhou;
-        try { localStorage.setItem(CHAVE_PRIMEIRO, primeiroCaractere); } catch (e) {}
+        gravarChave(CHAVE_PRIMEIRO, primeiroCaractere);
     }
 
     // A ordem por que os caracteres foram sendo construídos: A>B>A>C>B. As
@@ -11957,10 +19965,12 @@ function registarActividade() {
     copiarEntradaParaSessao();
     sessao.undos = acoes.undos;
     sessao.preview = acoes.preview;
+    sessao.previewAlfabeto = acoes.previewAlfabeto || 0;   // desde 6/Dez (v3)
     sessao.expLetra = acoes.expLetra;
     sessao.expAlfabeto = acoes.expAlfabeto;
     sessao.expZip = acoes.expZip;
     sessao.expProjeto = acoes.expProjeto;
+    sessao.expVersoes = acoes.expVersoes || 0;   // desde 7/Dez (v3)
 
     // Como se percorre o alfabeto, e em que folha se trabalha.
     sessao.trocasDeCaractere = acoes.trocasDeCaractere;
@@ -11979,13 +19989,10 @@ function registarActividade() {
     sessao.modulosDetalhe = linhasPorModulo(t);
     // A forma do que mudou (ver DESENHOS). Vai saindo a meio da sessão: de
     // INTERVALO_DESENHOS em INTERVALO_DESENHOS, ou já, se o que está por enviar
-    // for grande (passados 20 s do último envio); e já, marcado, se foi um
-    // projecto importado.
-    if (podeRecolherDesenhos() && !escolhaPendente) {
-        if (importacaoPendente) {
-            importacaoPendente = false;
-            despacharDesenhos(origemImportacao, origemImportacao === 'importacao-alheia' ? codigoImportacao : '');
-        }
+    // for grande (passados 20 s do último envio). Num projecto que chegou já com
+    // desenho, esse desenho sai antes, marcado.
+    if (podeRecolherDesenhos()) {
+        if (partidaPorEnviar) mandarPartida();
         sessao.desenhos = linhasDeDesenho();
         var porEnviar = sessao.desenhos.length ? JSON.stringify(sessao.desenhos).length : 0;
         var desde = Date.now() - ultimoEnvioDesenhos;
@@ -12010,42 +20017,83 @@ function registarActividade() {
     guardarSessao();
 }
 
-// Uma linha por caractere que tenha desenho, ou que tenha mudado nesta sessão.
-// Vai como registo próprio para a folha Letras: em colunas seriam 2376 numa
-// linha só, e a folha deixava de servir para alguma coisa.
+// Uma linha por versão de cada caractere (fase 4, decisão do Ângelo, 2/Dez:
+// os módulos de cada versão, sessão a sessão, ficam na Letras; até aí, uma
+// por caractere, só a versão 1). Vai como registo próprio para a folha Letras:
+// em colunas seriam milhares numa linha só, e a folha deixava de servir para
+// alguma coisa.
+//
+// Uma versão tem linha se tem desenho, se mudou nesta sessão (algum dif), ou
+// se nesta sessão nasceu, foi duplicada, foi ligada ou foi apagada. Contam as
+// que existem, as apagadas nesta sessão (os registos: também as que nasceram
+// e morreram nela) e as que estavam no início da sessão e já não existem —
+// sem estas duas, a descida delas (dif negativo) faltava, e a soma dos dif da
+// Letras deixava de bater com a da Sessoes. E ainda, por segurança, as que
+// tiveram um desses acontecimentos e já não existem sem terem ficado num registo
+// (até 7/Dez acontecia ao importar um projecto por cima do aberto): ficam com a
+// linha, apagada, com o copiaDe e as vezes ligada — sem ela, a soma do
+// vezesLigada deixava de dar o trocasDeLigada da Sessoes.
+//
+// Cada linha leva sempre todas as colunas, com FALSE, 0 ou '' quando não se
+// aplicam: o Apps Script, numa linha que já lá está, só reescreve as colunas
+// que alguma linha da cópia nova traz, e um `copiaDe` ou um `ligada` de outra
+// versão ficavam na célula. Nunca uma chave `numero` (é o da sessão, e na
+// folha a da linha ganhava), nem `versao` como texto (o Apps Script grava como
+// texto as colunas que começam por «versao»: vai como número).
+//
+// Por ordem: as letras (A–Z, 0–9) e os cartazes pelo número e, em cada um, as
+// versões que existem pela ordem lado a lado e depois as apagadas pelo número.
 function linhasPorCaractere(t) {
-    var linhas = [];
-    var telas = listaDeTelas();
-    // Cartazes apagados nesta sessão já não estão na lista, mas a descida deles
-    // (dif negativo) tem de chegar à folha Letras — senão a soma dos dif por
-    // caractere deixava de bater com a da folha Sessoes.
-    var naLista = {};
-    for (var j = 0; j < telas.length; j++) naLista[telas[j]] = true;
-    for (var chave in baseLetra) {
-        var cb = chave.split('|')[0];
-        if (eCartaz(cb) && !naLista[cb]) { naLista[cb] = true; telas.push(cb); }
+    var grupos = {}, bases = [], vistas = {};
+    function juntar(id, viva) {
+        if (vistas[id]) return;
+        vistas[id] = true;
+        var b = baseDoId(id);
+        if (!grupos[b]) { grupos[b] = { vivas: [], apagadas: [] }; bases.push(b); }
+        (viva ? grupos[b].vivas : grupos[b].apagadas).push(id);
     }
-    for (var i = 0; i < telas.length; i++) {
-        var c = telas[i];
-        var objs = (c === currentChar) ? pecasDoDesenho()   // como no contarTrabalho
-                 : (storedCharacters[c] ? storedCharacters[c].objects : []);
-        var total = (objs && objs.length) ? objs.length : 0;
+    t.ids.forEach(function (id) { juntar(id, true); });
+    var copiasDasApagadas = {};
+    versoesApagadasNaSessao.forEach(function (r) { juntar(r.id, false); copiasDasApagadas[r.id] = r.copiaDe; });
+    for (var chave in baseLetra) juntar(chave.split('|')[0], false);
+    for (var idA in acontecimentosDasVersoes) {
+        juntar(idA, false);
+        if (!(idA in copiasDasApagadas)) copiasDasApagadas[idA] = acontecimentosDasVersoes[idA].copiaDe;
+    }
+    bases.sort(function (a, b) { return ordemDaBase(a) - ordemDaBase(b); });
 
-        var tipoC = eCartaz(c) ? 'cartaz'
-                  : (c >= '0' && c <= '9') ? 'numero' : 'letra';
-        var linha = { caractere: c, tipoCaractere: tipoC, total: total };
-        var mudou = false;
-        for (var m = 0; m < modules.length; m++) {
-            var f = nf(m, 2), k = c + '|' + f;
-            var agora = t.porLetra[k] || 0;
-            var dif = agora - (baseLetra[k] || 0);
-            linha['mod_' + f] = agora;
-            linha['dif_' + f] = dif;
-            linha['usos_' + f] = usosPorLetra[k] || 0;
-            if (dif !== 0) mudou = true;
-        }
-        if (total > 0 || mudou) linhas.push(linha);
-    }
+    var linhas = [];
+    bases.forEach(function (b) {
+        var g = grupos[b];
+        g.apagadas.sort(function (x, y) { return numeroDoId(x) - numeroDoId(y); });
+        g.vivas.concat(g.apagadas).forEach(function (id) {
+            var v = t.porVersao[id];   // nada numa apagada
+            var linha = {
+                caractere: b,                  // a letra ou o cartaz, nunca a chave interna
+                tipoCaractere: tipoDoCaractere(b),
+                versao: v ? v.numero : numeroDoId(id),
+                ligada: v ? v.ligada : false,
+                apagada: !v,
+                copiaDe: v ? v.copiaDe : (copiasDasApagadas[id] || ''),
+                posicao: v ? v.posicao : '',
+                vezesLigada: vezesLigadaNaSessao[id] || 0,
+                cor: v ? v.cor : false,              // desde 13/Dez (ver A COR NA FOLHA DE RECOLHA)
+                pecasPorTinta: v ? v.pecasPorTinta : '',
+                total: v ? v.total : 0
+            };
+            var mudou = false;
+            for (var m = 0; m < modules.length; m++) {
+                var f = nf(m, 2), k = id + '|' + f;
+                var agora = t.porLetra[k] || 0;
+                var dif = agora - (baseLetra[k] || 0);
+                linha['mod_' + f] = agora;
+                linha['dif_' + f] = dif;
+                linha['usos_' + f] = usosPorLetra[k] || 0;
+                if (dif !== 0) mudou = true;
+            }
+            if (linha.total > 0 || mudou || acontecimentosDasVersoes[id]) linhas.push(linha);
+        });
+    });
     return linhas;
 }
 
@@ -12092,12 +20140,9 @@ var fimDoUltimoPonto = '';              // sessao.fim nesse momento: igual = nad
 var REPETIR_PONTO = 60 * 1000;          // um ponto que não chegou volta a ser tentado de minuto a minuto
 var ultimaRepeticao = 0;
 
-// Há na fila um fecho desta sessão por entregar?
-function fechoPorEntregar(id) {
-    try {
-        var fila = JSON.parse(localStorage.getItem(CHAVE_POR_ENVIAR) || '[]');
-        return fila.some(function (r) { return r && r.tipo === 'fecho' && r.sessaoId === id; });
-    } catch (e) { return false; }
+// Há na fila alguma coisa por entregar?
+function haPorEntregar() {
+    try { return JSON.parse(localStorage.getItem(CHAVE_POR_ENVIAR) || '[]').length > 0; } catch (e) { return false; }
 }
 
 // Separa a sessão das linhas por caractere e por módulo: são folhas
@@ -12119,6 +20164,8 @@ function registosDaSessao(s, vazios) {
             tipo: 'modulos',
             sessaoId: s.sessaoId, participante: s.participante,
             coorte: s.coorte, numero: s.numero,
+            // '' nas sessões de antes dos projectos que ficaram por fechar.
+            projeto: s.projeto || '', projetoId: s.projetoId || '',
             versaoFerramenta: s.versaoFerramenta || '',
             quando: s.fim || new Date().toISOString(),
             linhas: detalhe
@@ -12131,6 +20178,7 @@ function registosDaSessao(s, vazios) {
             participante: s.participante,
             coorte: s.coorte,
             numero: s.numero,
+            projeto: s.projeto || '', projetoId: s.projetoId || '',
             versaoFerramenta: s.versaoFerramenta || '',
             quando: s.fim || new Date().toISOString(),
             linhas: linhas
@@ -12174,7 +20222,7 @@ function enfileirarFecho(s, fechada) {
 // contadores que mudam sem ele (exportações, ponteiros…) vão dentro do ponto
 // seguinte, ou do fecho, mas sozinhos não justificam um envio.
 function enfileirarPonto() {
-    if (!sessao || !sessao.desenhou || aSair || escolhaPendente || MODO_CONSULTA ||
+    if (!sessao || !sessao.desenhou || aSair || MODO_CONSULTA ||
         appsScriptAceitaFecho !== true || sessao.fim === fimDoUltimoPonto) return false;
     copiarEntradaParaSessao();
     if (!enfileirarFecho(sessao, false)) return false;
@@ -12188,21 +20236,22 @@ function enfileirarPonto() {
 // começa a 0, o primeiro ponto sai até 30 s depois da primeira mudança: a linha
 // da sessão aparece logo na folha.
 setInterval(function () {
-    if (!sessao) return;
-    if (Date.now() - ultimoPonto >= INTERVALO_PONTO && enfileirarPonto()) escoarFila();
+    if (!participante) return;   // o portão, a demonstração e a consulta
+    if (sessao && Date.now() - ultimoPonto >= INTERVALO_PONTO && enfileirarPonto()) escoarFila();
     // Um ponto que entrou na fila mas não chegou (o POST falhou: uma página de
     // erro do Google, a rede a falhar sem dar o evento online) não esperava por
     // mais nada: sem trabalho novo não há ponto novo, e sem desenhos novos
     // ninguém chamava o escoarFila — a tampa fechava com ele no browser, como
-    // no FMAD. Volta a ser tentado de minuto a minuto.
-    else if (appsScriptAceitaFecho === true && Date.now() - ultimaRepeticao >= REPETIR_PONTO &&
-             fechoPorEntregar(sessao.sessaoId)) {
+    // no FMAD. Volta a ser tentado de minuto a minuto. Desde 7/Dez vale para
+    // tudo o que esteja na fila, e mesmo sem sessão: o fecho de um projecto não
+    // pode ficar à espera de se desenhar noutro.
+    else if (Date.now() - ultimaRepeticao >= REPETIR_PONTO && haPorEntregar()) {
         ultimaRepeticao = Date.now();
         escoarFila();
     }
     // Se o GET da visita falhou (sem rede), mais ninguém o repetia quando a fila
     // não tem desenhos nem fecho — e a visita ficava sem pontos.
-    if (sessao.desenhou && appsScriptAceitaFecho === null) verificarAppsScript();
+    if (sessao && sessao.desenhou && appsScriptAceitaFecho === null) verificarAppsScript();
 }, 30000);
 
 // Ao voltar a rede, tenta-se logo o que ficou na fila.
@@ -12226,13 +20275,66 @@ function despacharSessao(s) {
     return ok;
 }
 
+// Uma sessão acabada vai para a fila e sai do browser (a `chave` onde está
+// gravada). Se alguma parte não entrou, com o browser cheio, fica onde estava,
+// regravada, para a vez seguinte: a fila pode já ter os desenhos sem a sessão, ou
+// ao contrário, e o que já lá está não volta a ir. Devolve se ficou entregue.
+function entregarSessao(s, chave) {
+    if (s.desenhou && !(despacharSessao(s) && !(s.desenhos && s.desenhos.length))) {
+        gravarChave(chave, JSON.stringify(s));
+        return false;
+    }
+    tirarChave(chave);
+    return true;
+}
+
+// Uma sessão que ficou por fechar (o separador morreu sem aviso, ou o browser
+// estava cheio): vai agora, com os últimos números que chegaram a ser gravados.
+function despacharPendente(chave) {
+    var s = null;
+    try { s = JSON.parse(lerChave(chave) || 'null'); } catch (e) {}
+    if (s && typeof s === 'object') entregarSessao(s, chave); else tirarChave(chave);
+}
+
+// As de todos os projectos, de quem quer que sejam (cada uma leva o seu código),
+// ao abrir a página: um projecto pode nunca mais ser aberto. E a de um browser
+// que só tinha isso, sem trabalho de antes para dar um projecto. Primeiro as que
+// esperam em chaves próprias (ver iniciarSessao).
+var CHAVE_SESSAO_EM_ESPERA = 'pragmatipo-sessao-em-espera-';
+function despacharSessoesPendentes() {
+    var chaves = Object.keys(soNaMemoria);
+    try { chaves = chaves.concat(Object.keys(localStorage)); } catch (e) {}
+    chaves.forEach(function (k) { if (k.indexOf(CHAVE_SESSAO_EM_ESPERA) === 0) despacharPendente(k); });
+    lerProjectos().lista.forEach(function (p) { despacharPendente(chaveDoProjecto(CHAVE_SESSAO, p.id)); });
+    if (!projectoDasChavesAntigas) despacharPendente(CHAVE_SESSAO);
+}
+
+// A sessão acaba aqui, com o desenho de agora: ao passar para outro projecto, ao
+// apagar o que está aberto, e quando a pessoa muda. (Ao fechar a página é no
+// pagehide, que não a pode largar: ela pode voltar com o botão Recuar.)
+function fecharSessao() {
+    if (!sessao) return;
+    if (sessao.desenhou) {
+        if (trabalhoParaAvaliar(1)) trabalhouNestaVisita = true;
+        numeroDaUltimaSessao = sessao.numero;
+        copiarEntradaParaSessao();
+        if (podeRecolherDesenhos()) sessao.desenhos = linhasDeDesenho();
+    }
+    entregarSessao(sessao, chaveDoProjecto(CHAVE_SESSAO, sessao.projetoId));
+    sessao = null;
+}
+
 // --- DESENHOS ---------------------------------------------------------------
 // A forma do que se constrói, para a folha Desenhos: cada peça de cada letra,
 // número e cartaz. Só de quem aceitou o consentimento que o diz (ver
 // VERSAO_CONSENTIMENTO_DESENHOS).
 //
-// Vai o que MUDOU: uma linha por tela cuja forma mudou desde o último envio.
-// Por ordem, as linhas dão a evolução; a última de cada tela é o desenho final.
+// Vai o que MUDOU: uma linha por versão (de cada letra, número e cartaz) cujo
+// retrato mudou desde o último envio — o desenho, a folha, o lugar lado a
+// lado ou a ligada —, e uma vez cada versão apagada, com o desenho que tinha
+// (fase 4, decisões e pedido do Ângelo, 2/Dez; até aí, uma por tela da
+// versão 1, só pelo desenho). Por ordem, as linhas dão a evolução; a última
+// de cada versão diz o desenho final, onde estava e se era a ligada.
 // Sai a meio da sessão — de INTERVALO_DESENHOS em INTERVALO_DESENHOS e quando
 // o separador sai de vista — e o resto no fim. Ao fechar o separador só o
 // sendBeacon sai, e o browser não deixa passar mais de uns 64 KB de uma vez:
@@ -12240,21 +20342,28 @@ function despacharSessao(s) {
 // não tem visita seguinte para os mandar.
 var INTERVALO_DESENHOS = 120000;   // ms entre envios a meio da sessão
 var PECAS_POR_LINHA = 2500;        // uma célula do Sheets leva até 50 000 caracteres
+// (com a camada, desde 13/Dez, uma peça ocupa no máximo uns 16: [21,65,45,3,9],
+// e 2500 dão uns 40 000)
 // Os beacons do fecho partilham uns 64 KB com a sessão, as letras e os módulos:
 // as partes são pequenas, e um envio grande sai antes do intervalo (ver
 // registarActividade), enquanto a página ainda pode usar um fetch normal.
 var BYTES_POR_PARTE = 15000;
-var baseDesenho = {};              // a forma de cada tela no último envio
+var baseDesenho = {};              // o retrato de cada versão no último envio, pelo id
+// As versões vazias que a folha Desenhos já tem deste projecto: as que saíram
+// com 0 peças (esvaziadas) e cuja última linha não diz `apagada`, pelo id.
+// Uma versão vazia não tem retrato (ver formaDaTela): no baseDesenho, uma que
+// saiu vazia e uma que nunca saiu são iguais. É por esta lista que se sabe se
+// uma vazia apagada tem linha (ver linhasDeDesenho), também numa sessão
+// seguinte: vive no browser, em cada projecto, com o código de quem desenhou (a
+// pessoa nova de um par começa do zero), lida no iniciarSessao e posta em dia a
+// cada envio de desenhos dessa pessoa. Noutro browser (o projecto importado
+// noutro computador) começa vazia.
+var CHAVE_VAZIAS_NA_FOLHA = 'pragmatipo-vazias-na-folha';
+var vaziasNaFolha = {};            // id → true
 var ultimoEnvioDesenhos = 0;
-// Depois de importar um projecto, o próximo envio leva a diferença marcada
-// como vinda do ficheiro (origem), para não passar por desenho da sessão.
-var importacaoPendente = false;
-var origemImportacao = 'importacao';
-var codigoImportacao = '';          // de quem era o ficheiro, numa importacao-alheia
-// Verdadeiro enquanto alguém escolhe quem é, depois de importar o projecto de
-// um par: os desenhos não saem (o ecrã tem o trabalho do par, não o deste código).
-var escolhaPendente = false;
-// Guarda o id de quem se separou de um par até o desenho de partida sair.
+// Até 7/Dez, o id de quem se separou de um par, até o desenho de partida sair.
+// Desde aí é a `partida` de cada projecto que o diz; fica para um browser que
+// ainda a tenha (ver prepararProjectos).
 var CHAVE_DESENHO_DO_PAR = 'pragmatipo-desenho-do-par';
 
 function podeRecolherDesenhos() {
@@ -12262,12 +20371,85 @@ function podeRecolherDesenhos() {
               String(participante.versaoConsentimento) >= VERSAO_CONSENTIMENTO_DESENHOS);
 }
 
+// As versões vazias que a folha tem de um projecto (sem `id`, do aberto), de quem
+// está (ver vaziasNaFolha); as de outro código não contam.
+function lerVaziasNaFolha(id) {
+    var r = jsonDoProjecto(CHAVE_VAZIAS_NA_FOLHA, id);
+    return (r && r.ids && typeof r.ids === 'object' && participante && r.participante === participante.id) ? r.ids : {};
+}
+
+// Depois de um envio de desenhos de quem está (também o de uma sessão que
+// ficou por fechar e sai na visita seguinte): uma linha viva com 0 peças põe
+// a versão na lista; uma com peças, ou `apagada`, tira-a. As linhas até à v2,
+// sem `versao`, são da versão 1. Grava-se logo: o do fecho é o último envio
+// antes de a página fechar. `s` é a sessão de que são: diz o projecto, que pode
+// não ser o aberto (uma de antes dos projectos é do que já cá estava).
+function lembrarVaziasNaFolha(linhas, s) {
+    var id = s.projetoId || projectoDasChavesAntigas;
+    if (!id) return;
+    var doAberto = !!projectoAberto && projectoAberto.id === id;
+    var ids = doAberto ? vaziasNaFolha : lerVaziasNaFolha(id);
+    linhas.forEach(function (l) {
+        var v = (typeof l.versao === 'number') ? idDaLinha(l) : String(l.caractere);
+        if (l.total === 0 && l.apagada !== true) ids[v] = true;
+        else delete ids[v];
+    });
+    gravarNoProjecto(CHAVE_VAZIAS_NA_FOLHA, JSON.stringify({ participante: participante.id, ids: ids }), id);
+}
+
 function folhaDaTela(c) {
     return eCartaz(c) ? formatoDoCartaz(c) : formatoDoAlfabeto();
 }
 
+// --- A COR NA FOLHA DE RECOLHA (decisão do Ângelo, 13/Dez: «quero que vá para a folha») ---
+// Até 13/Dez a cor, as camadas e o Overprint ficavam só no browser e no ficheiro
+// do projecto (ver CAMADAS E COR). Para o workshop dos pesos (cada peso numa
+// versão, cada uma na sua cor), a folha passa a dizer a cor de cada versão:
+// - na Letras, `cor` (a cor ligada nessa versão, no fim da sessão) e
+//   `pecasPorTinta`, as peças dela por tinta, pela ordem das camadas
+//   ('Vermilion 24', 'Black 10, Vermilion 14'), em branco com a cor desligada;
+// - na Desenhos, a camada de cada peça (um quinto número, só fora da camada 1:
+//   ver pecasDaTela) e, em cada linha, `cor`, `tintas` (as tintas das camadas da
+//   letra ou do cartaz, pela ordem delas: 'Black, Vermilion') e `sobreimpressao`
+//   (o Overprint). Com isto, o «Reconstruir projeto» do menu devolve as cores.
+// As tintas e o Overprint são da letra ou do cartaz inteiro, e vão repetidos em
+// todas as versões dele. Numa versão com a cor desligada e só com peças na
+// camada 1 (quem nunca usou a cor), `tintas` fica em branco e o retrato é o de
+// sempre: o desenho não sai outra vez por causa disto. A camada ativa e os
+// cadeados não vão: são do trabalho, não do desenho.
+
+// As peças da versão k por tinta, para a Letras ('Black 10, Vermilion 14'),
+// pela ordem das camadas; '' com a cor desligada ou sem peças. Duas camadas com
+// a mesma tinta somam-se. Uma peça numa camada que a letra não tem (não devia
+// haver) conta na tinta de omissão dessa camada, a cor com que se desenha (ver
+// coresDaFolha). `objs`: as peças da versão (a aberta, as do pecasDoDesenho).
+function pecasPorTintaDe(k, objs) {
+    if (!corLigadaNaFolha(k) || !objs || !objs.length) return '';
+    var tintas = camadasDe(k), porCamada = [], nomes = [], conta = {}, i, n;
+    for (i = 0; i < objs.length; i++) { n = camadaDe(objs[i]); porCamada[n] = (porCamada[n] || 0) + 1; }
+    for (n = 1; n <= MAX_CAMADAS; n++) {
+        if (!porCamada[n]) continue;
+        var nome = n <= tintas.length ? tintas[n - 1] : tintaDeOmissao(n);
+        if (!(nome in conta)) { conta[nome] = 0; nomes.push(nome); }
+        conta[nome] += porCamada[n];
+    }
+    return nomes.map(function (t) { return t + ' ' + conta[t]; }).join(', ');
+}
+
+// O que a Desenhos leva da cor da versão k, com as peças dela (as do
+// pecasDaTela): `tintas` em branco e `sobreimpressao` falso numa versão com a
+// cor desligada e só com peças na camada 1.
+function corParaAFolha(k, pecas) {
+    var cor = corLigadaNaFolha(k), comCamadas = cor;
+    for (var i = 0; !comCamadas && i < pecas.length; i++) if (pecas[i].length > 4) comCamadas = true;
+    return { cor: cor, tintas: comCamadas ? camadasDe(k).join(', ') : '',
+             sobreimpressao: comCamadas && sobreimpressaoDe(k) };
+}
+
 // As peças de uma tela: [ficheiro do módulo, x, y, rotação], com x e y em
-// quadrículas a contar do canto superior esquerdo da folha dela. Ordenadas,
+// quadrículas a contar do canto superior esquerdo da folha dela, e, desde
+// 13/Dez, a camada em quinto lugar quando não é a 1 (ver A COR NA FOLHA DE
+// RECOLHA): sem camadas, o mesmo texto de sempre. Ordenadas,
 // para a mesma forma dar sempre o mesmo texto: desfazer e refazer, ou mover e
 // voltar, mudam a ordem no array sem mudar o desenho. A tela aberta é a do
 // pecasDoDesenho: a página que sai de vista a meio de um arrasto fotografa o
@@ -12279,47 +20461,79 @@ function pecasDaTela(c, f) {
     var folha = dimensoesDaFolha(f.idx, f.landscape);
     var x0 = GRID_CX - Math.floor(folha.w / 2);   // como o artOffsetX
     var y0 = GRID_CY - Math.floor(folha.h / 2);
-    var p = objs.map(function (o) { return [o.type, o.x - x0, o.y - y0, ((o.rot % 4) + 4) % 4]; });
-    p.sort(function (a, b) { return (a[2] - b[2]) || (a[1] - b[1]) || (a[0] - b[0]) || (a[3] - b[3]); });
+    var p = objs.map(function (o) {
+        var q = [o.type, o.x - x0, o.y - y0, ((o.rot % 4) + 4) % 4], n = camadaDe(o);
+        if (n > 1) q.push(n);
+        return q;
+    });
+    p.sort(function (a, b) { return (a[2] - b[2]) || (a[1] - b[1]) || (a[0] - b[0]) || (a[3] - b[3]) || ((a[4] || 1) - (b[4] || 1)); });
     return p;
 }
 
-// O que identifica a forma de uma tela: a folha e as peças (a mesma letra
-// noutra folha fica noutro sítio dela). Vazia, não tem forma.
-function formaDaTela(f, pecas) {
-    return pecas.length ? f.idx + (f.landscape ? 'L' : 'P') + JSON.stringify(pecas) : '';
+// O que identifica o retrato de uma versão: a folha, as peças (a mesma letra
+// noutra folha fica noutro sítio dela), o lugar lado a lado e se é a ligada.
+// O lugar e a ligada entram desde a fase 4 (pedido do Ângelo, 2/Dez): mudam
+// sem mudar o desenho (um «+» à esquerda, ligar outra), e assim a versão sai
+// outra vez, e a última linha dela diz sempre onde estava e se era a ligada —
+// a reconstrução põe as folhas no mesmo sítio. Vazia, não tem retrato. Desde
+// 13/Dez entra também a cor (`cor`, do corParaAFolha): ligar ou desligar a cor,
+// mudar uma tinta ou o Overprint fazem a versão sair outra vez; numa versão sem
+// cor e só com peças na camada 1, nada muda (ver A COR NA FOLHA DE RECOLHA).
+function formaDaTela(f, pecas, posicao, ligada, cor) {
+    return pecas.length ? f.idx + (f.landscape ? 'L' : 'P') + ' ' + posicao + (ligada ? ' ligada ' : ' ') +
+                          JSON.stringify(pecas) +
+                          (cor && cor.tintas ? ' ' + JSON.stringify([cor.cor, cor.tintas, cor.sobreimpressao]) : '') : '';
 }
 
+// O retrato de uma versão que existe (pela chave interna `k`), e o que a
+// linha dela na Desenhos leva.
+function retratoDaVersao(k) {
+    var c = letraDaTela(k), e = storedCharacters[k], f = folhaDaTela(k), pecas = pecasDaTela(k, f);
+    var posicao = posicaoDaVersao(k), ligada = telaLigada(c) === k, cor = corParaAFolha(k, pecas);
+    return { id: idDaVersao(k), base: c, numero: numeroDaVersao(k), folha: f, pecas: pecas,
+             posicao: posicao, ligada: ligada, copiaDe: (e && numeroValido(e.copiaDe)) ? e.copiaDe : '',
+             cor: cor.cor, tintas: cor.tintas, sobreimpressao: cor.sobreimpressao,
+             forma: formaDaTela(f, pecas, posicao, ligada, cor) };
+}
+
+// O retrato de cada versão com peças, pelo id (o baseDesenho).
 function fotografiaDosDesenhos() {
     var foto = {};
-    var telas = listaDeTelas();
-    for (var i = 0; i < telas.length; i++) {
-        var f = folhaDaTela(telas[i]);
-        var forma = formaDaTela(f, pecasDaTela(telas[i], f));
-        if (forma) foto[telas[i]] = forma;
-    }
+    todasAsTelas().forEach(function (k) {
+        var r = retratoDaVersao(k);
+        if (r.forma) foto[r.id] = r.forma;
+    });
     return foto;
 }
 
-// Uma linha por tela cuja forma mudou desde o último envio — as esvaziadas e
-// os cartazes apagados incluídos, com 0 peças. Uma tela enorme parte-se em
-// pedaços (pedaco 1 de pedacos), que se juntam por ordem.
+// Uma linha por versão cujo retrato mudou desde o último envio — as esvaziadas
+// incluídas, com 0 peças —, e uma vez cada versão apagada nesta sessão, com o
+// desenho que tinha (`apagada`; ver guardarVersaoApagada). Uma apagada vazia
+// que nunca chegou a sair não tem linha; uma que já saiu (com peças no último
+// envio, ou esvaziada e enviada vazia, nesta sessão ou numa anterior: ver
+// vaziasNaFolha) tem, para a última linha dela dizer que foi apagada. Uma
+// versão que desapareça sem registo (até 7/Dez, ao importar por cima do projecto
+// aberto) sai com 0 peças, também `apagada`. Cada linha leva sempre `versao`, `ligada`,
+// `apagada`, `copiaDe` e `posicao` (como na Letras; numa apagada, o lugar que
+// tinha) e, desde 13/Dez, `cor`, `tintas` e `sobreimpressao` (numa apagada, as que
+// tinha; nos registos de antes, e nas que desaparecem sem registo, sem cor). Uma
+// versão enorme parte-se em pedaços (pedaco 1 de pedacos), que se juntam por ordem.
 function linhasDeDesenho() {
-    var linhas = [];
-    var telas = listaDeTelas().slice();
-    var vistas = {};
-    for (var i = 0; i < telas.length; i++) vistas[telas[i]] = true;
-    for (var b in baseDesenho) if (!vistas[b]) telas.push(b);
-    for (var j = 0; j < telas.length; j++) {
-        var c = telas[j];
-        var f = folhaDaTela(c);
-        var pecas = pecasDaTela(c, f);
-        if (formaDaTela(f, pecas) === (baseDesenho[c] || '')) continue;
+    var linhas = [], vistas = {};
+    function juntar(base, numero, f, pecas, ligada, apagada, copiaDe, posicao, cor) {
         var pedacos = Math.max(1, Math.ceil(pecas.length / PECAS_POR_LINHA));
         for (var k = 0; k < pedacos; k++) {
             linhas.push({
-                caractere: c,
-                tipoCaractere: eCartaz(c) ? 'cartaz' : (c >= '0' && c <= '9') ? 'numero' : 'letra',
+                caractere: base,               // a letra ou o cartaz, nunca a chave interna
+                tipoCaractere: tipoDoCaractere(base),
+                versao: numero,
+                ligada: ligada,
+                apagada: apagada,
+                copiaDe: copiaDe,
+                posicao: posicao,
+                cor: !!(cor && cor.cor),
+                tintas: (cor && cor.tintas) || '',
+                sobreimpressao: !!(cor && cor.sobreimpressao),
                 folha: 'F' + (f.idx + 1),
                 orientacao: f.landscape ? 'landscape' : 'portrait',
                 total: pecas.length,
@@ -12328,6 +20542,23 @@ function linhasDeDesenho() {
                 desenho: JSON.stringify(pecas.slice(k * PECAS_POR_LINHA, (k + 1) * PECAS_POR_LINHA))
             });
         }
+    }
+    todasAsTelas().forEach(function (k) {
+        var r = retratoDaVersao(k);
+        vistas[r.id] = true;
+        if (r.forma === (baseDesenho[r.id] || '')) return;
+        juntar(r.base, r.numero, r.folha, r.pecas, r.ligada, false, r.copiaDe, r.posicao, r);
+    });
+    versoesApagadasNaSessao.forEach(function (r) {
+        if (vistas[r.id]) return;
+        vistas[r.id] = true;   // também as que já saíram: não voltam pelo baseDesenho, abaixo
+        if (r.enviada || (!r.pecas.length && !baseDesenho[r.id] && !vaziasNaFolha[r.id])) return;
+        juntar(r.base, r.numero, r.folha, r.pecas, false, true, r.copiaDe, r.posicao, r);
+    });
+    for (var id in baseDesenho) {
+        if (vistas[id]) continue;
+        var base = baseDoId(id);
+        juntar(base, numeroDoId(id), folhaDaTela(base), [], false, true, '', '', null);
     }
     return linhas;
 }
@@ -12365,6 +20596,8 @@ function enfileirarDesenhos(s, origem, importadoDe) {
             participante: s.participante,
             coorte: s.coorte,
             numero: s.numero,
+            projeto: s.projeto || '',
+            projetoId: s.projetoId || '',
             versaoFerramenta: s.versaoFerramenta || '',
             quando: s.fim || new Date().toISOString(),
             linhas: parte
@@ -12373,8 +20606,15 @@ function enfileirarDesenhos(s, origem, importadoDe) {
     if (!enfileirarVarias(registos)) return false;
     s.envioDesenhos = envio;
     s.desenhos = [];
-    // A sessão que está aberta passa a comparar com o que acabou de sair.
+    // As versões vazias que a folha passa a ter deste projecto (uma apagada vazia
+    // só tem linha se já tinha saído: ver vaziasNaFolha e linhasDeDesenho).
+    if (participante && s.participante === participante.id) lembrarVaziasNaFolha(linhas, s);
+    // A sessão que está aberta passa a comparar com o que acabou de sair, e as
+    // versões apagadas que este envio levou não voltam a sair. Fase 4, 2/Dez.
     if (s === sessao) {
+        var levadas = {};
+        linhas.forEach(function (l) { if (l.apagada === true) levadas[idDaLinha(l)] = true; });
+        versoesApagadasNaSessao.forEach(function (r) { if (levadas[r.id]) r.enviada = true; });
         baseDesenho = fotografiaDosDesenhos();
         ultimoEnvioDesenhos = Date.now();
     }
@@ -12382,27 +20622,43 @@ function enfileirarDesenhos(s, origem, importadoDe) {
 }
 
 // Um envio a meio da sessão: o que mudou desde o anterior.
-function despacharDesenhos(origem, importadoDe) {
-    if (aSair || escolhaPendente || !sessao || !sessao.desenhou || !podeRecolherDesenhos()) return false;
+function despacharDesenhos() {
+    if (aSair || !sessao || !sessao.desenhou || !podeRecolherDesenhos()) return false;
     sessao.desenhos = linhasDeDesenho();
-    if (!enfileirarDesenhos(sessao, origem, importadoDe)) return false;
+    if (!enfileirarDesenhos(sessao)) return false;
     guardarSessao();
     escoarFila();
     return true;
 }
 
+// O desenho com que o projecto chegou (ver iniciarSessao), com a origem dele: sai
+// com a primeira mudança, e o que se mudou sai a seguir, contra ele. Se a fila não
+// gravar, fica por enviar, e a `partida` continua no índice para a vez seguinte.
+function mandarPartida() {
+    var p = partidaPorEnviar;
+    sessao.desenhos = p.linhas;
+    if (enfileirarDesenhos(sessao, p.origem, p.importadoDe)) {
+        partidaPorEnviar = null;
+        esquecerPartida(sessao.projetoId);
+        if (!aSair) escoarFila();
+    }
+    baseDesenho = p.foto;
+}
+
 // Sair de vista (outro separador, minimizar, o iPad a bloquear) é a última
 // ocasião para um envio normal; ao fechar já só sobra o sendBeacon. Vai também
 // um ponto da sessão (ver PONTOS DA SESSÃO), se o último foi há um minuto ou
-// mais: quem fecha a tampa a seguir já deixou a sessão na folha.
+// mais: quem fecha a tampa a seguir já deixou a sessão na folha. Ir à página dos
+// projectos é uma pausa igual (ver irParaProjectos).
+function enviarNumaPausa() {
+    despacharDesenhos();
+    if (Date.now() - ultimoPonto >= PONTO_AO_SAIR && enfileirarPonto()) escoarFila();
+    // O que ainda não chegou: é a última ocasião de um envio normal antes de a
+    // tampa fechar.
+    else if (participante && haPorEntregar()) escoarFila();
+}
 document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden') {
-        despacharDesenhos();
-        if (Date.now() - ultimoPonto >= PONTO_AO_SAIR && enfileirarPonto()) escoarFila();
-        // Um ponto anterior que ainda não chegou: é a última ocasião de um envio
-        // normal antes de a tampa fechar.
-        else if (sessao && appsScriptAceitaFecho === true && fechoPorEntregar(sessao.sessaoId)) escoarFila();
-    }
+    if (document.visibilityState === 'hidden') enviarNumaPausa();
 });
 
 // Na consulta, uma nota fixa: o que se abre aqui não é de quem está a ver.
@@ -12423,37 +20679,62 @@ function mostrarAvisoDeConsulta() {
 // visibilitychange vem DEPOIS dele: sem esta marca, voltava a pôr na fila os
 // mesmos desenhos (com outra chave) e a ressuscitar a sessão fechada.
 var aSair = false;
-window.addEventListener('pageshow', function (ev) { if (ev.persisted) aSair = false; });
+window.addEventListener('pageshow', function (ev) {
+    if (!ev.persisted) return;
+    aSair = false;
+    // Quem saiu pelo ← e voltou com o botão Recuar está outra vez onde estava: o
+    // aviso ao sair volta a valer, e recarregar volta ao mesmo projecto.
+    saidaIntencional = false;
+    if (projectoAberto && !overlayProjectos) marcarProjectoAberto(projectoAberto.id);
+    // Se entretanto, noutra página, se trabalhou neste projecto ou mudou a pessoa
+    // (uma página parada não recebe o `storage`), esta tem o desenho ou a pessoa
+    // de antes: relê o que está gravado, em vez de os continuar.
+    if (MODO_DEMO || MODO_CONSULTA) return;
+    if (mudouAPessoa() || (projectoAberto && gravadoNoutroSeparador())) window.location.reload();
+});
 
-window.addEventListener('pagehide', function () {
-    aSair = true;
+// Os totais da sessão também com o desenho de agora, como os desenhos logo
+// abaixo: um módulo pousado menos de um segundo antes de fechar ainda não
+// tinha passado pelo tique (verificarAutosave), e a linha da Sessoes podia
+// contar menos módulos do que a da Desenhos (r14-03; pedido do Ângelo,
+// 1/Dez). O registarOQueFalta faz o mesmo que o tique: grava o trabalho (não a
+// meio de um arrasto, com peças fora do tabuleiro) e, se mudou o que vai para a
+// folha, regista a actividade — que conta pelo pecasDoDesenho, como os
+// desenhos. Os envios que ela pediria esperam (aSair): saem a seguir, no
+// despacharSessao.
+function fecharSessaoAoSair() {
+    registarOQueFalta();
     if (!sessao || !sessao.desenhou) return;
     copiarEntradaParaSessao();   // os toques depois da última mudança também contam
     // O desenho de agora, não o do último tique (até um segundo mais velho).
-    if (podeRecolherDesenhos() && !escolhaPendente) sessao.desenhos = linhasDeDesenho();
-    else if (escolhaPendente) sessao.desenhos = [];
+    if (podeRecolherDesenhos()) sessao.desenhos = linhasDeDesenho();
 
     // Grava primeiro na fila — localStorage é síncrono e sobrevive ao fecho.
     // Só depois se tenta entregar. Se a entrega falhar, fica para a visita
     // seguinte em vez de se perder. E se nem a fila gravar (localStorage
-    // cheio), a sessão fica pendente no browser, para a visita seguinte —
-    // regravada, porque os desenhos podem ter entrado na fila sem ela: sem
-    // isso, a visita seguinte voltava a pô-los lá, repetidos.
-    if (despacharSessao(sessao)) {
-        try { localStorage.removeItem(CHAVE_SESSAO); } catch (e) {}
+    // cheio), a sessão fica pendente no browser, para a visita seguinte.
+    if (entregarSessao(sessao, chaveDoProjecto(CHAVE_SESSAO, sessao.projetoId))) {
         // O fecho conta como o último envio: se a página voltar do bfcache
         // (botão Recuar) e ninguém mexer, não sai um ponto igual a dizer que
         // a sessão afinal não fechou.
         ultimoPonto = Date.now();
         fimDoUltimoPonto = sessao.fim;
-    } else guardarSessao();
+    }
+}
 
-    if (!ENDPOINT_RESPOSTAS) return;
+window.addEventListener('pagehide', function () {
+    aSair = true;
+    fecharSessaoAoSair();
+    // O que está na fila tenta sair mesmo sem trabalho nesta sessão: o projecto
+    // que se fechou há um instante pode ainda ir a caminho, e o fetch morre com a
+    // página.
+    if (!participante || !ENDPOINT_RESPOSTAS) return;
 
     // O fetch não sobrevive ao unload; o sendBeacon foi feito para isto. Os
     // beacons de uma página partilham uns 64 KB: primeiro o que vai solto (a
     // sessão, as letras e os módulos pelo caminho antigo), depois o fecho e só
-    // depois os desenhos — estes dois só se o Apps Script os conhecer. Um
+    // depois os desenhos — estes dois só se o Apps Script os conhecer, e o fecho
+    // mais recente à frente (há um por projecto em que se trabalhou). Um
     // fecho nunca sai por beacon sem o GET confirmado.
     //
     // Com pontos, o beacon deixa de ser a única cópia: a folha já tem a sessão
@@ -12467,7 +20748,7 @@ window.addEventListener('pagehide', function () {
     var fila = [];
     try { fila = JSON.parse(localStorage.getItem(CHAVE_POR_ENVIAR) || '[]'); } catch (e) { return; }
     var ordem = fila.filter(function (r) { return !r || (r.tipo !== 'desenhos' && r.tipo !== 'fecho'); })
-                    .concat(fila.filter(function (r) { return r && r.tipo === 'fecho' && podeSair(r); }))
+                    .concat(fila.filter(function (r) { return r && r.tipo === 'fecho' && podeSair(r); }).reverse())
                     .concat(fila.filter(function (r) { return r && r.tipo === 'desenhos' && podeSair(r); }));
     for (var i = 0; i < ordem.length; i++) {
         try {
@@ -12540,19 +20821,21 @@ function acertarRelogioDaAvaliacao() {
 var overlayAvaliacao = null;
 var sairDepoisDeAvaliar = false;
 
-// A ferramenta está trancada — pelo portão ou pela avaliação?
-function interfaceBloqueada() { return !portaoAberto || avaliacaoAberta; }
+var numeroDaUltimaSessao = null;   // a da visita em que se trabalhou por último, noutro projecto
+
+// A ferramenta está trancada — pelo portão, pela avaliação ou pela página dos projectos?
+function interfaceBloqueada() { return !portaoAberto || avaliacaoAberta || !!overlayProjectos; }
 
 function jaAvaliou() {
-    try { return !!localStorage.getItem(CHAVE_AVALIACAO); } catch (e) { return false; }
+    return !!lerTexto(CHAVE_AVALIACAO);
 }
 
 function podePerguntarAvaliacao() {
     // Ao sair pelo ←: se ainda não apareceu nesta sessão, ou se a pessoa a
     // adiou (Not now), mesmo depois das repetições todas.
     if (avaliacaoAberta || (avaliacaoVistaNestaSessao && adiamentos.n === 0)) return false;
-    if (!portaoAberto || showShortcutsModal || showWordPreview) return false;
-    if (!sessao || !sessao.desenhou) return false;
+    if (!portaoAberto || showShortcutsModal || (showWordPreview && !overlayProjectos)) return false;
+    if (!(sessao && sessao.desenhou) && !trabalhouNestaVisita) return false;
     return !jaAvaliou();
 }
 
@@ -12660,6 +20943,7 @@ function mostrarAvaliacao(aoSair) {
     ov.appendChild(caixa);
     document.body.appendChild(ov);
     overlayAvaliacao = ov;
+    if (overlayProjectos) overlayProjectos.inert = true;   // como com a caixa do portão
 
     // Contada a partir da lista: acrescentar perguntas não deixa a legenda a mentir.
     var numeros = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six'];
@@ -12690,7 +20974,7 @@ function mostrarAvaliacao(aoSair) {
             contexto: contexto,
             avaliacaoId: id + '#' + contexto,
             par: membro ? participante.id : (participante && participante.importadoDe) || '',
-            sessao: sessao ? sessao.numero : null,
+            sessao: (sessao && sessao.numero) || numeroDaUltimaSessao,
             quando: new Date().toISOString(),
             minutos: sessao ? Math.round((Date.now() - Date.parse(sessao.inicio)) / 60000) : null,
             // O trabalho de agora, contado na hora. Os totais da sessão só se
@@ -12754,7 +21038,7 @@ function mostrarAvaliacao(aoSair) {
         b.addEventListener('click', function () {
             enfileirarResposta(registoDe(membro, respostas));
             escoarFila();
-            if (i === 0) { try { localStorage.setItem(CHAVE_AVALIACAO, '1'); } catch (e) {} }
+            if (i === 0) gravarChave(CHAVE_AVALIACAO, '1');
             if (i + 1 < ordem.length) passarAoColega(i + 1);
             else mostrarAgradecimento(caixa);
         });
@@ -12786,6 +21070,7 @@ function adiarAvaliacao() {
 function fecharAvaliacao() {
     avaliacaoAberta = false;
     if (overlayAvaliacao) { overlayAvaliacao.remove(); overlayAvaliacao = null; }
+    if (overlayProjectos) overlayProjectos.inert = false;
     if (sairDepoisDeAvaliar) { sairDepoisDeAvaliar = false; sairMesmo(); }
 }
 
@@ -12868,8 +21153,7 @@ function mostrarAgradecimento(caixa) {
 // é HTML, para ter texto a sério e comportamento de menu.
 
 var btnExport = { x: 0, y: 0, w: 0, h: 0 };
-var btnClear = { x: 0, y: 0, w: 0, h: 0 };
-var btnImport = { x: 0, y: 0, w: 0, h: 0 };
+var btnProjectos = { x: 0, y: 0, w: 0, h: 0 };   // na consulta, o Import
 var menuAberto = null;
 var menuDeQuem = null;
 
@@ -12885,16 +21169,22 @@ function ratoSobreMenu() {
            ratoNaJanela.y >= r.top && ratoNaJanela.y <= r.bottom;
 }
 
-// Largura do Clear, do Export e do Import, à escala 1. Era 100; com o texto
-// encostado à esquerda chega menos. Entra também na largura ideal do
-// calculateLayout, para a escala só encolher quando deixa mesmo de caber.
-var LARGURA_BOTAO_MENU = 72;
+// Largura do Export e do Projects (até 7/Dez, o Import; até 1/Dez, também o Clear), à escala 1: desde
+// 1/Dez, a da coluna das notas da direita (a miniatura de 108 com 6 de cada
+// lado), para ficarem todos com o mesmo comprimento (pedido do Ângelo). Foi
+// 100, depois 72, e 88 na manhã de 1/Dez, até a caixa das camadas pedir mais
+// largura; 100 até à noite de 1/Dez, e 120 desde o cadeado de cada camada (ver
+// getCamadasBounds). Entra também na largura ideal do calculateLayout, para a
+// escala só encolher quando deixa mesmo de caber.
+var LARGURA_BOTAO_MENU = 120;
 
 // Gatilho de menu: texto e uma seta, no mesmo estilo dos outros botões.
-// O vermelho fica reservado ao Clear, que é o destrutivo. O texto vai encostado
-// à esquerda, com a mesma folga que a seta tem à direita. `marca` é o sinal à
-// direita: 'seta' nos que abrem menu, 'importar' no Import (uma seta a descer
-// para um tabuleiro), ambos com o traço e a cor do texto.
+// O vermelho (`perigo`) era o do Clear, o destrutivo, que saiu a 1/Dez: hoje
+// nenhum destes botões o usa. O texto vai encostado à esquerda, com a mesma
+// folga que a seta tem à direita. `marca` é o sinal à direita: 'seta' nos que
+// abrem menu, 'projectos' no Projects (os quatro quadrados da página que abre),
+// 'importar' no Import da consulta (uma seta a descer para um tabuleiro), todos
+// na cor do texto.
 function desenharBotaoMenu(b, texto, aberto, perigo, marca) {
     var sobre = !showShortcutsModal && dentroDe(b);
     var activo = aberto || sobre;
@@ -12920,17 +21210,33 @@ function desenharBotaoMenu(b, texto, aberto, perigo, marca) {
     var sx = b.x + b.w / 2 - 12 * g, sy = b.y;
     stroke(perigo ? [200, 40, 40] : (activo ? [0, 130, 0] : 110));
     strokeWeight(1.2 * g); noFill();
+    var corSinal = perigo ? color(200, 40, 40) : (activo ? color(0, 130, 0) : color(110));
     if (marca === 'importar') {
-        line(sx, sy - 4.5 * g, sx, sy + 1.2 * g);                 // haste
-        line(sx - 2.6 * g, sy - 1.4 * g, sx, sy + 1.2 * g);       // ponta
-        line(sx, sy + 1.2 * g, sx + 2.6 * g, sy - 1.4 * g);
-        line(sx - 4.2 * g, sy + 0.8 * g, sx - 4.2 * g, sy + 4 * g);   // tabuleiro
-        line(sx - 4.2 * g, sy + 4 * g, sx + 4.2 * g, sy + 4 * g);
-        line(sx + 4.2 * g, sy + 4 * g, sx + 4.2 * g, sy + 0.8 * g);
+        // O ícone que o Guide usa para o Import (o file-arrow-down da Phosphor,
+        // importar.svg; pedido do Ângelo, 1/Dez, ponto 10), na cor do texto.
+        // Sem o ficheiro, o sinal desenhado de antes (uma seta a entrar num
+        // tabuleiro).
+        if (!desenharIconeDaPasta(toolIcons.importar, sx, sy, 14 * g, corSinal)) {
+            line(sx, sy - 4.5 * g, sx, sy + 1.2 * g);                 // haste
+            line(sx - 2.6 * g, sy - 1.4 * g, sx, sy + 1.2 * g);       // ponta
+            line(sx, sy + 1.2 * g, sx + 2.6 * g, sy - 1.4 * g);
+            line(sx - 4.2 * g, sy + 0.8 * g, sx - 4.2 * g, sy + 4 * g);   // tabuleiro
+            line(sx - 4.2 * g, sy + 4 * g, sx + 4.2 * g, sy + 4 * g);
+            line(sx + 4.2 * g, sy + 4 * g, sx + 4.2 * g, sy + 0.8 * g);
+        }
+    } else if (marca === 'projectos') {
+        // O squares-four da Phosphor (7/Dez); sem o ficheiro, quatro quadrados.
+        if (!desenharIconeDaPasta(toolIcons.projectos, sx, sy, 14 * g, corSinal)) {
+            [[-2.6, -2.6], [2.6, -2.6], [-2.6, 2.6], [2.6, 2.6]].forEach(function (q) { rect(sx + q[0] * g, sy + q[1] * g, 3.4 * g, 3.4 * g); });
+        }
     } else if (marca === 'seta') {
-        var d = 3.2 * g;
-        line(sx - d, sy - d / 2, sx, sy + d / 2);
-        line(sx, sy + d / 2, sx + d, sy - d / 2);
+        // O caret-down da Phosphor (escolha do Ângelo, 30/Nov), na cor do
+        // texto do botão; sem o ficheiro, a seta desenhada de antes.
+        if (!desenharIconeDaPasta(toolIcons.setaBaixo, sx, sy, 12 * g, corSinal)) {
+            var d = 3.2 * g;
+            line(sx - d, sy - d / 2, sx, sy + d / 2);
+            line(sx, sy + d / 2, sx + d, sy - d / 2);
+        }
     }
     pop();
 }
@@ -12940,9 +21246,9 @@ function fecharMenu() {
     menuDeQuem = null;
 }
 
-// O menu em si — aspecto, itens e comportamento —, sem a posição: o do Clear e
-// do Export abre alinhado com o botão (abrirMenu), o do botão direito no
-// ponteiro (abrirMenuNoPonto). Fica já no documento, em (0, 0), para se poder
+// O menu em si — aspecto, itens e comportamento —, sem a posição: o do Export
+// abre alinhado com o botão (abrirMenu), o do botão direito no ponteiro
+// (abrirMenuNoPonto). Fica já no documento, em (0, 0), para se poder
 // medir. Cada item é { texto, accao } e, se for preciso, `icone` (um SVG da
 // pasta data), `perigo` (a vermelho), `atalho` (o do teclado, à direita, em
 // cinzento) e `desligado` (esmaecido e sem reagir — fica no lugar, para o
@@ -12978,14 +21284,22 @@ function criarMenu(quem, itens) {
             'padding': '8px 10px', 'border-radius': '5px', 'cursor': it.desligado ? 'default' : 'pointer',
             'color': it.desligado ? '#bbb' : (it.perigo ? '#c00' : '#111'), 'white-space': 'nowrap'
         });
-        // Os SVG vêm da pasta data, os mesmos que a barra usa. Nos destrutivos
-        // ficam avermelhados por filtro, para acompanharem o texto.
+        // Os SVG vêm da pasta data: os que já se pediram ao entrar servem tal e qual
+        // (só há um menu aberto de cada vez). Nos destrutivos ficam
+        // avermelhados por filtro, para acompanharem o texto; num item desligado,
+        // com o cinzento dele (#bbb).
         if (it.icone) {
-            var img = document.createElement('img');
-            img.src = BASE_PATH + it.icone;
+            var img = iconesPedidos[it.icone];
+            if (!img || !img.naturalWidth) {
+                img = document.createElement('img');
+                // Se o ficheiro faltar no GitHub, fica só o lugar dele: o Safari
+                // punha lá um quadrado azul com um «?».
+                img.onerror = function () { estilo(img, { 'visibility': 'hidden' }); };
+                img.src = BASE_PATH + it.icone;
+            }
             img.alt = '';
             estilo(img, { 'width': '17px', 'height': '17px', 'flex': '0 0 auto',
-                          'opacity': it.perigo ? '1' : '0.72',
+                          'opacity': it.desligado ? '0.27' : (it.perigo ? '1' : '0.72'),
                           'filter': it.perigo ? 'invert(24%) sepia(88%) saturate(4000%) hue-rotate(354deg)' : 'none' });
             linha.appendChild(img);
         } else if (algumIcone) {
@@ -13061,36 +21375,20 @@ function itensExportar() {
     itens.push({ texto: modoCartaz ? 'Export poster (SVG)' : 'Export letter (SVG)',
                  icone: 'exportar-letra.svg',
                  accao: function () { exportCharacterSVG(currentChar); } });
+    // Todas as versões num só ficheiro: com uma só, seria o mesmo que o de
+    // cima, e não aparece (como o alfabeto no modo cartaz).
+    if (versoesDaLetra(letraDaTela(currentChar)).length > 1) {
+        itens.push({ texto: modoCartaz ? 'Export poster versions (SVG)' : 'Export letter versions (SVG)',
+                     icone: 'exportar-versoes.svg',
+                     accao: function () { exportVersionsSVG(currentChar); } });
+    }
     // Sem alfabeto no modo cartaz: em vez de esmorecer, não aparece.
     if (!modoCartaz) {
-        itens.push({ texto: 'Export alphabet (SVG)', icone: 'exportar-alfabeto.svg', accao: exportAlphabetSVG });
+        itens.push({ texto: 'Export alphabet (SVG)', icone: 'files.svg', accao: exportAlphabetSVG });
         itens.push({ texto: 'Export alphabet (ZIP)', icone: 'exportar-zip.svg', accao: exportAlphabetZIP });
     }
     itens.push({ separador: true });
     itens.push({ texto: 'Save project (JSON)', icone: 'guardar.svg', accao: exportProjectJSON });
-    return itens;
-}
-
-function itensLimpar() {
-    var itens = [{
-        texto: modoCartaz ? 'Clear poster' : 'Clear this artboard',
-        perigo: true, icone: 'limpar-letra.svg',
-        accao: function () {
-            if (placedObjects.length === 0) return;   // já vazio: não gasta um passo, como o clearEntireAlphabet
-            saveHistory(); placedObjects = []; selectedObjects = []; rebuildCollisionMap();
-        }
-    }];
-    if (!modoCartaz) {
-        itens.push({ texto: 'Clear entire alphabet', perigo: true,
-                     icone: 'limpar-alfabeto.svg', accao: clearEntireAlphabet });
-    }
-    // Apagar o cartaz aberto, além de o esvaziar. Só com mais de um: o último
-    // fica, e o Clear poster chega para o deixar em branco.
-    if (modoCartaz && !telaPorEscolher && listaDeCartazes().length > 1) {
-        itens.push({ texto: 'Delete this poster', perigo: true,
-                     icone: 'limpar-alfabeto.svg',
-                     accao: function () { apagarCartaz(currentChar); } });
-    }
     return itens;
 }
 
@@ -13118,17 +21416,28 @@ function aoMenuDeContexto(e) {
         (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents)) return;
     // Nem com a ferramenta trancada ou tapada, nem a meio de outro gesto.
     if (interfaceBloqueada() || telaPorEscolher || showShortcutsModal) return;
-    if (isDraggingSelection || selectionBox.active || isRotatingSelection || draggedGuide || isDraggingSlider) return;
+    if (isDraggingSelection || selectionBox.active || isRotatingSelection || draggedGuide || arrastoDoZoom) return;
     // O ponto do clique, em coordenadas do canvas — as mesmas do mouseX.
     var el = e.currentTarget || e.target;
     var r = el.getBoundingClientRect();
     var p = { x: (e.clientX - r.left) * (r.width ? width / r.width : 1),
               y: (e.clientY - r.top) * (r.height ? height / r.height : 1) };
     // Só sobre a prancheta: nem as barras, nem a faixa da palavra, nem a barra
-    // de toque, nem a régua, a contagem ou a lista para impressão.
+    // de toque, nem as notas do canto, nem a Print list aberta.
     if (p.x <= sidebarWidth || p.y <= topBarHeight) return;
     if (showWordPreview && p.y >= getPreviewBounds().y) return;
+    if (sobreAlfabetoEm(p.x, p.y)) return;   // as folhas estão tapadas pela Preview alphabet
     if (sobreBarraDeToqueEm(p.x, p.y) || sobreNotasDoCanto(p.x, p.y)) return;
+    // Versões: sobre o nome da aberta, o interruptor e os botões não há menu,
+    // nem sobre a barra por baixo de cada folha (as guias, a Print list, o
+    // Flip…; também no
+    // cartaz). O nome de outra versão conta como a folha dela. Sobre a folha
+    // de outra versão, ela passa a ser a aberta e o menu é dela: a folha não
+    // se mexe no ecrã, por isso o ponto do Paste continua certo. Também perto
+    // de uma guia (com o Move / Select): o botão direito não as arrasta.
+    var alvoV = alvoDeVersaoEm(p.x, p.y, true);
+    if (alvoV && alvoV.tipo !== 'folha') return;
+    if (alvoV && !ativarVersao(alvoV.k)) return;
 
     // Sobre uma peça fora da selecção, escolhe-a como o clique: com o grupo de
     // topo, ou só ela com Cmd (Ctrl no PC; no Mac o Ctrl é o próprio clique
@@ -13141,10 +21450,38 @@ function aoMenuDeContexto(e) {
         selectedObjects = alvoDoClique(placedObjects[idx], EM_MAC ? !!e.metaKey : !!e.ctrlKey);
         resetRotationBase();
     }
+    // Como o clique esquerdo com o Move / Select (decisão do Ângelo, 2/Dez):
+    // a camada da peça debaixo do ponteiro passa a ser a ativa (ver
+    // camadaAtivaPelasPecas).
+    if (idx !== -1) camadaAtivaPelasPecas([placedObjects[idx]]);
     // Havendo selecção, a ferramenta passa a Move/select, como no Select all:
     // vê-se o que está escolhido, que é o que os itens vão mexer.
     if (selecaoNoTabuleiro().length > 0) selectedModule = -2;
     abrirMenuNoPonto('contexto', itensDoMenuDeContexto(p), e.clientX, e.clientY);
+}
+
+// Os ícones do menu, pelo que cada um faz (SVG da pasta data). Os da primeira
+// linha já havia, e o copiar e o colar são também da Phosphor (copy-simple e
+// clipboard). Os outros sete desenharam-se a 7/Dez com o mesmo traço, e o Ângelo
+// escolheu-os a 8/Dez, depois de os comparar com os que lá há para o mesmo.
+var ICONES_DO_MENU = {
+    duplicar: 'copy.svg', apagar: 'limpar-alfabeto.svg',
+    cortar: 'menu-cortar.svg', copiar: 'menu-copiar.svg', colar: 'menu-colar.svg',
+    colarNoSitio: 'menu-colar-no-sitio.svg', agrupar: 'menu-agrupar.svg',
+    desagrupar: 'menu-desagrupar.svg', centrarH: 'menu-centrar-h.svg',
+    centrarV: 'menu-centrar-v.svg', tudo: 'menu-tudo.svg'
+};
+
+// Pedem-se ao entrar, quando o resto já chegou (ver o setup), e o menu usa estas
+// mesmas imagens (ver criarMenu): assim não aparecem depois das palavras da
+// primeira vez que ele se abre.
+var iconesPedidos = {};   // pelo nome do ficheiro
+function pedirIconesDoMenu() {
+    for (var nome in ICONES_DO_MENU) {
+        var ficheiro = ICONES_DO_MENU[nome];
+        iconesPedidos[ficheiro] = new Image();
+        iconesPedidos[ficheiro].src = BASE_PATH + ficheiro;
+    }
 }
 
 // Os itens, com o estado do momento em que o menu abre. O que não se aplica
@@ -13157,25 +21494,28 @@ function itensDoMenuDeContexto(ponto) {
     var semCopia = areaTransferencia.length === 0;
     var cmd = TECLA_CMD + '+';
     return [
-        { texto: 'Cut', atalho: cmd + 'X', desligado: semSelecao, accao: cortarSelecao },
-        { texto: 'Copy', atalho: cmd + 'C', desligado: semSelecao, accao: copiarSelecao },
-        { texto: 'Paste', atalho: cmd + 'V', desligado: semCopia,
+        { texto: 'Cut', icone: ICONES_DO_MENU.cortar, atalho: cmd + 'X', desligado: semSelecao, accao: cortarSelecao },
+        { texto: 'Copy', icone: ICONES_DO_MENU.copiar, atalho: cmd + 'C', desligado: semSelecao, accao: copiarSelecao },
+        { texto: 'Paste', icone: ICONES_DO_MENU.colar, atalho: cmd + 'V', desligado: semCopia,
           accao: function () { colarAreaTransferencia(false, false, ponto); } },
-        { texto: 'Paste in place', atalho: cmd + 'Shift+V', desligado: semCopia,
+        { texto: 'Paste in place', icone: ICONES_DO_MENU.colarNoSitio, atalho: cmd + 'Shift+V', desligado: semCopia,
           accao: function () { colarAreaTransferencia(true); } },
-        { texto: 'Duplicate', atalho: cmd + 'D', desligado: semSelecao, accao: duplicarSelecao },
+        { texto: 'Duplicate', icone: ICONES_DO_MENU.duplicar, atalho: cmd + 'D', desligado: semSelecao, accao: duplicarSelecao },
         // No Mac, a tecla de apagar é a ⌫.
-        { texto: 'Delete', atalho: EM_MAC ? '⌫' : 'Del', desligado: semSelecao, accao: apagarSelecao },
+        { texto: 'Delete', icone: ICONES_DO_MENU.apagar, atalho: EM_MAC ? '⌫' : 'Del', desligado: semSelecao, accao: apagarSelecao },
         { separador: true },
-        { texto: 'Group', atalho: cmd + 'G', desligado: !podeAgrupar(), accao: agruparSelecao },
-        { texto: 'Ungroup', atalho: cmd + 'Shift+G', desligado: !podeDesagrupar(), accao: desagruparSelecao },
+        { texto: 'Group', icone: ICONES_DO_MENU.agrupar, atalho: cmd + 'G', desligado: !podeAgrupar(), accao: agruparSelecao },
+        { texto: 'Ungroup', icone: ICONES_DO_MENU.desagrupar, atalho: cmd + 'Shift+G', desligado: !podeDesagrupar(), accao: desagruparSelecao },
         { separador: true },
-        { texto: 'Center horizontally on artboard', desligado: semSelecao,
+        { texto: 'Centre horizontally on artboard', icone: ICONES_DO_MENU.centrarH, desligado: semSelecao,
           accao: function () { centrarSelecao('h'); } },
-        { texto: 'Center vertically on artboard', desligado: semSelecao,
+        { texto: 'Centre vertically on artboard', icone: ICONES_DO_MENU.centrarV, desligado: semSelecao,
           accao: function () { centrarSelecao('v'); } },
         { separador: true },
-        { texto: 'Select all', atalho: cmd + 'A', desligado: placedObjects.length === 0, accao: selecionarTudo }
+        // Sem as das camadas bloqueadas, que o selecionarTudo salta (como o
+        // botão da barra de toque).
+        { texto: 'Select all', icone: ICONES_DO_MENU.tudo, atalho: cmd + 'A',
+          desligado: semBloqueadas(placedObjects).length === 0, accao: selecionarTudo }
     ];
 }
 
@@ -13185,11 +21525,12 @@ function itensDoMenuDeContexto(ponto) {
 // seu caminho: aberto, o menu ficava com itens de antes da tecla, e depois do
 // C ou do F (a vista muda) o Paste colava noutra quadrícula. Em captura, na
 // janela, para correr antes da caixa de texto, do p5 e do ouvinte do Cmd.
-// O Clear e o Export também fecham com o Escape, que só os fecha; com eles
-// abertos, as outras teclas fazem o que sempre fizeram.
+// O Export, a escolha da tinta de uma camada e o menu de um projecto também
+// fecham com o Escape, que só os fecha; com eles abertos, as outras teclas fazem
+// o que sempre fizeram.
 function teclaComMenuDeContexto(e) {
     var k = e.key || '';
-    if ((menuDeQuem === 'clear' || menuDeQuem === 'export') && (k === 'Escape' || k === 'Esc')) {
+    if ((menuDeQuem === 'export' || menuDeQuem === 'cores' || menuDeQuem === 'projecto') && (k === 'Escape' || k === 'Esc')) {
         fecharMenu(); e.preventDefault(); e.stopPropagation();
         return;
     }
