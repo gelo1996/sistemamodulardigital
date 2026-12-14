@@ -16,7 +16,7 @@
 (function () {
     var GITHUB = 'https://gelo1996.github.io/sistemamodulardigital/';
     var PAGINA_DA_FERRAMENTA = /\/play\/?$/;
-    var MINIMO_MS = 5000;           // o ecrã de abertura fica pelo menos isto, desde que aparece
+    var MINIMO_MS = 3500;           // o ecrã de abertura fica pelo menos isto, desde que aparece
 
     // Fora do /play, este ficheiro só fica à escuta do clique no link.
     if (!PAGINA_DA_FERRAMENTA.test(location.pathname)) { escutarOLink(); return; }
@@ -86,22 +86,29 @@
     }
 
     // --- ECRÃ DE ABERTURA ---
-    // O fundo cinzento da ferramenta e, ao meio, uma caixa com as medidas da
-    // caixa do código de acesso (a que aparece a seguir). O nome fica no canto
-    // de cima à esquerda, a frase no de baixo, e à direita há módulos do
-    // Pragmatipo encaixados ao acaso, como no fundo da página inicial. A margem
-    // é igual nos quatro lados: o topo das maiúsculas do nome, a linha de base
-    // da frase e os módulos ficam todos a MARGEM das bordas. Sai quando a
-    // ferramenta já desenhou e o ecrã está aberto há MINIMO_MS.
+    // O fundo cinzento da ferramenta e, ao meio, uma caixa igual à do código de
+    // acesso (a que aparece a seguir, abrirCaixaDoPortao no script.js): a mesma
+    // largura, a mesma altura, e o nome e a linha de baixo escritos como lá, no
+    // mesmo sítio ao píxel. Assim, quando um ecrã dá lugar ao outro, a caixa e
+    // o nome não saltam. Por baixo do nome, quem fez a ferramenta. No canto de
+    // baixo, a frase; à direita, módulos do Pragmatipo encaixados ao acaso, como
+    // no fundo da página inicial, do topo das maiúsculas do nome à linha de base
+    // da frase. Sai quando a ferramenta já desenhou e o ecrã está aberto há
+    // MINIMO_MS.
     // O p5 mostra «Loading...» no canto enquanto carrega os SVG, a não ser que
     // a página já tenha um elemento com o id p5_loading. Este fica escondido e o
     // p5 apaga-o quando acaba.
     function mostrarAbertura() {
         var LETRA = "'Marist Variable', Helvetica, Arial, sans-serif";
-        // 264 e não 265: a área dos módulos fica com 200 px de altura, que se
-        // dividem em células pares (8, 10, 20, 40), e os módulos chegam
-        // exactamente às duas margens.
-        var LARGURA = 520, ALTURA = 264, MARGEM = 32;
+        // A caixa do código mede 520 por 284,5 com a Marist (medido a 14/Dez).
+        // Noutro browser pode dar meio píxel de diferença: ao sair, este ecrã
+        // toma a altura exacta dela (ver fechar).
+        var LARGURA = 520, ALTURA = 284.5, MARGEM = 32;
+        // Lá, o topo das maiúsculas do nome fica a 38 px do topo da caixa. Os
+        // módulos começam aí e acabam à mesma distância do fundo, na linha de
+        // base da frase: ficam com 208 px de altura, que se dividem em células
+        // pares (8, 16, 26) e chegam exactamente às duas pontas.
+        var TOPO_DO_DESENHO = 38, FUNDO_DO_DESENHO = 38.5;
         var COLUNA_DO_TEXTO = 136;      // a largura de «Pragmatipo» na Marist a 26 px
         // O text-box corta a caixa da linha no topo das maiúsculas e na linha de
         // base. Num browser que não o conheça, estes acertos (medidos na Marist)
@@ -125,26 +132,31 @@
             'padding': '24px', 'box-sizing': 'border-box', 'margin': '0', 'opacity': '1'
         });
 
+        // A caixa, o nome e a linha de baixo com os estilos da caixa do código
+        // (abrirCaixaDoPortao e titulo, no script.js).
         var caixa = document.createElement('div');
         estilo(caixa, {
             'position': 'relative', 'width': '100%', 'max-width': LARGURA + 'px', 'height': ALTURA + 'px',
-            'background': '#fff', 'border-radius': '16px', 'box-sizing': 'border-box',
+            'background': '#fff', 'border-radius': '16px', 'padding': MARGEM + 'px', 'box-sizing': 'border-box',
             'font': '400 13px ' + LETRA, 'color': '#111', 'overflow': 'hidden'
         });
 
         var nome = document.createElement('div');
         nome.textContent = 'Pragmatipo';
-        estilo(nome, {
-            'position': 'absolute', 'left': MARGEM + 'px', 'top': (CORTA ? MARGEM : MARGEM - 4.6) + 'px',
-            'font': '700 26px ' + LETRA, 'line-height': '1', 'white-space': 'nowrap', 'color': '#111', 'margin': '0'
-        });
-        if (CORTA) nome.style.setProperty('text-box', 'trim-both cap alphabetic', 'important');
+        estilo(nome, { 'font': '700 26px ' + LETRA, 'margin': '0 0 4px', 'white-space': 'nowrap', 'color': '#111' });
         caixa.appendChild(nome);
+
+        var autoria = document.createElement('div');
+        autoria.appendChild(document.createTextNode('Designed and developed'));
+        autoria.appendChild(document.createElement('br'));
+        autoria.appendChild(document.createTextNode('by Ângelo Gonçalves'));
+        estilo(autoria, { 'font': '400 12px ' + LETRA, 'color': '#888', 'margin': '0', 'white-space': 'nowrap' });
+        caixa.appendChild(autoria);
 
         var frase = document.createElement('div');
         frase.textContent = 'Loading, please wait.';
         estilo(frase, {
-            'position': 'absolute', 'left': MARGEM + 'px', 'bottom': (CORTA ? MARGEM : MARGEM - 2) + 'px',
+            'position': 'absolute', 'left': MARGEM + 'px', 'bottom': (CORTA ? FUNDO_DO_DESENHO : FUNDO_DO_DESENHO - 2) + 'px',
             'font': '400 12px ' + LETRA, 'line-height': '1', 'white-space': 'nowrap', 'color': '#888', 'margin': '0'
         });
         if (CORTA) frase.style.setProperty('text-box', 'trim-both cap alphabetic', 'important');
@@ -152,13 +164,23 @@
 
         var desenho = document.createElement('div');
         estilo(desenho, {
-            'position': 'absolute', 'top': MARGEM + 'px', 'right': MARGEM + 'px', 'bottom': MARGEM + 'px',
+            'position': 'absolute', 'top': TOPO_DO_DESENHO + 'px', 'right': MARGEM + 'px', 'bottom': FUNDO_DO_DESENHO + 'px',
             'left': (MARGEM + COLUNA_DO_TEXTO + MARGEM) + 'px'
         });
         caixa.appendChild(desenho);
 
         fundo.appendChild(caixa);
         document.body.appendChild(fundo);
+        // A caixa está centrada no ecrã e cai muitas vezes a meio de um píxel
+        // (284,5 de altura). Os módulos ficam no píxel inteiro mais próximo: a
+        // meio píxel, entre duas peças encostadas via-se uma linha clara.
+        function alinharAoPixel() {
+            estilo(desenho, { 'transform': 'none' });
+            var r = desenho.getBoundingClientRect();
+            estilo(desenho, { 'transform': 'translate(' + (Math.round(r.left) - r.left) + 'px,' + (Math.round(r.top) - r.top) + 'px)' });
+        }
+        alinharAoPixel();
+        window.addEventListener('resize', alinharAoPixel);
         encaixarModulos(desenho);
 
         var abertura = {
@@ -172,8 +194,16 @@
                 estilo(frase, { 'color': '#c00', 'white-space': 'normal', 'right': MARGEM + 'px', 'line-height': '1.3' });
             },
             fechar: function () {
+                // Se o que vem a seguir é a caixa do código, este ecrã toma a
+                // altura exacta dela antes de desaparecer.
+                var portao = document.getElementById('pragmatipo-portao');
+                var outra = portao && portao.firstElementChild;
+                if (outra) {
+                    var h = outra.getBoundingClientRect().height;
+                    if (h > 0) { estilo(caixa, { 'height': h + 'px' }); alinharAoPixel(); }
+                }
                 estilo(fundo, { 'transition': 'opacity 250ms ease', 'opacity': '0' });
-                setTimeout(function () { fundo.remove(); }, 300);
+                setTimeout(function () { fundo.remove(); window.removeEventListener('resize', alinharAoPixel); }, 300);
             },
             fecharQuandoDesenhar: function () {
                 var espera = setInterval(function () {
