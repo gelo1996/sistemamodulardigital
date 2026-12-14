@@ -84,6 +84,10 @@
     // no ecrã, pára; ao voltar, segue (a não ser que a pessoa a tenha parado).
     var PARTE_A_VISTA = 0.2;
 
+    // A cena fica escondida até dizer que está pronta. Se esse aviso não chegar, mostra-se na mesma, este tempo
+    // (ms) depois de a página dela acabar de carregar: nunca fica uma animação por aparecer.
+    var ESPERA_PELO_AVISO = 1500;
+
     // --- ONDE ESTÃO AS PÁGINAS ---------------------------------------
     // A pasta deste script. Se o Cargo o correr de forma que não se saiba de
     // onde veio, vale o endereço por omissão.
@@ -112,7 +116,9 @@
             ':host { display: block; }',
             // Cena e barra no mesmo retângulo branco; o iframe também, para não se ver a página por trás enquanto a cena carrega.
             '.palco { background: ' + FUNDO + '; }',
-            'iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; background: ' + FUNDO + '; }',
+            // A cena só se mostra quando diz que está pronta (ver mostrar()). Até lá fica o branco do palco.
+            'iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; background: ' + FUNDO + '; opacity: 0; }',
+            'iframe.pronta { opacity: 1; }',
             // A família e o peso da letra vêm do site; o resto do texto fica neutro, para a barra não herdar recuos nem maiúsculas.
             '.barra { position: relative; display: flex; align-items: flex-end; gap: 20px; padding: ' + FOLGA_BARRA[0] + 'px ' + FOLGA_BARRA[1] + 'px ' + FOLGA_BARRA[2] + 'px;',
             '         font-style: normal; letter-spacing: normal; text-transform: none; text-indent: 0; text-align: left; white-space: nowrap; word-spacing: normal; }',
@@ -298,9 +304,18 @@
         mandar(a, { cmd: (a.aVista && !a.parouAPessoa) ? 'play' : 'pause' });
     }
 
+    // Mostra a cena. A página dela traz a sua própria barra de passos e só a esconde quando o script, que é quase
+    // o ficheiro todo, acaba de chegar: na primeira visita via-se essa barra dentro da cena, por cima da nossa,
+    // um ou dois segundos (no telemóvel ocupava a cena inteira). Por isso o iframe nasce transparente e só
+    // aparece aqui, quando a cena avisa que está pronta.
+    function mostrar(a) {
+        a.iframe.className = 'pronta';
+    }
+
     function receber(a, m) {
         if (m.type === 'ready') {
             a.pronta = true;
+            mostrar(a);
             if (m.steps && m.steps.length && m.steps.join('|') !== a.titulos.join('|')) fazerBarra(a, m.steps);
             if (a.pendente) { var p = a.pendente; a.pendente = null; mandar(a, p); }
             else acertarAndamento(a);
@@ -331,10 +346,12 @@
         var raiz = el.shadowRoot || (el.attachShadow ? el.attachShadow({ mode: 'open' }) : el);
         raiz.textContent = '';
         var palco = novo('div', 'palco', raiz);
-        var iframe = novo('iframe', '', palco);
+        // O endereço vai antes de o iframe entrar na página: assim o único «load» que ele dá é o da cena.
+        var iframe = novo('iframe');
         iframe.title = cfg.titulo;
         iframe.setAttribute('loading', 'lazy');
         iframe.src = BASE + nome + '/?embed=1';
+        palco.appendChild(iframe);
 
         var a = {
             el: el, cfg: cfg, raiz: raiz, palco: palco, iframe: iframe,
@@ -347,6 +364,11 @@
         if (window.ResizeObserver) a.regua = new ResizeObserver(function () { medir(a); });
         else window.addEventListener('resize', function () { medir(a); });
         fazerBarra(a, cfg.passos);
+
+        // Rede de segurança: se o aviso de «pronta» não chegar, a cena mostra-se pouco depois de carregar.
+        iframe.addEventListener('load', function () {
+            setTimeout(function () { mostrar(a); }, ESPERA_PELO_AVISO);
+        });
 
         if (window.IntersectionObserver) {
             a.olho = new IntersectionObserver(function (entradas) {
