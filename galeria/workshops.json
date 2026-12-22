@@ -3,15 +3,15 @@
   {
    "id": "2026-11-05-fmad",
    "nome": "FMAD",
-   "data": "5 de novembro de 2026",
+   "data": "5 November 2026",
    "local": "Vila do Conde",
    "campos": [
     [
-     "Dia",
-     "5 de novembro de 2026"
+     "Date",
+     "5 November 2026"
     ],
     [
-     "Local",
+     "Location",
      "Vila do Conde"
     ]
    ],
@@ -19,7 +19,7 @@
    "capa": 39,
    "fotos": [
     {
-     "legenda": "Mesa com as bases, os módulos e o escantilhão.",
+     "legenda": "Table with the boards, the modules and the stencil.",
      "tamanhos": [
       [
        "fotos/d040854664595685-800.jpg",
@@ -39,7 +39,7 @@
      ]
     },
     {
-     "legenda": "Prelos, rolos e tinta.",
+     "legenda": "Proofing presses, rollers and ink.",
      "tamanhos": [
       [
        "fotos/5f3c9fe4eaea3bc4-800.jpg",
@@ -59,7 +59,7 @@
      ]
     },
     {
-     "legenda": "Bases de MDF com a grelha de ímanes.",
+     "legenda": "MDF boards with the magnetic dot grid.",
      "tamanhos": [
       [
        "fotos/1f8a6fbeda229bd8-800.jpg",
@@ -79,7 +79,7 @@
      ]
     },
     {
-     "legenda": "Módulos de acrílico.",
+     "legenda": "Acrylic modules.",
      "tamanhos": [
       [
        "fotos/7a7c8ce51e58975b-800.jpg",
@@ -99,7 +99,7 @@
      ]
     },
     {
-     "legenda": "Do software para a base.",
+     "legenda": "From the digital Pragmatipo to the board.",
      "tamanhos": [
       [
        "fotos/33257d5a086bab3e-800.jpg",
@@ -119,7 +119,7 @@
      ]
     },
     {
-     "legenda": "Letra G no software.",
+     "legenda": "Letter G in the digital Pragmatipo.",
      "tamanhos": [
       [
        "fotos/f06cd7db6005e824-800.jpg",
@@ -139,7 +139,7 @@
      ]
     },
     {
-     "legenda": "Base e software lado a lado.",
+     "legenda": "The board and the digital Pragmatipo side by side.",
      "tamanhos": [
       [
        "fotos/6480464fd5604a62-800.jpg",
@@ -159,7 +159,7 @@
      ]
     },
     {
-     "legenda": "Apresentação do Pragmatipo.",
+     "legenda": "Introduction to Pragmatipo.",
      "tamanhos": [
       [
        "fotos/4508af3edbf2d914-800.jpg",
@@ -179,7 +179,7 @@
      ]
     },
     {
-     "legenda": "Letra G no software.",
+     "legenda": "Letter G in the digital Pragmatipo.",
      "tamanhos": [
       [
        "fotos/3a6cf74546b27cb9-800.jpg",
@@ -199,7 +199,7 @@
      ]
     },
     {
-     "legenda": "Letra em construção no software.",
+     "legenda": "Composing a letter in the digital Pragmatipo.",
      "tamanhos": [
       [
        "fotos/f97a4a37ffb75b27-800.jpg",
@@ -219,7 +219,7 @@
      ]
     },
     {
-     "legenda": "Letra S em construção no software.",
+     "legenda": "Composing the letter S in the digital Pragmatipo.",
      "tamanhos": [
       [
        "fotos/4cc129a6e8787f79-800.jpg",
@@ -239,7 +239,7 @@
      ]
     },
     {
-     "legenda": "Trabalho à volta da mesa.",
+     "legenda": "Working around the table.",
      "tamanhos": [
       [
        "fotos/4e5ba26a6eb3208b-800.jpg",
@@ -259,7 +259,7 @@
      ]
     },
     {
-     "legenda": "Escantilhão e módulos.",
+     "legenda": "Stencil and modules.",
      "tamanhos": [
       [
        "fotos/be17dda9d5e1527f-800.jpg",
@@ -279,7 +279,7 @@
      ]
     },
     {
-     "legenda": "Letra K no software.",
+     "legenda": "Letter K in the digital Pragmatipo.",
      "tamanhos": [
       [
        "fotos/7dae6704a427000b-800.jpg",
@@ -299,7 +299,7 @@
      ]
     },
     {
-     "legenda": "Composição de uma letra na base.",
+     "legenda": "Composing a letter on the board.",
      "tamanhos": [
       [
        "fotos/55aedeab06ada5d3-800.jpg",
@@ -319,7 +319,7 @@
      ]
     },
     {
-     "legenda": "Letra S no software.",
+     "legenda": "Letter S in the digital Pragmatipo.",
      "tamanhos": [
       [
        "fotos/496164764cdea429-800.jpg",
@@ -339,7 +339,7 @@
      ]
     },
     {
-     "legenda": "Composição na base, a partir do software.",
+     "legenda": "Composing on the board, from the digital Pragmatipo.",
      "tamanhos": [
       [
        "fotos/3d713a826c868126-800.jpg",
@@ -359,7 +359,7 @@
      ]
     },
     {
-     "legenda": "Escolha dos módulos.",
+     "legenda": "Choosing the modules.",
      "tamanhos": [
       [
        "fotos/2503cced5a9d07b1-800.jpg",
@@ -379,7 +379,7 @@
      ]
     },
     {
-     "legenda": "Rolos, tinta e prelo.",
+     "legenda": "Rollers, ink and proofing press.",
      "tamanhos": [
       [
        "fotos/aa5eb0acabdaf7dc-800.jpg",
@@ -399,7 +399,7 @@
      ]
     },
     {
-     "legenda": "Letras compostas no prelo.",
+     "legenda": "Composed letters on the proofing press.",
      "tamanhos": [
       [
        "fotos/a041cae381507620-800.jpg",
@@ -419,7 +419,7 @@
      ]
     },
     {
-     "legenda": "Composição pronta para receber a tinta.",
+     "legenda": "Composition ready for inking.",
      "tamanhos": [
       [
        "fotos/7957076179b2875a-800.jpg",
@@ -439,7 +439,7 @@
      ]
     },
     {
-     "legenda": "Demonstração da aplicação da tinta.",
+     "legenda": "Inking demonstration.",
      "tamanhos": [
       [
        "fotos/dd4bcd873fb65b73-800.jpg",
@@ -459,7 +459,7 @@
      ]
     },
     {
-     "legenda": "Colocação do papel.",
+     "legenda": "Placing the paper.",
      "tamanhos": [
       [
        "fotos/454b34ccd1aef203-800.jpg",
@@ -479,7 +479,7 @@
      ]
     },
     {
-     "legenda": "Aplicação da tinta com o rolo.",
+     "legenda": "Inking with the roller.",
      "tamanhos": [
       [
        "fotos/2766e7f85e9fcf6d-800.jpg",
@@ -499,7 +499,7 @@
      ]
     },
     {
-     "legenda": "Uma das primeiras provas.",
+     "legenda": "One of the first proofs.",
      "tamanhos": [
       [
        "fotos/d2455ffc69c186e0-800.jpg",
@@ -519,7 +519,7 @@
      ]
     },
     {
-     "legenda": "Papel sobre as letras com tinta.",
+     "legenda": "Paper over the inked letters.",
      "tamanhos": [
       [
        "fotos/523da46702f85ce8-800.jpg",
@@ -539,7 +539,7 @@
      ]
     },
     {
-     "legenda": "Prova da letra a.",
+     "legenda": "Proof of the letter a.",
      "tamanhos": [
       [
        "fotos/9d4f96bb02d5ee6f-800.jpg",
@@ -559,7 +559,7 @@
      ]
     },
     {
-     "legenda": "Provas das letras a, S e G.",
+     "legenda": "Proofs of the letters a, S and G.",
      "tamanhos": [
       [
        "fotos/ec94a7cab8583579-800.jpg",
@@ -579,7 +579,7 @@
      ]
     },
     {
-     "legenda": "Provas da letra G.",
+     "legenda": "Proofs of the letter G.",
      "tamanhos": [
       [
        "fotos/25b99054879af454-800.jpg",
@@ -599,7 +599,7 @@
      ]
     },
     {
-     "legenda": "Impressão em grupo.",
+     "legenda": "Printing as a group.",
      "tamanhos": [
       [
        "fotos/81ab1e7f0d0040aa-800.jpg",
@@ -619,7 +619,7 @@
      ]
     },
     {
-     "legenda": "Módulos de acrílico sobre a mesa.",
+     "legenda": "Acrylic modules on the table.",
      "tamanhos": [
       [
        "fotos/f35541e3736419c5-800.jpg",
@@ -639,7 +639,7 @@
      ]
     },
     {
-     "legenda": "Desenho e impressão em simultâneo.",
+     "legenda": "Drawing and printing at the same time.",
      "tamanhos": [
       [
        "fotos/d6085acf987d280f-800.jpg",
@@ -659,7 +659,7 @@
      ]
     },
     {
-     "legenda": "Prova da letra R.",
+     "legenda": "Proof of the letter R.",
      "tamanhos": [
       [
        "fotos/2e65e8be72110a78-800.jpg",
@@ -679,7 +679,7 @@
      ]
     },
     {
-     "legenda": "Provas sobre a mesa.",
+     "legenda": "Proofs on the table.",
      "tamanhos": [
       [
        "fotos/19a27dda847dd58e-800.jpg",
@@ -699,7 +699,7 @@
      ]
     },
     {
-     "legenda": "Provas sobre a mesa.",
+     "legenda": "Proofs on the table.",
      "tamanhos": [
       [
        "fotos/5bee4d7bfa84c6d6-800.jpg",
@@ -719,7 +719,7 @@
      ]
     },
     {
-     "legenda": "Provas da letra R.",
+     "legenda": "Proofs of the letter R.",
      "tamanhos": [
       [
        "fotos/c61cc22e17d6131e-800.jpg",
@@ -739,7 +739,7 @@
      ]
     },
     {
-     "legenda": "Aplicação da tinta na letra R.",
+     "legenda": "Inking the letter R.",
      "tamanhos": [
       [
        "fotos/25303defad59b6f7-800.jpg",
@@ -759,7 +759,7 @@
      ]
     },
     {
-     "legenda": "Prova da letra R.",
+     "legenda": "Proof of the letter R.",
      "tamanhos": [
       [
        "fotos/25ee8b014e7431f3-800.jpg",
@@ -779,7 +779,7 @@
      ]
     },
     {
-     "legenda": "Provas de várias letras.",
+     "legenda": "Proofs of several letters.",
      "tamanhos": [
       [
        "fotos/2fe3012dd0e1dd92-800.jpg",
@@ -799,7 +799,7 @@
      ]
     },
     {
-     "legenda": "Provas das letras G, R, B e S.",
+     "legenda": "Proofs of the letters G, R, B and S.",
      "tamanhos": [
       [
        "fotos/126255030b63c917-800.jpg",
@@ -819,7 +819,7 @@
      ]
     },
     {
-     "legenda": "Módulos de acrílico.",
+     "legenda": "Acrylic modules.",
      "tamanhos": [
       [
        "fotos/618c6c9fae45976d-800.jpg",
@@ -839,7 +839,7 @@
      ]
     },
     {
-     "legenda": "Preparação do prelo.",
+     "legenda": "Preparing the proofing press.",
      "tamanhos": [
       [
        "fotos/b6a0cd5290fa2de5-800.jpg",
@@ -859,7 +859,7 @@
      ]
     },
     {
-     "legenda": "Composição de outra letra.",
+     "legenda": "Composing another letter.",
      "tamanhos": [
       [
        "fotos/4c473629794d4228-800.jpg",
@@ -879,7 +879,7 @@
      ]
     },
     {
-     "legenda": "Ajuste das bases no prelo.",
+     "legenda": "Adjusting the boards on the proofing press.",
      "tamanhos": [
       [
        "fotos/e34a0bfb40f2512a-800.jpg",
@@ -899,7 +899,7 @@
      ]
     },
     {
-     "legenda": "O grupo com as provas.",
+     "legenda": "The group with the proofs.",
      "tamanhos": [
       [
        "fotos/124697f40bbcf017-800.jpg",

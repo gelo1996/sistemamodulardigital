@@ -193,7 +193,7 @@
         raiz.textContent = '';
         porEstilos(raiz);
         var corpo = novo('div', 'galeria', raiz);
-        corpo.lang = 'pt';
+        corpo.lang = 'en';
         var g = { el: el, raiz: raiz, corpo: corpo, dados: [], aberto: null, rolamento: 0, grande: null };
         g.regua = new ResizeObserver(function () { if (g.arrumar) g.arrumar(); });
         g.regua.observe(corpo);
@@ -278,7 +278,7 @@
             var a = novo('a', 'volta', novo('div', '', g.corpo));
             a.href = endereco(g);
             a.innerHTML = SETA_ESQUERDA;
-            novo('span', '', a, TODOS).lang = 'en';
+            novo('span', '', a, TODOS);
             a.addEventListener('click', function (e) {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
@@ -350,7 +350,7 @@
     function abrirGrande(g, w, i) {
         var varias = w.fotos.length > 1, conta = null, img = null, dedo = null, passou = -1000;
         var d = novo('dialog', '', g.raiz);
-        d.lang = 'pt';
+        d.lang = 'en';
         d.setAttribute('aria-label', w.nome);
         var dentro = novo('div', 'dentro', d);
         dentro.tabIndex = -1;                           // para as setas do teclado funcionarem logo
@@ -359,7 +359,6 @@
         var legenda = novo('p', '', barra);
         legenda.setAttribute('aria-live', 'polite');
         var botoes = novo('div', 'botoes', barra);
-        botoes.lang = 'en';
         if (varias) {
             botao(SETA_ESQUERDA, 'Previous image', function () { ir(-1); });
             conta = novo('span', '', botoes);
