@@ -1,0 +1,924 @@
+{
+ "workshops": [
+  {
+   "id": "2026-11-05-fmad",
+   "nome": "FMAD",
+   "data": "5 de novembro de 2026",
+   "local": "Vila do Conde",
+   "campos": [
+    [
+     "Dia",
+     "5 de novembro de 2026"
+    ],
+    [
+     "Local",
+     "Vila do Conde"
+    ]
+   ],
+   "texto": [],
+   "capa": 39,
+   "fotos": [
+    {
+     "legenda": "Mesa com as bases, os módulos e o escantilhão.",
+     "tamanhos": [
+      [
+       "fotos/d040854664595685-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/d040854664595685-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/d040854664595685-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Prelos, rolos e tinta.",
+     "tamanhos": [
+      [
+       "fotos/5f3c9fe4eaea3bc4-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/5f3c9fe4eaea3bc4-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/5f3c9fe4eaea3bc4-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Bases de MDF com a grelha de ímanes.",
+     "tamanhos": [
+      [
+       "fotos/1f8a6fbeda229bd8-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/1f8a6fbeda229bd8-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/1f8a6fbeda229bd8-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Módulos de acrílico.",
+     "tamanhos": [
+      [
+       "fotos/7a7c8ce51e58975b-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/7a7c8ce51e58975b-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/7a7c8ce51e58975b-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Do software para a base.",
+     "tamanhos": [
+      [
+       "fotos/33257d5a086bab3e-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/33257d5a086bab3e-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/33257d5a086bab3e-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Letra G no software.",
+     "tamanhos": [
+      [
+       "fotos/f06cd7db6005e824-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/f06cd7db6005e824-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/f06cd7db6005e824-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Base e software lado a lado.",
+     "tamanhos": [
+      [
+       "fotos/6480464fd5604a62-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/6480464fd5604a62-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/6480464fd5604a62-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Apresentação do Pragmatipo.",
+     "tamanhos": [
+      [
+       "fotos/4508af3edbf2d914-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/4508af3edbf2d914-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/4508af3edbf2d914-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Letra G no software.",
+     "tamanhos": [
+      [
+       "fotos/3a6cf74546b27cb9-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/3a6cf74546b27cb9-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/3a6cf74546b27cb9-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Letra em construção no software.",
+     "tamanhos": [
+      [
+       "fotos/f97a4a37ffb75b27-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/f97a4a37ffb75b27-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/f97a4a37ffb75b27-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Letra S em construção no software.",
+     "tamanhos": [
+      [
+       "fotos/4cc129a6e8787f79-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/4cc129a6e8787f79-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/4cc129a6e8787f79-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Trabalho à volta da mesa.",
+     "tamanhos": [
+      [
+       "fotos/4e5ba26a6eb3208b-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/4e5ba26a6eb3208b-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/4e5ba26a6eb3208b-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Escantilhão e módulos.",
+     "tamanhos": [
+      [
+       "fotos/be17dda9d5e1527f-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/be17dda9d5e1527f-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/be17dda9d5e1527f-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Letra K no software.",
+     "tamanhos": [
+      [
+       "fotos/7dae6704a427000b-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/7dae6704a427000b-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/7dae6704a427000b-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Composição de uma letra na base.",
+     "tamanhos": [
+      [
+       "fotos/55aedeab06ada5d3-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/55aedeab06ada5d3-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/55aedeab06ada5d3-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Letra S no software.",
+     "tamanhos": [
+      [
+       "fotos/496164764cdea429-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/496164764cdea429-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/496164764cdea429-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Composição na base, a partir do software.",
+     "tamanhos": [
+      [
+       "fotos/3d713a826c868126-800.jpg",
+       533,
+       800
+      ],
+      [
+       "fotos/3d713a826c868126-1600.jpg",
+       1066,
+       1600
+      ],
+      [
+       "fotos/3d713a826c868126-2600.jpg",
+       1733,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Escolha dos módulos.",
+     "tamanhos": [
+      [
+       "fotos/2503cced5a9d07b1-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/2503cced5a9d07b1-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/2503cced5a9d07b1-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Rolos, tinta e prelo.",
+     "tamanhos": [
+      [
+       "fotos/aa5eb0acabdaf7dc-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/aa5eb0acabdaf7dc-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/aa5eb0acabdaf7dc-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Letras compostas no prelo.",
+     "tamanhos": [
+      [
+       "fotos/a041cae381507620-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/a041cae381507620-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/a041cae381507620-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Composição pronta para receber a tinta.",
+     "tamanhos": [
+      [
+       "fotos/7957076179b2875a-800.jpg",
+       533,
+       800
+      ],
+      [
+       "fotos/7957076179b2875a-1600.jpg",
+       1066,
+       1600
+      ],
+      [
+       "fotos/7957076179b2875a-2600.jpg",
+       1733,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Demonstração da aplicação da tinta.",
+     "tamanhos": [
+      [
+       "fotos/dd4bcd873fb65b73-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/dd4bcd873fb65b73-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/dd4bcd873fb65b73-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Colocação do papel.",
+     "tamanhos": [
+      [
+       "fotos/454b34ccd1aef203-800.jpg",
+       533,
+       800
+      ],
+      [
+       "fotos/454b34ccd1aef203-1600.jpg",
+       1066,
+       1600
+      ],
+      [
+       "fotos/454b34ccd1aef203-2600.jpg",
+       1733,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Aplicação da tinta com o rolo.",
+     "tamanhos": [
+      [
+       "fotos/2766e7f85e9fcf6d-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/2766e7f85e9fcf6d-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/2766e7f85e9fcf6d-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Uma das primeiras provas.",
+     "tamanhos": [
+      [
+       "fotos/d2455ffc69c186e0-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/d2455ffc69c186e0-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/d2455ffc69c186e0-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Papel sobre as letras com tinta.",
+     "tamanhos": [
+      [
+       "fotos/523da46702f85ce8-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/523da46702f85ce8-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/523da46702f85ce8-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Prova da letra a.",
+     "tamanhos": [
+      [
+       "fotos/9d4f96bb02d5ee6f-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/9d4f96bb02d5ee6f-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/9d4f96bb02d5ee6f-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Provas das letras a, S e G.",
+     "tamanhos": [
+      [
+       "fotos/ec94a7cab8583579-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/ec94a7cab8583579-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/ec94a7cab8583579-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Provas da letra G.",
+     "tamanhos": [
+      [
+       "fotos/25b99054879af454-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/25b99054879af454-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/25b99054879af454-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Impressão em grupo.",
+     "tamanhos": [
+      [
+       "fotos/81ab1e7f0d0040aa-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/81ab1e7f0d0040aa-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/81ab1e7f0d0040aa-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Módulos de acrílico sobre a mesa.",
+     "tamanhos": [
+      [
+       "fotos/f35541e3736419c5-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/f35541e3736419c5-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/f35541e3736419c5-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Desenho e impressão em simultâneo.",
+     "tamanhos": [
+      [
+       "fotos/d6085acf987d280f-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/d6085acf987d280f-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/d6085acf987d280f-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Prova da letra R.",
+     "tamanhos": [
+      [
+       "fotos/2e65e8be72110a78-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/2e65e8be72110a78-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/2e65e8be72110a78-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Provas sobre a mesa.",
+     "tamanhos": [
+      [
+       "fotos/19a27dda847dd58e-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/19a27dda847dd58e-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/19a27dda847dd58e-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Provas sobre a mesa.",
+     "tamanhos": [
+      [
+       "fotos/5bee4d7bfa84c6d6-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/5bee4d7bfa84c6d6-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/5bee4d7bfa84c6d6-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Provas da letra R.",
+     "tamanhos": [
+      [
+       "fotos/c61cc22e17d6131e-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/c61cc22e17d6131e-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/c61cc22e17d6131e-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Aplicação da tinta na letra R.",
+     "tamanhos": [
+      [
+       "fotos/25303defad59b6f7-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/25303defad59b6f7-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/25303defad59b6f7-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Prova da letra R.",
+     "tamanhos": [
+      [
+       "fotos/25ee8b014e7431f3-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/25ee8b014e7431f3-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/25ee8b014e7431f3-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Provas de várias letras.",
+     "tamanhos": [
+      [
+       "fotos/2fe3012dd0e1dd92-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/2fe3012dd0e1dd92-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/2fe3012dd0e1dd92-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Provas das letras G, R, B e S.",
+     "tamanhos": [
+      [
+       "fotos/126255030b63c917-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/126255030b63c917-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/126255030b63c917-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Módulos de acrílico.",
+     "tamanhos": [
+      [
+       "fotos/618c6c9fae45976d-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/618c6c9fae45976d-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/618c6c9fae45976d-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Preparação do prelo.",
+     "tamanhos": [
+      [
+       "fotos/b6a0cd5290fa2de5-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/b6a0cd5290fa2de5-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/b6a0cd5290fa2de5-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Composição de outra letra.",
+     "tamanhos": [
+      [
+       "fotos/4c473629794d4228-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/4c473629794d4228-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/4c473629794d4228-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "Ajuste das bases no prelo.",
+     "tamanhos": [
+      [
+       "fotos/e34a0bfb40f2512a-800.jpg",
+       800,
+       533
+      ],
+      [
+       "fotos/e34a0bfb40f2512a-1600.jpg",
+       1600,
+       1066
+      ],
+      [
+       "fotos/e34a0bfb40f2512a-2600.jpg",
+       2600,
+       1733
+      ]
+     ]
+    },
+    {
+     "legenda": "O grupo com as provas.",
+     "tamanhos": [
+      [
+       "fotos/124697f40bbcf017-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/124697f40bbcf017-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/124697f40bbcf017-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}
