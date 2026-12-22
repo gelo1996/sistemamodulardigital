@@ -33,7 +33,9 @@
 
     var TINTA = 'rgba(0, 0, 0, 0.85)';      // as cores do site
     var VERDE = 'rgb(0, 200, 0)';
-    var PAPEL = '#ffffff';                  // o branco das animações, para o card e para a legenda por cima da fotografia
+    var PAPEL = '#ffffff';                  // o branco das animações, para o card
+    var FUNDO_LEGENDA = 'rgba(255, 255, 255, 0.6)';     // por cima da fotografia: 0 = transparente, 1 = todo branco
+    var DESFOQUE = 6;           // px: quanto se desfoca a fotografia por trás da legenda
 
     // Os poucos textos que não vêm das pastas.
     var TODOS = 'All workshops';
@@ -76,11 +78,16 @@
         '         grid-template-columns: repeat(auto-fill, minmax(min(100%, max(' + CARD + 'px, (100% - ' + FOLGA * (COLUNAS - 1) + 'em) / ' + COLUNAS + ' - 0.1px)), 1fr)); }',
         '.cards li { container-type: inline-size; }',
         '.card { display: flex; flex-direction: column; height: 100%; background: ' + PAPEL + '; }',
-        '@media (hover: hover) { .card:hover { outline: 2px solid ' + VERDE + '; outline-offset: 0; } }',
+        '@media (hover: hover) {',
+        '  .card:hover { outline: 2px solid ' + VERDE + '; outline-offset: 0; }',
+        '  .card:hover .nome { text-decoration: underline; text-decoration-color: ' + VERDE + '; }',
+        '}',
         '.capa { display: block; aspect-ratio: 4 / 3; overflow: hidden; background: #eeeeee; }',
         '.capa img { width: 100%; height: 100%; object-fit: cover; }',
         '.dados { display: block; padding: 0.7em 0.8em 0.9em; }',
-        '.dados > span { display: block; }',
+        '.nome, .quando { display: block; }',
+        '.card .quando { font-size: min(1em, 5.7cqi); }',       // num card estreito encolhe um pouco, para o dia e o local caberem numa linha
+        '.quando span { display: inline-block; }',              // se mesmo assim não couberem, parte a seguir ao ponto
         '.nome { font-size: clamp(1.15em, 9.2cqi, 1.5em); line-height: 1.15; text-wrap: balance; overflow-wrap: break-word; margin-bottom: 0.25em; }',
         '.volta:hover { text-decoration: underline; text-decoration-color: #00c800; }',
 
@@ -88,6 +95,7 @@
         '.volta { display: inline-flex; align-items: center; gap: 0.35em; padding: 1em 0; }',
         '.volta svg { width: 1.1em; height: 1.1em; }',
         'h2 { font-size: 2.625em; line-height: 1.15; overflow-wrap: break-word; }',
+        'h2 + .quando { padding-top: 0.6em; }',
         '.campos { display: flex; flex-wrap: wrap; gap: 0.6em 2.5em; padding-top: 0.8em; }',
         '.texto { font-size: 2em; font-weight: 350; line-height: 1.2; max-width: 23em; padding-top: 1.2em; }',
         '.texto p { text-indent: 1.35em; }',
@@ -98,7 +106,8 @@
         'figure button { display: block; width: 100%; background: #eeeeee; cursor: zoom-in; }',
         'figure img { width: 100%; height: auto; }',
         // A legenda só aparece com o rato em cima. Sem rato (telemóvel, tablet), lê-se ao abrir a fotografia.
-        'figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 0.55em 0.7em 0.65em; background: ' + PAPEL + ';',
+        'figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 0.55em 0.7em 0.65em; background: ' + FUNDO_LEGENDA + ';',
+        '             -webkit-backdrop-filter: blur(' + DESFOQUE + 'px); backdrop-filter: blur(' + DESFOQUE + 'px);',
         '             overflow-wrap: break-word; pointer-events: none; opacity: 0; transition: opacity 0.15s; }',
         '@media (hover: hover) { figure:hover figcaption { opacity: 1; } }',
         'button:focus-visible + figcaption { opacity: 1; }',
@@ -262,6 +271,16 @@
         }
     }
 
+    // «5 November 2026 · Vila do Conde», no card e dentro do workshop. O card já é uma ligação: não pode ter outras.
+    function quando(w, pai, dentro) {
+        var el = novo(dentro ? 'p' : 'span', 'quando', pai);
+        [w.data, w.local].filter(Boolean).forEach(function (texto, i, todos) {
+            var parte = novo('span', '', el);
+            if (dentro) escrever(texto, parte); else parte.textContent = texto;
+            if (i < todos.length - 1) { parte.append(' ·'); el.append(' '); }
+        });
+    }
+
     // --- OS CARDS ----------------------------------------------------
     function fazerCards(g) {
         var ul = novo('ul', 'cards', g.corpo);
@@ -277,8 +296,7 @@
             img.alt = '';                               // o nome do workshop já diz para onde vai
             var dados = novo('span', 'dados', a);
             novo('span', 'nome', dados, w.nome);
-            novo('span', '', dados, w.data);
-            novo('span', '', dados, w.local);
+            quando(w, dados, false);
             a.addEventListener('click', function (e) {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;      // noutro separador: segue o endereço
                 e.preventDefault();
@@ -304,12 +322,16 @@
         }
         porVolta();
         novo('h2', '', g.corpo, w.nome).tabIndex = -1;
-        var dl = novo('dl', 'campos', g.corpo);
-        w.campos.forEach(function (c) {
-            var par = novo('div', '', dl);
-            novo('dt', 'verde', par, c[0]);
-            escrever(c[1], novo('dd', '', par));
-        });
+        quando(w, g.corpo, true);
+        var outros = w.campos.filter(function (c) { return c[0] !== 'Date' && c[0] !== 'Location'; });
+        if (outros.length) {
+            var dl = novo('dl', 'campos', g.corpo);
+            outros.forEach(function (c) {
+                var par = novo('div', '', dl);
+                novo('dt', 'verde', par, c[0]);
+                escrever(c[1], novo('dd', '', par));
+            });
+        }
         if (w.texto.length) {
             var texto = novo('div', 'texto', g.corpo);
             novo('p', '', texto, '\\').setAttribute('aria-hidden', 'true');
