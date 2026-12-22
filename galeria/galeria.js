@@ -7,8 +7,9 @@
 //   <script src="https://gelo1996.github.io/sistemamodulardigital/galeria/galeria.js"></script>
 //
 // Mostra um card por workshop, do mais recente para o mais antigo. Ao clicar
-// num card aparecem as fotografias desse workshop, com as legendas, e ao clicar
-// numa fotografia ela abre em grande.
+// num card aparecem as fotografias desse workshop. A legenda aparece ao passar o
+// rato por cima da fotografia, e ao clicar ela abre à largura da página, com a
+// legenda por baixo e o menu do site à vista.
 //
 // O que se lê e o que se vê vem do workshops.json, que é feito a partir das
 // pastas de workshops/ (ver README.md). Aqui só está a forma de o mostrar.
@@ -27,12 +28,12 @@
     var CARD = 210;             // px: largura mínima de um card; se não couberem quatro assim, passam a três, a dois ou a um
     var FOLGA = 1;              // em: espaço entre os cards
     var FOTOS = 1;              // tamanho das fotografias na página do workshop (1.3 = maiores, menos por linha)
-    var FOLGA_FOTOS = 0.5;      // em: espaço entre fotografias da mesma linha
+    var FOLGA_FOTOS = 0.5;      // em: espaço entre as fotografias, para os lados e para baixo
     var ESTREITO = 480;         // px: abaixo desta largura (telemóvel), uma fotografia por linha
 
     var TINTA = 'rgba(0, 0, 0, 0.85)';      // as cores do site
     var VERDE = 'rgb(0, 200, 0)';
-    var PAPEL = '#ffffff';                  // o branco das animações, para o card e para a fotografia em grande
+    var PAPEL = '#ffffff';                  // o branco das animações, para o card e para a legenda por cima da fotografia
 
     // Os poucos textos que não vêm das pastas.
     var TODOS = 'All workshops';
@@ -65,7 +66,7 @@
         'a, button { font: inherit; color: inherit; text-align: inherit; }',
         'a { text-decoration: none; }',
         'button { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; cursor: pointer; -webkit-appearance: none; appearance: none; }',
-        'img { display: block; }',
+        'img { display: block; -webkit-user-drag: none; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }',
         'a:focus-visible, button:focus-visible { outline: 2px solid ' + TINTA + '; outline-offset: 3px; }',
         'h2:focus, .dentro:focus { outline: none; }',
         '.verde { color: ' + VERDE + '; }',
@@ -91,30 +92,39 @@
         '.texto p { text-indent: 1.35em; }',
         '.texto a, .campos a { text-decoration: underline; text-decoration-color: #00c800; }',
         '.fotos { padding-top: 2em; }',
-        '.linha { display: flex; align-items: flex-start; gap: ' + FOLGA_FOTOS + 'em; margin-bottom: 1.4em; }',
-        'figure { min-width: 0; }',
+        '.linha { display: flex; align-items: flex-start; gap: ' + FOLGA_FOTOS + 'em; margin-bottom: ' + FOLGA_FOTOS + 'em; }',
+        'figure { position: relative; min-width: 0; }',
         'figure button { display: block; width: 100%; background: #eeeeee; cursor: zoom-in; }',
         'figure img { width: 100%; height: auto; }',
-        'figcaption { padding-top: 0.5em; overflow-wrap: break-word; }',
+        // A legenda só aparece com o rato em cima. Sem rato (telemóvel, tablet), lê-se ao abrir a fotografia.
+        'figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 0.55em 0.7em 0.65em; background: ' + PAPEL + ';',
+        '             overflow-wrap: break-word; pointer-events: none; opacity: 0; transition: opacity 0.15s; }',
+        '@media (hover: hover) { figure:hover figcaption { opacity: 1; } }',
+        'button:focus-visible + figcaption { opacity: 1; }',
         '@container galeria (max-width: ' + ESTREITO + 'px) {',
         '  .nome { font-size: 1.6em; }',
         '  h2 { font-size: 1.75em; }',
         '  .texto { font-size: 1.25em; }',
         '}',
 
-        // Uma fotografia em grande: por cima de tudo, em branco
-        'dialog { position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;',
-        '         background: ' + PAPEL + '; color: ' + TINTA + '; font-size: inherit; font-weight: 400; line-height: 1.25; overflow: hidden; touch-action: manipulation; }',
-        'dialog::backdrop { background: ' + PAPEL + '; }',
-        '.dentro { display: flex; flex-direction: column; width: 100%; height: 100%; }',
-        '.palco { flex: 1; min-height: 0; margin: 1em 1em 0; display: flex; align-items: center; justify-content: center; }',
-        '.palco img { flex: none; background-size: 100% 100%; cursor: pointer; user-select: none; -webkit-user-select: none; }',
-        '.barra { display: flex; align-items: flex-start; gap: 1em; padding: 0.8em 1em; padding-bottom: max(1em, env(safe-area-inset-bottom)); }',
+        // Uma fotografia em grande: por cima da coluna da galeria, com a cor da página. A posição é dada no colocar().
+        '.grande { position: fixed; inset: 0 auto auto 0; height: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;',
+        '          color: ' + TINTA + '; font-weight: 400; line-height: 1.25; overflow: hidden; touch-action: manipulation; }',
+        '.grande::backdrop { background: none; }',
+        '.dentro { container-type: inline-size; box-sizing: border-box; display: flex; flex-direction: column; width: 100%; height: 100%; }',
+        '.palco { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }',
+        '.palco img { flex: none; background-size: 100% 100%; cursor: pointer; }',
+        '.barra { display: flex; align-items: flex-start; gap: 0 1em; padding: 0.8em 0; padding-bottom: max(1em, env(safe-area-inset-bottom)); }',
         '.barra p { flex: 1; min-width: 0; min-height: 2.5em; max-height: 6.25em; overflow-y: auto; overflow-wrap: break-word; }',
         '.botoes { flex: none; display: flex; align-items: center; margin: -0.55em -0.6em 0 0; }',
         '.botoes span { min-width: 4em; text-align: center; font-variant-numeric: tabular-nums; }',
         '.botoes button { display: grid; place-items: center; width: 2.4em; height: 2.4em; min-width: 40px; min-height: 40px; }',
         '.botoes svg { width: 1.3em; height: 1.3em; }',
+        '@container (max-width: ' + ESTREITO + 'px) {',
+        '  .barra { flex-wrap: wrap; justify-content: flex-end; }',
+        '  .barra p { flex-basis: 100%; }',
+        '  .botoes { margin-top: 0; }',
+        '}',
         'svg { fill: none; stroke: currentColor; stroke-width: 2; }'
     ].join('\n');
 
@@ -159,6 +169,7 @@
     function porImagem(img, foto, sizes) {
         var t = foto.tamanhos, maior = t[t.length - 1];
         img.alt = foto.legenda || '';
+        img.draggable = false;
         img.width = maior[1];
         img.height = maior[2];
         if (sizes) img.sizes = sizes;                   // antes do srcset: o browser escolhe logo o tamanho certo
@@ -192,6 +203,11 @@
         var raiz = el.shadowRoot || el.attachShadow({ mode: 'open' });
         raiz.textContent = '';
         porEstilos(raiz);
+        // Em cima de uma fotografia não abre o menu do botão direito, que é onde está o «Guardar imagem». Isto e não as
+        // deixar arrastar dificulta a cópia, mas não a impede: uma captura de ecrã, por exemplo, faz-se sempre.
+        raiz.addEventListener('contextmenu', function (e) {
+            if (e.target.closest('figure, .capa, .palco img')) e.preventDefault();
+        });
         var corpo = novo('div', 'galeria', raiz);
         corpo.lang = 'en';
         var g = { el: el, raiz: raiz, corpo: corpo, dados: [], aberto: null, rolamento: 0, grande: null };
@@ -347,11 +363,18 @@
     }
 
     // --- UMA FOTOGRAFIA EM GRANDE ------------------------------------
+    // Ocupa a coluna da galeria, do cimo ao fundo da janela. O resto do site (no Cargo, o menu) fica à vista e a funcionar.
     function abrirGrande(g, w, i) {
-        var varias = w.fotos.length > 1, conta = null, img = null, dedo = null, passou = -1000;
-        var d = novo('dialog', '', g.raiz);
+        var varias = w.fotos.length > 1, conta = null, img = null, dedo = null, passou = -1000, aberta = true;
+        // A página onde a galeria está: a primeira caixa com cor de fundo (no Cargo, a que fica à direita do menu).
+        var folha = subir(g.el, function (e, estilo) { return !/^(transparent|rgba)|\//.test(estilo.backgroundColor); });
+        // Um popover fica por cima da página sem prender o resto. Num browser que não o tenha, uma janela <dialog>.
+        var solta = !!HTMLElement.prototype.showPopover;
+        var d = novo(solta ? 'div' : 'dialog', 'grande', g.raiz);
         d.lang = 'en';
+        d.setAttribute('role', 'dialog');
         d.setAttribute('aria-label', w.nome);
+        d.style.background = folha ? getComputedStyle(folha).backgroundColor : PAPEL;
         var dentro = novo('div', 'dentro', d);
         dentro.tabIndex = -1;                           // para as setas do teclado funcionarem logo
         var palco = novo('div', 'palco', dentro);
@@ -364,7 +387,7 @@
             conta = novo('span', '', botoes);
             botao(SETA_DIREITA, 'Next image', function () { ir(1); });
         }
-        botao(CRUZ, 'Close', fechar);
+        botao(CRUZ, 'Close', function () { fechar(); });
 
         function botao(desenho, nome, acao) {
             var b = novo('button', '', botoes);
@@ -373,7 +396,17 @@
             b.setAttribute('aria-label', nome);
             b.addEventListener('click', acao);
         }
-        // A largura a que uma fotografia cabe inteira no ecrã. Uma fotografia pequena não se estica; um SVG sim.
+        // Por cima da coluna e das margens dela, sem sair da página, para a fotografia ficar com a largura da grelha.
+        function colocar() {
+            var c = g.corpo.getBoundingClientRect(), margem = parseFloat(getComputedStyle(g.corpo).fontSize);
+            var f = folha || document.documentElement, p = f.getBoundingClientRect();
+            var esquerda = Math.min(c.left, Math.max(c.left - margem, p.left + f.clientLeft));
+            var direita = Math.max(c.right, Math.min(c.right + margem, p.right));
+            d.style.left = esquerda + 'px';
+            d.style.width = direita - esquerda + 'px';
+            dentro.style.padding = [c.left - esquerda, direita - c.right, 0, c.left - esquerda].join('px ') + 'px';
+        }
+        // A largura a que uma fotografia cabe inteira na coluna. Uma fotografia pequena não se estica; um SVG sim.
         function largura(foto) {
             var maior = foto.tamanhos[foto.tamanhos.length - 1];
             return Math.round(Math.min(palco.clientWidth, palco.clientHeight * razao(foto),
@@ -407,14 +440,37 @@
             i = (i + k + w.fotos.length) % w.fotos.length;
             por();
         }
-        function fechar() { if (d.open) d.close(); }
+        // porFora: fechou-se por um clique no resto do site, que segue o seu caminho (por exemplo, para outra página).
+        function fechar(porFora) {
+            if (!aberta) return;
+            aberta = false;
+            window.removeEventListener('keydown', teclas, true);
+            document.removeEventListener('click', clique, true);
+            regua.disconnect();
+            d.remove();
+            g.corpo.inert = false;
+            g.grande = null;
+            if (history.state && history.state.pragmatipoFoto) {
+                if (porFora) history.replaceState({ pragmatipoWorkshop: w.id }, '', location.href); else history.back();
+            }
+            // a grelha fica na fotografia que se estava a ver
+            var b = g.aberto === w && g.raiz.querySelectorAll('figure button')[i];
+            if (!b) return;
+            if (!porFora) b.focus({ preventScroll: true });
+            b.scrollIntoView({ block: 'nearest' });
+        }
+        function clique(e) {
+            var onde = e.composedPath();
+            if (onde.indexOf(d) < 0 || onde[0] === d) fechar(true);
+        }
         function ampliada() { return window.visualViewport && window.visualViewport.scale > 1.05; }
 
         // As teclas são apanhadas antes de chegarem ao Cargo, que usa ← e → para mudar de página e Esc para a fechar.
         function teclas(e) {
             if (e.metaKey || e.ctrlKey || e.altKey) return;
             e.stopPropagation();
-            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') ir(e.key === 'ArrowRight' ? 1 : -1);
+            if (e.key === 'Escape') fechar();
+            else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') ir(e.key === 'ArrowRight' ? 1 : -1);
             else if (e.key === ' ' && e.composedPath()[0].tagName === 'BUTTON') return;     // o espaço carrega no botão
             else if (!/^( |ArrowUp|ArrowDown|PageUp|PageDown|Home|End)$/.test(e.key)) return;
             e.preventDefault();                         // a página por trás fica quieta
@@ -442,28 +498,22 @@
             if ((e.target === palco || e.target === dentro) && e.timeStamp - passou > 500) fechar();
         });
 
-        var regua = new ResizeObserver(caber);
-        d.addEventListener('close', function () {
-            window.removeEventListener('keydown', teclas, true);
-            regua.disconnect();
-            d.remove();
-            g.grande = null;
-            if (history.state && history.state.pragmatipoFoto) history.back();
-            // o foco fica na fotografia que se estava a ver
-            var b = g.aberto === w && g.raiz.querySelectorAll('figure button')[i];
-            if (b) { b.focus({ preventScroll: true }); b.scrollIntoView({ block: 'nearest' }); }
-        });
+        document.addEventListener('click', clique, true);
 
+        var regua = new ResizeObserver(function () { colocar(); caber(); });
         g.grande = fechar;
-        d.showModal();
+        g.corpo.inert = true;                           // a grelha, que fica por trás, não apanha o teclado
+        if (solta) { d.popover = 'manual'; d.showPopover(); } else d.showModal();
+        colocar();
         por();
         regua.observe(palco);
+        regua.observe(g.corpo);
         dentro.focus();
         // Uma entrada no histórico, para o gesto de voltar do telemóvel fechar só a fotografia.
         history.pushState({ pragmatipoWorkshop: w.id, pragmatipoFoto: true }, '', location.href);
     }
 
-    function fecharGrande(g) { if (g.grande) g.grande(); }
+    function fecharGrande(g, porFora) { if (g.grande) g.grande(porFora); }
 
     // --- O ENDEREÇO E O BOTÃO DE VOLTAR DO BROWSER -------------------
     // Cada workshop entra no histórico, para o botão (ou o gesto) de voltar trazer de novo os cards. Quando a
@@ -500,12 +550,19 @@
         });
     });
 
+    // O primeiro elemento que serve, a contar deste para fora.
+    function subir(el, serve) {
+        for (var p = el; p; p = p.assignedSlot || p.parentElement || (p.getRootNode() || {}).host) {
+            if (serve(p, getComputedStyle(p))) return p;
+        }
+        return null;
+    }
+
     // O elemento que rola: no Cargo, a página é uma folha por cima do menu, com o seu próprio rolamento.
     function quemRola(el) {
-        for (var p = el; p; p = p.assignedSlot || p.parentElement || (p.getRootNode() || {}).host) {
-            if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight + 1) return p;
-        }
-        return document.scrollingElement || document.documentElement;
+        return subir(el, function (p, estilo) {
+            return /(auto|scroll)/.test(estilo.overflowY) && p.scrollHeight > p.clientHeight + 1;
+        }) || document.scrollingElement || document.documentElement;
     }
 
     // --- MONTAR ------------------------------------------------------
@@ -527,7 +584,7 @@
         // as que saíram da página (o Cargo trocou de página): largam-se
         vivas = vivas.filter(function (g) {
             if (g.el.isConnected) return true;
-            fecharGrande(g);
+            fecharGrande(g, true);
             g.regua.disconnect();
             g.el.__pragmatipoGaleria = false;           // se voltar à página, monta-se de novo
             return false;
