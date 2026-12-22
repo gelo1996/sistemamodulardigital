@@ -91,14 +91,16 @@
         '.nome { font-size: clamp(1.15em, 9.2cqi, 1.5em); line-height: 1.15; text-wrap: balance; overflow-wrap: break-word; margin-bottom: 0.25em; }',
         '.volta:hover { text-decoration: underline; text-decoration-color: #00c800; }',
 
-        // Um workshop
+        // Um workshop. No site, o título da página tem 2.625em (1.75em no telemóvel e no tablet) e a letra pequena 1em:
+        // o nome do workshop fica um pouco abaixo do título, e o texto entre o nome e a letra pequena.
         '.volta { display: inline-flex; align-items: center; gap: 0.35em; padding: 1em 0; }',
         '.volta svg { width: 1.1em; height: 1.1em; }',
-        'h2 { font-size: 2.625em; line-height: 1.15; overflow-wrap: break-word; }',
-        'h2 + .quando { padding-top: 0.6em; }',
+        // Entre o título da página e o nome, os três enters que as outras páginas do site têm entre o título e o texto.
+        'h2 { font-size: 2em; line-height: 1.15; overflow-wrap: break-word; margin-top: 3.6em; scroll-margin-top: 0.5em; }',
+        'h2 + .quando { padding-top: 0.5em; }',
         '.campos { display: flex; flex-wrap: wrap; gap: 0.6em 2.5em; padding-top: 0.8em; }',
-        '.texto { font-size: 2em; font-weight: 350; line-height: 1.2; max-width: 23em; padding-top: 1.2em; }',
-        '.texto p { text-indent: 1.35em; }',
+        '.texto { font-size: 1.25em; line-height: 1.35; max-width: 36em; padding-top: 1.2em; }',
+        '.texto p + p { margin-top: 0.7em; }',
         '.texto a, .campos a { text-decoration: underline; text-decoration-color: #00c800; }',
         '.fotos { padding-top: 2em; }',
         '.linha { display: flex; align-items: flex-start; gap: ' + FOLGA_FOTOS + 'em; margin-bottom: ' + FOLGA_FOTOS + 'em; }',
@@ -111,11 +113,9 @@
         '             overflow-wrap: break-word; pointer-events: none; opacity: 0; transition: opacity 0.15s; }',
         '@media (hover: hover) { figure:hover figcaption { opacity: 1; } }',
         'button:focus-visible + figcaption { opacity: 1; }',
-        '@container galeria (max-width: ' + ESTREITO + 'px) {',
-        '  .nome { font-size: 1.6em; }',
-        '  h2 { font-size: 1.75em; }',
-        '  .texto { font-size: 1.25em; }',
-        '}',
+        '@container galeria (max-width: ' + ESTREITO + 'px) { .nome { font-size: 1.6em; } }',
+        '.movel h2 { font-size: 1.5em; margin-top: 3em; }',
+        '.movel .texto { font-size: 1.1em; }',
 
         // Uma fotografia em grande: por cima da coluna da galeria, com a cor da página. A posição é dada no colocar().
         '.grande { position: fixed; inset: 0 auto auto 0; height: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;',
@@ -221,7 +221,10 @@
         var corpo = novo('div', 'galeria', raiz);
         corpo.lang = 'en';
         var g = { el: el, raiz: raiz, corpo: corpo, dados: [], aberto: null, rolamento: 0, grande: null };
-        g.regua = new ResizeObserver(function () { if (g.arrumar) g.arrumar(); });
+        g.regua = new ResizeObserver(function () {
+            corpo.classList.toggle('movel', document.body.classList.contains('mobile'));       // o Cargo marca assim o telemóvel e o tablet
+            if (g.arrumar) g.arrumar();
+        });
         g.regua.observe(corpo);
         vivas.push(g);
 
@@ -263,9 +266,10 @@
         if (w) fazerWorkshop(g, w); else fazerCards(g);
         if (aChegar) return;
         if (w) {
-            // o topo do workshop à vista, se a página estava rolada para baixo
-            if (g.el.getBoundingClientRect().top < 0) g.el.scrollIntoView({ block: 'start' });
-            g.raiz.querySelector('h2').focus({ preventScroll: true });
+            // o nome do workshop à vista, se a página estava rolada para baixo
+            var nome = g.raiz.querySelector('h2');
+            if (nome.getBoundingClientRect().top < 0) nome.scrollIntoView({ block: 'start' });
+            nome.focus({ preventScroll: true });
         } else {
             quemRola(g.el).scrollTop = g.rolamento;     // de volta aos cards, ao mesmo sítio
         }
@@ -309,18 +313,6 @@
 
     // --- UM WORKSHOP -------------------------------------------------
     function fazerWorkshop(g, w) {
-        function porVolta() {
-            var a = novo('a', 'volta', novo('div', '', g.corpo));
-            a.href = endereco(g);
-            a.innerHTML = SETA_ESQUERDA;
-            novo('span', '', a, TODOS);
-            a.addEventListener('click', function (e) {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                e.preventDefault();
-                voltar(g);
-            });
-        }
-        porVolta();
         novo('h2', '', g.corpo, w.nome).tabIndex = -1;
         quando(w, g.corpo, true);
         var outros = w.campos.filter(function (c) { return c[0] !== 'Date' && c[0] !== 'Location'; });
@@ -334,7 +326,6 @@
         }
         if (w.texto.length) {
             var texto = novo('div', 'texto', g.corpo);
-            novo('p', '', texto, '\\').setAttribute('aria-hidden', 'true');
             w.texto.forEach(function (t) { escrever(t, novo('p', '', texto)); });
         }
 
@@ -382,7 +373,17 @@
             });
         };
         g.arrumar();
-        porVolta();
+
+        // Para voltar aos cards, no fim da página. No cimo não é preciso: o «Workshops» do menu do site faz o mesmo.
+        var volta = novo('a', 'volta', g.corpo);
+        volta.href = endereco(g);
+        volta.innerHTML = SETA_ESQUERDA;
+        novo('span', '', volta, TODOS);
+        volta.addEventListener('click', function (e) {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            voltar(g);
+        });
     }
 
     // --- UMA FOTOGRAFIA EM GRANDE ------------------------------------
@@ -572,6 +573,20 @@
             if (w !== g.aberto) mostrar(g, w);
         });
     });
+
+    // Com um workshop aberto, o «Workshops» do menu do site volta aos cards. Sem isto, o Cargo fechava a página.
+    window.addEventListener('click', function (e) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        var a = e.composedPath().filter(function (n) { return n.tagName === 'A'; })[0];
+        vivas.forEach(function (g) {
+            if (!a || !g.aberto || !g.el.isConnected || a.getRootNode() === g.raiz) return;
+            if (a.href !== new URL(endereco(g), location.href).href) return;
+            e.preventDefault();
+            e.stopPropagation();
+            fecharGrande(g, true);
+            voltar(g);
+        });
+    }, true);
 
     // O primeiro elemento que serve, a contar deste para fora.
     function subir(el, serve) {
