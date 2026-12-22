@@ -76,12 +76,13 @@
         '         grid-template-columns: repeat(auto-fill, minmax(min(100%, max(' + CARD + 'px, (100% - ' + FOLGA * (COLUNAS - 1) + 'em) / ' + COLUNAS + ' - 0.1px)), 1fr)); }',
         '.cards li { container-type: inline-size; }',
         '.card { display: flex; flex-direction: column; height: 100%; background: ' + PAPEL + '; }',
+        '@media (hover: hover) { .card:hover { outline: 2px solid ' + VERDE + '; outline-offset: 0; } }',
         '.capa { display: block; aspect-ratio: 4 / 3; overflow: hidden; background: #eeeeee; }',
         '.capa img { width: 100%; height: 100%; object-fit: cover; }',
         '.dados { display: block; padding: 0.7em 0.8em 0.9em; }',
         '.dados > span { display: block; }',
-        '.nome { font-size: clamp(1.15em, 9.2cqi, 1.5em); line-height: 1.15; text-wrap: balance; overflow-wrap: break-word; margin: 0.08em 0 0.16em; }',
-        '.card:hover .nome, .volta:hover { text-decoration: underline; text-decoration-color: #00c800; }',
+        '.nome { font-size: clamp(1.15em, 9.2cqi, 1.5em); line-height: 1.15; text-wrap: balance; overflow-wrap: break-word; margin-bottom: 0.25em; }',
+        '.volta:hover { text-decoration: underline; text-decoration-color: #00c800; }',
 
         // Um workshop
         '.volta { display: inline-flex; align-items: center; gap: 0.35em; padding: 1em 0; }',
@@ -275,8 +276,8 @@
             porImagem(img, w.fotos[w.capa], '(max-width: 600px) ' + Math.ceil(80 * x) + 'vw, ' + Math.ceil(80 * x / COLUNAS) + 'vw');
             img.alt = '';                               // o nome do workshop já diz para onde vai
             var dados = novo('span', 'dados', a);
-            novo('span', 'verde', dados, w.data);
             novo('span', 'nome', dados, w.nome);
+            novo('span', '', dados, w.data);
             novo('span', '', dados, w.local);
             a.addEventListener('click', function (e) {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;      // noutro separador: segue o endereço
