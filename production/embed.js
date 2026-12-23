@@ -9,13 +9,13 @@
 // Um <div> por animação; o <script> basta uma vez por página.
 //
 // Cada <div data-pragmatipo="..."> recebe a animação (um iframe com a página
-// alojada aqui, no GitHub) e, por baixo, a barra de passos. A barra é
-// desenhada NESTA página, e não dentro do iframe: por isso herda o tipo de
-// letra do texto à volta (no Cargo, a Marist). Vista fora do Cargo, fica com
-// a letra que a página tiver.
+// alojada aqui, no GitHub) e, por baixo, a barra de passos e o texto do passo
+// em curso. A barra e o texto são desenhados NESTA página, e não dentro do
+// iframe: por isso herdam o tipo de letra do texto à volta (no Cargo, a
+// Marist). Vistos fora do Cargo, ficam com a letra que a página tiver.
 //
-// A cena e a barra ficam no mesmo retângulo branco (o fundo das cenas), para
-// se lerem como um só vídeo em páginas que não sejam brancas.
+// A cena, a barra e o texto ficam no mesmo retângulo branco (o fundo das
+// cenas), para se lerem como um só vídeo em páginas que não sejam brancas.
 //
 // Não precisa de CSS no Cargo. Os estilos vivem dentro de uma shadow root,
 // criada por JS: o CSS do site não entra lá e o nosso não sai. O Cargo
@@ -29,7 +29,8 @@
     // --- O QUE PODES AFINAR ------------------------------------------
     // Nome da pasta de cada animação e a sua barra:
     //   titulo   o que os leitores de ecrã dizem do iframe
-    //   passos   os títulos, até a página da animação dizer os seus
+    //   passos   os títulos da barra, com os termos do glossário; os da página da
+    //            animação só entram se ela trouxer outro número de passos
     //   empilha  largura (px) abaixo da qual os passos saem da linha única e empilham
     //   duas     largura (px) acima da qual os passos empilhados ficam em duas colunas
     //            (primeiro a da esquerda, de cima para baixo); abaixo dela, numa só
@@ -58,10 +59,55 @@
         },
         'proofing-press': {
             titulo: 'Proofing press production',
-            passos: ['Milling', 'Tabs', 'Dowels', 'Frame', 'Plate', 'Roller', 'Sides', 'Carriage', 'Proofing press'],
+            // «Border», e não «Frame»: no glossário, frame é o espaço de cada caráter no Pragmatipo digital
+            passos: ['Milling', 'Tabs', 'Dowels', 'Border', 'Plate', 'Roller', 'Sides', 'Carriage', 'Proofing press'],
             empilha: 900, duas: 520, letra: [12, 1.05, 16], folga: 14
         }
     };
+
+    // O texto de cada passo, que aparece por baixo da barra enquanto esse passo corre. Um por passo, pela ordem
+    // da barra; entre asteriscos, itálico. Vêm do documento «Processos de produção \ textos» (Site \ passo a
+    // passo, inglês), com os termos do glossário. Uma animação sem textos aqui fica só com a barra.
+    var TEXTOS = {
+        'module': [
+            'The contour of the modules is cut from a 3 mm acrylic sheet with a 4 mm cutter. During this process, some tabs are deliberately left, that is, material the cutter does not remove, so that the acrylic does not vibrate.',
+            'In this step, the same cutter opens the pockets, 4.1 mm in diameter and 2.1 mm deep.',
+            'The modules are removed from the sheet, bringing about half of each tab with them. These halves are then trimmed with a sanding disc.',
+            'At this stage, a 4 × 2 mm magnet is placed in each pocket.',
+            'Once all the previous processes are complete, the modules are finished, with the magnets on one of the faces, which is used to fix them to the board, while the other face is left with a smooth surface, which is used for printing.'
+        ],
+        'stencil': [
+            'The stencil is 3D printed in transparent PLA and in black PLA. In each layer, printing begins with the outlines in transparent PLA, which trace the edge of the stencil, the markings, and the cut-outs, followed by the outlines in black PLA, which trace the text and the numbers.',
+            'In this step, the inside of the outlines is filled with lines at 45°, first with the transparent PLA and then with the black PLA.',
+            'This sequence is then repeated layer by layer, with the lines on opposite diagonals, until the stencil reaches a height of 0.7 mm.',
+            'Once printing is complete, the stencil is finished, with the print lines on the top face and the texture of the print bed on the underside.'
+        ],
+        'board': [
+            'The sheet of moisture-resistant MDF is surfaced with a 6 mm cutter, in a spiral, from the centre outwards, until it is 20.57 mm thick. With the 3 mm modules on top, the boards thus reach type height, 23.57 mm.',
+            'In this step, a 4 mm cutter opens the pockets, 4.1 mm in diameter and 2 mm deep, so that the magnets fit in completely.',
+            'The contour of the boards is then cut, again with the 6 mm cutter. During this process, some tabs are deliberately left, to avoid vibration during the passes of the cutter.',
+            'The boards are removed from the sheet, which stays fixed to the production table, bringing half of each tab with them. These halves are then trimmed with sandpaper.',
+            'At this stage, a magnet is placed in each pocket.',
+            'Once all the previous processes are complete, the boards are finished, with the magnets on the surfaced face, which is used to fix the modules, while the other face keeps the smooth surface of the sheet.'
+        ],
+        'proofing-press': [
+            'The parts of the proofing press are cut out of an 18 mm birch plywood sheet with a 6 mm cutter. During this process, the dowel holes are opened and the bearing pockets milled, leaving some tabs and dogbones in the inside corners.',
+            'In this step, the parts are removed from the sheet and the tabs are sanded until they disappear.',
+            'At this stage, some parts are joined using the dowels to make the ends and the sides of the base. The inner grid, in turn, results from slotting short and long bars together.',
+            'The ends and the sides are then joined into a rectangular border around the inner grid, held together at the corners by dowels.',
+            'At this stage, the galvanised steel plate is placed on the inner grid, which completes the base.',
+            'The roller starts from a 20 mm threaded rod, onto which wooden donuts are screwed. A stainless steel tube, 6 cm in diameter and 2 mm thick, is then placed over them.',
+            'In this step, the roller sides take the axle bearing and, in the lower holes, screws with bearings, held by nuts recessed flush with the face. These are the bearings that allow the carriage to slide along the base.',
+            'The sides are then brought up against the ends of the roller, with the rod in the axle bearings, and joined across the top by the crosspieces, using dowels, which completes the carriage.',
+            'Once all the previous processes are complete, the carriage can enter from either end of the base and slide along it, and the proofing press is finished.'
+        ]
+    };
+
+    // O texto do passo, por baixo da barra:
+    var LETRA_TEXTO = [14, 1.5, 20];    // tamanho da letra: mínimo (px), % da largura da animação, máximo (px); fica sempre um pouco acima da dos títulos da barra
+    var PESO_TEXTO = 350;               // o peso do texto corrido do site (sem isto herdava o negrito em que a página está embrulhada)
+    var LINHA_TEXTO = 36;               // em: as linhas não ficam mais compridas do que isto
+    var LINGUA_TEXTO = 'en-GB';         // os textos estão em inglês britânico (centre, galvanised)
 
     var LETRA_MINIMA = 11;      // px: em linha, a letra não desce abaixo disto
     var LETRA_EMPILHADA = 14;   // px: letra dos passos empilhados
@@ -141,8 +187,16 @@
             '.play .tocar { display: none; }',
             '.play[data-estado="parada"] .tocar { display: block; }',
             '.play[data-estado="parada"] .parar { display: none; }',
+            // O texto do passo em curso. Os textos de todos os passos ocupam a mesma casa da grelha e só um se vê: o bloco fica com a altura do mais comprido.
+            '.texto { display: grid; padding: 0 ' + FOLGA_BARRA[1] + 'px ' + (FOLGA_BARRA[2] + 4) + 'px; color: ' + TINTA + ';',
+            '         font-size: var(--letra-texto, 15px); font-weight: ' + PESO_TEXTO + '; line-height: 1.4;',
+            '         font-style: normal; letter-spacing: normal; text-transform: none; text-indent: 0; text-align: left; white-space: normal; word-spacing: normal; }',
+            '.texto p { grid-area: 1 / 1; max-width: ' + LINHA_TEXTO + 'em; margin: 0; padding: 0; visibility: hidden; opacity: 0; }',
+            '.texto p.atual { visibility: visible; opacity: 1; transition: opacity 0.25s; }',
+            '@media (prefers-reduced-motion: reduce) { .texto p.atual { transition: none; } }',
             // Pouca largura (medir() põe a marca): os passos empilham, um por linha, com o título à esquerda e o traço à direita.
             '.empilhada .barra { gap: 10px; padding: ' + FOLGA_BARRA_EMPILHADA[0] + 'px ' + FOLGA_BARRA_EMPILHADA[1] + 'px ' + FOLGA_BARRA_EMPILHADA[2] + 'px; }',
+            '.empilhada .texto { padding: 0 ' + FOLGA_BARRA_EMPILHADA[1] + 'px ' + (FOLGA_BARRA_EMPILHADA[2] + 4) + 'px; }',
             '.empilhada ol { grid-template-columns: minmax(0, 1fr); gap: 0; }',
             '.empilhada .passo { flex-direction: row; align-items: center; gap: 12px; min-height: 30px; }',
             '.empilhada .rotulo { flex: 0 0 var(--rotulo, 10.5em); }',
@@ -213,6 +267,8 @@
         a.modo = modo;
         a.palco.className = 'palco' + (modo === 'linha' ? '' : ' empilhada') + (modo === 'duas' ? ' duas' : '');
         a.palco.style.setProperty('--letra', letra.toFixed(2) + 'px');
+        var t = LETRA_TEXTO;
+        a.palco.style.setProperty('--letra-texto', Math.min(t[2], Math.max(t[0], t[1] * w / 100)).toFixed(2) + 'px');
     }
 
     // Mede-se outra vez quando a largura da animação muda e quando os títulos mudam de largura (a letra do site chegou).
@@ -275,9 +331,39 @@
             s.textContent = titulo;
             return s;
         });
+        fazerTexto(a);
         vigiar(a);
         medir(a);
         pintar(a);
+    }
+
+    // --- O TEXTO DO PASSO --------------------------------------------
+    // Por baixo da barra fica o texto do passo em curso. Os textos de todos os passos estão lá, uns por cima dos
+    // outros, e só o do passo em curso se vê: assim o bloco tem sempre a altura do mais comprido e a página não
+    // sobe nem desce enquanto a animação anda.
+    function escrever(p, texto) {
+        // o número não se separa da unidade no fim da linha
+        texto.replace(/(\d) (mm|cm)(?![a-z])/g, '$1\u00a0$2').split('*').forEach(function (bocado, i) {
+            if (!bocado) return;
+            if (i % 2) novo('i', '', p).textContent = bocado;
+            else p.appendChild(document.createTextNode(bocado));
+        });
+    }
+
+    function fazerTexto(a) {
+        if (a.texto) { a.palco.removeChild(a.texto); a.texto = null; }
+        a.paragrafos = [];
+        var textos = TEXTOS[a.nome];
+        if (!textos || textos.length !== a.passos.length) return;      // sem textos, ou a cena traz outros passos: fica só a barra
+        a.texto = novo('div', 'texto', a.palco);
+        a.texto.lang = LINGUA_TEXTO;
+        textos.forEach(function (texto, i) {
+            var p = novo('p', '', a.texto);
+            p.id = 'pragmatipo-' + a.nome + '-' + (i + 1);
+            escrever(p, texto);
+            a.passos[i].setAttribute('aria-describedby', p.id);     // quem ouve a página ouve o texto com o passo
+            a.paragrafos.push(p);
+        });
     }
 
     function pintar(a) {
@@ -285,6 +371,10 @@
             var p = i < a.passo ? 1 : (i === a.passo ? a.parte : 0);
             a.enche[i].style.width = (p * 100).toFixed(1) + '%';
             a.passos[i].setAttribute('aria-current', i === a.passo ? 'step' : 'false');
+        }
+        for (var j = 0; j < a.paragrafos.length; j++) {
+            var classe = j === a.passo ? 'atual' : '';
+            if (a.paragrafos[j].className !== classe) a.paragrafos[j].className = classe;
         }
         // parada por estar fora do ecrã não conta: o botão mostra o que a pessoa escolheu
         var parada = a.pronta && !a.aTocar && (a.parouAPessoa || a.aVista);
@@ -316,7 +406,8 @@
         if (m.type === 'ready') {
             a.pronta = true;
             mostrar(a);
-            if (m.steps && m.steps.length && m.steps.join('|') !== a.titulos.join('|')) fazerBarra(a, m.steps);
+            // Os títulos da barra são os da tabela de cima. Os da cena só entram se ela trouxer outro número de passos.
+            if (m.steps && m.steps.length && m.steps.length !== a.titulos.length) fazerBarra(a, m.steps);
             if (a.pendente) { var p = a.pendente; a.pendente = null; mandar(a, p); }
             else acertarAndamento(a);
             pintar(a);
@@ -354,8 +445,8 @@
         palco.appendChild(iframe);
 
         var a = {
-            el: el, cfg: cfg, raiz: raiz, palco: palco, iframe: iframe,
-            barra: novo('div', 'barra', palco),
+            el: el, nome: nome, cfg: cfg, raiz: raiz, palco: palco, iframe: iframe,
+            barra: novo('div', 'barra', palco), texto: null, paragrafos: [],
             passo: 0, parte: 0, aTocar: !MOVIMENTO_REDUZIDO,
             // quem pediu menos movimento ao sistema recebe a animação parada: só anda se carregar no botão
             pronta: false, aVista: false, parouAPessoa: MOVIMENTO_REDUZIDO, pendente: null,
