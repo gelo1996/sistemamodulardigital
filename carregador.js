@@ -100,15 +100,15 @@
     // p5 apaga-o quando acaba.
     function mostrarAbertura() {
         var LETRA = "'Marist Variable', Helvetica, Arial, sans-serif";
-        // A caixa do código mede 520 por 284,5 com a Marist (medido a 14/Dez).
-        // Noutro browser pode dar meio píxel de diferença: ao sair, este ecrã
-        // toma a altura exacta dela (ver fechar).
+        // A altura da caixa do código muda com o browser, a letra e o CSS do
+        // site: 284,5 no Index local, 287 no Cargo (medido a 14/Dez). Por isso é
+        // medida aqui (medirACaixaDoCodigo); 284,5 é só o ponto de partida.
         var LARGURA = 520, ALTURA = 284.5, MARGEM = 32;
         // Lá, o topo das maiúsculas do nome fica a 38 px do topo da caixa. Os
-        // módulos começam aí e acabam à mesma distância do fundo, na linha de
-        // base da frase: ficam com 208 px de altura, que se dividem em células
-        // pares (8, 16, 26) e chegam exactamente às duas pontas.
-        var TOPO_DO_DESENHO = 38, FUNDO_DO_DESENHO = 38.5;
+        // módulos começam aí e acabam a 38 px do fundo, ou pouco mais, na linha
+        // de base da frase: a altura deles tem de se dividir em células pares
+        // (208: 8, 16, 26; 210: 10, 14, 30) para chegarem às duas pontas.
+        var TOPO_DO_DESENHO = 38, FUNDO_MINIMO = 38, FUNDO_DO_DESENHO = 38.5;
         var COLUNA_DO_TEXTO = 136;      // a largura de «Pragmatipo» na Marist a 26 px
         // O text-box corta a caixa da linha no topo das maiúsculas e na linha de
         // base. Num browser que não o conheça, estes acertos (medidos na Marist)
@@ -181,7 +181,80 @@
         }
         alinharAoPixel();
         window.addEventListener('resize', alinharAoPixel);
-        encaixarModulos(desenho);
+
+        // A caixa toma a altura da do código, medida com a letra já carregada.
+        // No Cargo a Marist já está lá e mede-se logo, antes de o ecrã aparecer.
+        // Senão, a caixa fica escondida (o fundo cinzento já tapa a página) até a
+        // letra chegar, no máximo 1,5 s: nunca se vê com a medida errada. Os
+        // módulos só se encaixam depois, já com a altura certa.
+        var LETRAS = ['700 26px ' + LETRA, '400 12px ' + LETRA, '400 13px ' + LETRA];
+        var pronta = !document.fonts || LETRAS.every(function (l) { return document.fonts.check(l); });
+        if (pronta) { ajustarAltura(medirACaixaDoCodigo()); encaixarModulos(desenho); }
+        else {
+            estilo(caixa, { 'visibility': 'hidden' });
+            Promise.race([
+                Promise.all(LETRAS.map(function (l) { return document.fonts.load(l); })),
+                new Promise(function (ok) { setTimeout(ok, 1500); })
+            ]).catch(function () {}).then(function () {
+                ajustarAltura(medirACaixaDoCodigo());
+                estilo(caixa, { 'visibility': 'visible' });
+                encaixarModulos(desenho);
+            });
+        }
+
+        // Uma cópia invisível da caixa do código, com o mesmo conteúdo e os mesmos
+        // estilos (passoCodigo, campoBase e botao, no script.js), na largura desta.
+        // Se a caixa do código mudar, mudar também aqui; ao sair, este ecrã acerta
+        // de qualquer modo pela verdadeira (ver fechar).
+        function medirACaixaDoCodigo() {
+            var copia = document.createElement('div');
+            estilo(copia, {
+                'position': 'absolute', 'left': '0', 'top': '0', 'visibility': 'hidden',
+                'width': caixa.getBoundingClientRect().width + 'px', 'padding': MARGEM + 'px',
+                'box-sizing': 'border-box', 'font': '400 13px ' + LETRA, 'color': '#111'
+            });
+            function juntar(tag, texto, props) {
+                var e = document.createElement(tag);
+                if (texto) e.textContent = texto;
+                estilo(e, props);
+                copia.appendChild(e);
+            }
+            juntar('div', 'Pragmatipo', { 'font': '700 26px ' + LETRA, 'margin': '0 0 4px' });
+            juntar('div', 'Enter the code shared with you', { 'font': '400 12px ' + LETRA, 'margin': '0 0 22px' });
+            juntar('input', '', {
+                'width': '100%', 'box-sizing': 'border-box', 'font': '400 13px ' + LETRA, 'border': '0.75px solid #ddd',
+                'border-radius': '6px', 'padding': '9px 10px', 'margin': '0', 'outline': 'none'
+            });
+            juntar('button', 'Continue', {
+                'width': '100%', 'padding': '12px', 'margin': '18px 0 0', 'font': '700 12px ' + LETRA,
+                'border': '0.75px solid #0a0', 'border-radius': '6px'
+            });
+            juntar('div', 'No code? Get in touch: adg@esmad.ipp.pt', { 'font': '400 12px ' + LETRA, 'margin': '16px 0 0', 'text-align': 'center', 'line-height': '1.5' });
+            juntar('div', 'Continuing on another computer? Import your project file', { 'font': '400 12px ' + LETRA, 'margin': '10px 0 0', 'text-align': 'center', 'line-height': '1.5' });
+            fundo.appendChild(copia);
+            var h = copia.getBoundingClientRect().height;
+            copia.remove();
+            return h;
+        }
+
+        // A caixa com a altura h, e os módulos e a frase a acabar à mesma
+        // distância do fundo, a primeira (de 38 px para cima) em que a altura dos
+        // módulos se divide em células pares.
+        function ajustarAltura(h) {
+            if (!(h > 100)) return;
+            var a = Math.floor(h - TOPO_DO_DESENHO - FUNDO_MINIMO);
+            while (a > 100 && !temCelulasPares(a)) a--;
+            FUNDO_DO_DESENHO = h - TOPO_DO_DESENHO - a;
+            estilo(caixa, { 'height': h + 'px' });
+            estilo(desenho, { 'bottom': FUNDO_DO_DESENHO + 'px' });
+            estilo(frase, { 'bottom': (CORTA ? FUNDO_DO_DESENHO : FUNDO_DO_DESENHO - 2) + 'px' });
+            alinharAoPixel();
+        }
+        function temCelulasPares(a) {
+            var n = 0;
+            for (var c = 8; c <= 40; c += 2) if (a % c === 0) n++;
+            return n >= 2;
+        }
 
         var abertura = {
             ficou: false,                // o carregador do /play já ficou com este ecrã
@@ -200,7 +273,7 @@
                 var outra = portao && portao.firstElementChild;
                 if (outra) {
                     var h = outra.getBoundingClientRect().height;
-                    if (h > 0) { estilo(caixa, { 'height': h + 'px' }); alinharAoPixel(); }
+                    if (Math.abs(h - caixa.getBoundingClientRect().height) >= 0.25) ajustarAltura(h);
                 }
                 estilo(fundo, { 'transition': 'opacity 250ms ease', 'opacity': '0' });
                 setTimeout(function () { fundo.remove(); window.removeEventListener('resize', alinharAoPixel); }, 300);

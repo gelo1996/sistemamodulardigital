@@ -22249,6 +22249,19 @@ window.addEventListener('pageshow', function (ev) {
     if (mudouAPessoa() || (projectoAberto && gravadoNoutroSeparador())) window.location.reload();
 });
 
+// O Recuar do browser, para quem chegou ao software por um link do site. O Cargo
+// muda de página sem recarregar e o software, que está por cima de tudo, ficava
+// no ecrã com o endereço de outra página (visto no site a 27/Dez/2026). Sair do
+// endereço onde o software arrancou é sair dele: a página recarrega e fica a do
+// site. A sessão fecha no pagehide, como ao sair por um link, e o aviso do
+// trabalho por guardar (beforeunload) vale na mesma. No computador (IS_LOCAL)
+// não há páginas do site por trás.
+var CAMINHO_DE_ARRANQUE = window.location.pathname.replace(/\/+$/, '');
+window.addEventListener('popstate', function () {
+    if (IS_LOCAL || window.location.pathname.replace(/\/+$/, '') === CAMINHO_DE_ARRANQUE) return;
+    window.location.reload();
+});
+
 // Os totais da sessão também com o desenho de agora, como os desenhos logo
 // abaixo: um módulo pousado menos de um segundo antes de fechar ainda não
 // tinha passado pelo tique (verificarAutosave), e a linha da Sessoes podia
