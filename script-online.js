@@ -25,20 +25,14 @@ function dentroDe(b) {
     return mouseX > b.x - b.w / 2 && mouseX < b.x + b.w / 2 &&
            mouseY > b.y - b.h / 2 && mouseY < b.y + b.h / 2;
 }
-// Os dois botões do fim da lista das letras (a Preview word e a Preview
-// alphabet) respondem desde que se veja pelo menos metade deles (decisão do
-// Ângelo, 2/Dez: a 1440×900 o último da lista ficava meio à vista e não
-// respondia), e só na parte que se vê: o resto está por baixo da barra de cima
-// ou do rodapé da barra lateral. `yMin` e `yMax`: os limites da lista.
-function naParteAVista(b) {
-    return dentroDe(b) && mouseY > b.yMin && mouseY < b.yMax;
-}
 var alphabetScrollY = 0;
-var modalScrollY = 0;    // posição do scroll dentro do modal
+var modalScrollY = 0;    // a rolagem das secções do Guide
 var modalMaxScroll = 0;  // recalculado a cada frame conforme a altura do conteúdo
-var categoriasAbertas = {}; // acordeão: que categorias do manual estão expandidas
-var modalCatAreas = [];     // zonas clicáveis dos cabeçalhos de categoria (por frame)
-var modalBotoes = [];       // e dos botões dentro do manual
+var categoriaDoGuide = '';  // a categoria aberta no Guide, pelo nome ('' = a primeira; até 23/Dez, um acordeão)
+var rolagemDoIndiceDoGuide = 0;   // e a do índice, à escala 1, quando ele não cabe todo (ver getModalBounds)
+var guideIndice = [];       // as linhas do índice do Guide, para os cliques (por frame)
+var guideSeccoes = { cat: '', lista: [] };   // e onde ficou cada secção da categoria aberta, para o fundo da apontada
+var modalBotoes = [];       // e os botões dentro do Guide
 
 // --- SISTEMA DE ARTBOARD E UI ---
 var currentArtboardIdx = 0; // 0 = F1, 1 = F2, 2 = F3
@@ -94,7 +88,7 @@ var GRID_CX = 100;
 var GRID_CY = 100;
 
 // --- CONFIGURAÇÃO VISUAL ---
-var sidebarWidth = 220;
+var recuoDaVista = 172, recuoDaDireita = 172;   // ver calculateLayout
 var topBarHeight = 120;
 var ui = {}; // <-- NOVA VARIÁVEL QUE VAI CONTROLAR O LAYOUT
 var globalScale = 1; // <-- NOVA VARIÁVEL QUE SINCRONIZA TUDO
@@ -179,9 +173,11 @@ function escolherTela(char) {
 // --- SISTEMA DE GUIAS TIPOGRÁFICAS ---
 // Não há ferramenta delas (até 28/Nov havia): arrastam-se com o Move /
 // Select, quando estão à vista e desbloqueadas, fora das peças (ver guiaEm).
-// A pílula das guias, na barra por baixo de cada folha da letra (até 30/Nov,
-// o controlo Guides da linha das ferramentas), mostra-as e esconde-as, e
-// bloqueia-as e desbloqueia-as (ver desenharPilulaDasGuias e escolherNasGuias).
+// O menu das Guides, na barra de baixo (desde 21/Dez à tarde; de manhã, uma
+// pílula na mesma barra, até aí na barra por baixo de cada folha da letra, e até
+// 30/Nov o controlo Guides da linha das ferramentas), mostra-as e esconde-as, e
+// bloqueia-as e desbloqueia-as (ver OS MENUS DA BARRA DE BAIXO e
+// escolherNasGuias).
 // As duas coisas são independentes: esconder não mexe no bloqueio. Ambas
 // ficam entre visitas (guardarGuias).
 var showGuides = false;
@@ -215,7 +211,8 @@ var guidesX = {
 };
 // As guias pela ordem em que estão na folha, que nunca muda (de cima para
 // baixo, e da esquerda para a direita), e a cor e o nome de cada uma (os
-// nomes estão na legenda do canto: ver desenharLegendaDasGuias).
+// nomes aparecem ao lado delas, na folha aberta, com o menu Guides aberto: ver
+// desenharNomesDasGuias).
 var ORDEM_GUIAS_Y = ['ascender', 'capHeight', 'xHeight', 'baseline', 'descender'];
 var ORDEM_GUIAS_X = ['left', 'right'];
 var CORES_DAS_GUIAS = {
@@ -318,6 +315,9 @@ function preload() {
     toolIcons.importar = loadImage(BASE_PATH + 'importar.svg');
     toolIcons.guardar = loadImage(BASE_PATH + 'guardar.svg');
     toolIcons.exportarLetra = loadImage(BASE_PATH + 'exportar-letra.svg');
+    // O de exportar todos os frames: o menu Export pede-o pelo nome do ficheiro;
+    // aqui é para o Guide o desenhar (23/Dez). Com aviso de falha (ver abaixo).
+    toolIcons.exportarVersoes = loadImage(BASE_PATH + 'exportar-versoes.svg', null, function () {});
     // O «files» da Phosphor, no lugar do exportar-alfabeto.svg feito no
     // Illustrator (escolha do Ângelo, 30/Nov). Com aviso de falha (ver abaixo).
     toolIcons.exportarAlfabeto = loadImage(BASE_PATH + 'files.svg', null, function () {});
@@ -345,6 +345,13 @@ function preload() {
     toolIcons.visto = loadImage(BASE_PATH + 'check.svg', null, function () {});
     // O «squares-four», do botão Projects (7/Dez: ver PROJECTOS).
     toolIcons.projectos = loadImage(BASE_PATH + 'projectos.svg', null, function () {});
+    // Os da barra de navegação (20/Dez): a casa do pragmatipo.pt, o livro aberto
+    // do Guide e a seta a sair da caixa do Export, desenhados nesse dia no traço
+    // da Phosphor (o Projects usa o projectos.svg). Com aviso de falha, como os
+    // outros: sem eles, ficam desenhados à mão (ver desenharIconeDaNavegacao).
+    toolIcons.casa = loadImage(BASE_PATH + 'casa.svg', null, function () {});
+    toolIcons.guia = loadImage(BASE_PATH + 'guia.svg', null, function () {});
+    toolIcons.exportar = loadImage(BASE_PATH + 'exportar.svg', null, function () {});
     // O palette.svg deixou de se pedir a 1/Dez: o botão da cor passou a ser a
     // palavra «Colour» com um interruptor (ver desenharBotaoDaCor).
 }
@@ -512,13 +519,13 @@ function aplicarMudancaDeFolha(mudar, repor) {
         // Desde 3/Dez, um só Cmd+Z repõe o que cada letra (ou o cartaz) perdeu,
         // em todas as versões dela (ver cleanupOutOfBoundsModules); até aí era
         // um em cada versão, e o aviso dizia «one at a time».
-        var msg = 'This sheet is smaller. ' + fora.modulos +
+        var msg = 'This frame size is smaller. ' + fora.modulos +
                   (fora.modulos === 1 ? ' module that falls' : ' modules that fall') +
                   ' outside will be deleted, in: ' + quais +
-                  (modoCartaz && fora.chars.length < 2 ? '.\n\nThey can be recovered with undo, on a sheet where they fit.\n\n'
-                   : modoCartaz ? '.\n\nThey can be recovered with one undo, on a sheet where they fit.\n\n'
-                   : '.\n\nEach letter, with all its versions, can be recovered with its own undo, on a sheet where they fit.\n\n') +
-                  'This is only asked once — after this, changing sheet trims straight away.\n\nContinue?';
+                  (modoCartaz && fora.chars.length < 2 ? '.\n\nThey can be recovered with undo, on a frame size where they fit.\n\n'
+                   : modoCartaz ? '.\n\nThey can be recovered with one undo, on a frame size where they fit.\n\n'
+                   : '.\n\nEach letter, with all its frames, can be recovered with its own undo, on a frame size where they fit.\n\n') +
+                  'This is only asked once — after this, changing frame size trims straight away.\n\nContinue?';
         if (!perguntar(msg)) {
             repor();
             updateArtboardBounds();
@@ -689,34 +696,44 @@ function setup() {
 // ficava fora da vista ou por baixo da barra de toque, onde não se lhe chega
 // (até 30/Nov estas coisas estavam na barra de cima). Agora desce até a folha
 // aberta caber inteira, com o cabeçalho por cima (26: 20 de altura e 6 de
-// distância, à escala da interface), as duas linhas da barra por baixo (50: 6,
-// 20, 4 e 20; era uma só, 26, até 7/Dez) e 13 de folga, entre a barra de cima e
+// distância, à escala da interface), as três linhas da barra por baixo (74: 6,
+// 20, 4, 20, 4 e 20; duas, 50, até à noite de 20/Dez, quando a grelha passou para
+// lá; uma só, 26, até 7/Dez) e a margem das janelas de folga (10; 13 até à noite
+// de 20/Dez), entre a barra de navegação e
 // o fundo da janela — no tablet, a barra de toque, que está sempre à vista (40,
 // a 14 do fundo; ver barraDeToque). A folha fica ao meio desse espaço, como
 // sempre; numa janela baixa, sobe só o que for preciso para a barra, que é mais
 // alta do que o cabeçalho, ficar também a 13 do fundo. Conta a folha onde ela
 // está mesmo: com um número ímpar de quadrículas, tem mais uma por baixo do
-// meio do que por cima (ver updateArtboardBounds). No tablet,
-// fica fora da coluna das notas da direita (a caixa das camadas em cima, a
-// legenda das guias e a miniatura em baixo, 120 + 13): o toque que lá cai é
-// das notas (sobreNotasDoCanto), e os botões da folha debaixo delas não
-// respondiam (no iPad mini ao alto, em F3 com a cor ligada, os cinco). No
-// computador não fazia falta. Só ao abrir: depois, o zoom é de quem desenha.
+// meio do que por cima (ver updateArtboardBounds). Fica entre as janelas dos
+// dois lados (desde 20/Dez, nos dois; até aí só no tablet ficava fora da coluna
+// das notas da direita, 120 + 13: o toque que lá cai é das notas
+// (sobreNotasDoCanto), e os botões da folha debaixo delas não respondiam, no
+// iPad mini ao alto, em F3 com a cor ligada, os cinco). Só ao abrir: depois, o
+// zoom é de quem desenha.
 // Nunca abaixo do mínimo do zoom.
 function ajustarZoomDeArranque() {
     var e = espacoDaFolha();
     var cabeV = (e.alto - 2 * e.folga - e.emCima - e.emBaixo) / artH;
-    var cabeH = (availableW - e.coluna - 2 * e.folga) / artW;
+    var cabeH = (availableW - 2 * e.folga) / artW;
     var cabe = Math.floor(Math.min(cabeV, cabeH));
     if (cabe < tileSize) tileSize = Math.max(ZOOM_MINIMO, cabe);
     centrarAFolha(panX);
 }
 
 // O espaço da folha, para as duas: as medidas de cima, à escala da interface.
+// Desde 21/Dez, de baixo da barra de navegação até cima da barra de baixo (ou,
+// no tablet, até cima da barra de toque, que fica por cima dela: ver
+// topoDaBarraDeToque); até aí, até à borda de baixo. Por cima da folha, o
+// cabeçalho (6 + 20); por baixo, a barra dela, numa linha só desde 21/Dez (6 +
+// 20; até aí, três: 74).
 function espacoDaFolha() {
-    var g = globalScale, fundo = ecraTatil ? height - (14 + 40) * g : height;
-    return { folga: MARGEM_DA_JANELA * g, emCima: 26 * g, emBaixo: 50 * g, fundo: fundo, alto: fundo - topBarHeight,
-             coluna: ecraTatil ? (LARGURA_BOTAO_MENU + MARGEM_DA_JANELA) * g : 0 };
+    var g = globalScale, baixo = topoDaBarraDeBaixo();
+    var fundo = ecraTatil ? baixo - (MARGEM_DA_JANELA + 40) * g : baixo;
+    // (Até 20/Dez, no tablet, levava também a coluna das notas da direita, 120 +
+    // 13: a vista ia até à borda direita. Desde então a vista pára antes da
+    // coluna da direita, nos dois: ver recuoDaDireita, no calculateLayout.)
+    return { folga: MARGEM_DA_JANELA * g, emCima: 26 * g, emBaixo: 26 * g, fundo: fundo, alto: fundo - topBarHeight };
 }
 
 // A folha nesse sítio, com o zoom que tiver: ao abrir, com a tecla C, com o Fit
@@ -728,8 +745,10 @@ function centrarAFolha(x) {
     var e = espacoDaFolha();
     var porCima = (GRID_CY - artOffsetY) * tileSize, porBaixo = artH * tileSize - porCima;
     var sobe = Math.min(porBaixo + e.emBaixo + e.folga - e.alto / 2, e.alto / 2 - e.folga - e.emCima - porCima);
-    panY = (e.fundo - height) / 2 - Math.max(0, sobe);
-    panX = ecraTatil ? -e.coluna / 2 : (x || 0);
+    // O meio do espaço é o da vista (ver calculateLayout) mais metade do que a
+    // barra de toque lhe tira, no tablet.
+    panY = (e.fundo - topoDaBarraDeBaixo()) / 2 - Math.max(0, sobe);
+    panX = ecraTatil ? 0 : (x || 0);
     calculateLayout();
 }
 
@@ -1134,28 +1153,44 @@ function calculateLayout() {
     // sobravam 24 px de folga — o intervalo nunca chegava ao mínimo, ficava
     // preso nos 35. Derivado, a folga é consumida primeiro e só depois é que
     // a interface inteira encolhe.
-    // Conta a mais comprida das duas linhas, a da paleta e a das ferramentas.
-    // De 28 a 30/Nov, com o controlo Guides e o Flip nela, a das ferramentas
-    // acabava depois da paleta (a 1082, à escala 1) e a interface encolhia
-    // abaixo de 1183 px; desde que eles passaram para a barra por baixo das
-    // folhas, acaba antes dela (a 857 e, desde 8/Dez, com a lupa no lugar da
-    // barra do zoom e sem a grelha e os centros, a 542) e a largura ideal volta
-    // a 1136 (992 + 11 + 120 + 13).
-    var nModulos = (typeof modules !== 'undefined' && modules.length) ? modules.length : 22;
-    var fimDaPaleta = 30 + (nModulos - 1) * 45 + 34 / 2;
-    var maisComprida = max(fimDaPaleta, fimDaLinhaDasFerramentas());
-    var idealTotalWidth = maisComprida + 11 + LARGURA_BOTAO_MENU + MARGEM_DA_JANELA;   // linha · intervalo · menu · margem
+    // Desde a noite de 20/Dez, sem barra de cima, conta o que tem de caber lado a
+    // lado em cima: as janelas dos dois lados, com 10 de cada lado delas, e entre
+    // elas a barra de navegação, só com os quatro botões (170): a interface só
+    // encolhe abaixo de 470 px (535 com as medidas de antes do corte de luz, nessa
+    // noite: 13 por fora, janelas de 146 e a navegação com 191). De manhã contava a barra de cima, que acabava 11
+    // depois da folha (a 609, à escala 1), e a de navegação ao lado: 826 px. Até
+    // 18/Dez contava também a linha da paleta, a mais comprida de todas (acabava
+    // a 992), e a interface encolhia abaixo de 1136 px (992 + 11 + 120 + 13);
+    // depois, a mais comprida das duas linhas da barra (a dos modos, que acaba a
+    // 598) com o Export e o Projects na ponta: 753 px (731 até a barra de cima ser
+    // uma janela, na noite de 18/Dez).
+    var idealTotalWidth = 2 * (MARGEM_DA_JANELA + LARGURA_DAS_JANELAS + MARGEM_DA_JANELA) +   // as janelas dos dois lados
+                          LARGURA_DA_NAVEGACAO;                                               // e a barra de navegação ao meio
     globalScale = min(1.0, width / idealTotalWidth);
 
-    // A barra acaba a 13 da última linha, como começa a 13 da borda de cima
-    // (ver LINHA_MODULOS; até 1/Dez, 160, com 18 em cima e em baixo).
-    topBarHeight = (LINHA_MODULOS + 34 / 2 + MARGEM_DA_JANELA) * globalScale;
+    // A borda de baixo da barra de navegação, 10 abaixo da linha dela (ver
+    // LINHA_DA_NAVEGACAO): 60 (69 antes do corte de luz da noite de 20/Dez). As folhas centram-se por baixo dela. Até à noite de
+    // 20/Dez era a da barra de cima, também a 69, e as janelas começavam 13 abaixo
+    // dela; desde então sobem até 13 da borda de cima, ao lado da barra de
+    // navegação. Com duas linhas (até 20/Dez), 114; até à noite de 18/Dez, 105 (a
+    // faixa acabava 13 abaixo da última linha); até 18/Dez, com a linha dos
+    // módulos, 150; até 1/Dez, 160, com 18 em cima e em baixo.
+    topBarHeight = (LINHA_DA_NAVEGACAO + CAIXA_DAS_JANELAS / 2 + MARGEM_DOS_MODULOS) * globalScale;
 
-    sidebarWidth = 150 * globalScale;
-    availableW = width - sidebarWidth;
-    availableH = height - topBarHeight;
+    // Os recuos da vista, à esquerda e à direita: as folhas centram-se entre as
+    // janelas dos dois lados (as dos módulos e das ferramentas, e a das letras),
+    // com a margem das janelas de cada lado delas, e por isso a meio do ecrã. Até 20/Dez, com as
+    // janelas todas à esquerda, havia só o da esquerda, de 150 (a largura da
+    // barra lateral, que até 18/Dez tapava a prancheta). As janelas flutuam por
+    // cima da prancheta, que vai até às bordas.
+    recuoDaVista = recuoDaDireita = (MARGEM_DA_JANELA + LARGURA_DAS_JANELAS + MARGEM_DA_JANELA) * globalScale;
+    availableW = width - recuoDaVista - recuoDaDireita;
+    // Em baixo, a barra de baixo (desde 21/Dez; ver A BARRA DE BAIXO), da altura
+    // da de navegação: as folhas centram-se entre as duas. Até aí, a vista ia até
+    // à borda de baixo.
+    availableH = height - topBarHeight - alturaDaBarraDeBaixo();
 
-    centerX = sidebarWidth + availableW / 2 + panX;
+    centerX = recuoDaVista + availableW / 2 + panX;
     centerY = topBarHeight + availableH / 2 + panY;
 }
 
@@ -1165,7 +1200,12 @@ function calculateLayout() {
 // botões (Export, Projects), a paleta, as ferramentas e as peças tapadas pelo
 // menu acendiam-se ao passar. Durante este frame o ponteiro fica longe de tudo;
 // volta no fim, para os cliques e o resto. A meio do arrasto da lupa também: ele
-// vai por cima da lista das letras e das barras, e nada lá se acende.
+// vai por cima da lista das letras e das barras, e nada lá se acende. E com a
+// avaliação, o portão ou o ecrã de abertura por cima de tudo (ver
+// interfaceBloqueada): os botões das janelas acendiam-se e mostravam a dica por
+// baixo do véu, também com o botão do rato em baixo num botão da avaliação
+// (22/Dez). Nenhum gesto fica a meio: a avaliação só abre sem nada em curso (ver
+// verificarAvaliacao), e o portão e o ecrã de abertura vêm antes de tudo.
 function draw() {
     // A página dos projectos tapa a ferramenta toda: por baixo dela não se
     // desenha nada (poupa a bateria), a não ser o Guide aberto por cima dela.
@@ -1173,10 +1213,14 @@ function draw() {
     if (overlayProjectos) { if (guideNaPagina) desenharGuideNaPagina(); return; }
     acompanharDensidadeDoEcra();   // antes de tudo: mudar a densidade limpa o canvas
     if (zCarregado && zCarregado.largado && !arrastoDoZoom) largarOZ();   // o Z largou-se antes do rato
-    if (!ratoSobreMenu() && !arrastoDoZoom) { desenharFrame(); return; }
-    var mx = mouseX, my = mouseY;
+    if (!ratoSobreMenu() && !arrastoDoZoom && !interfaceBloqueada() && !showShortcutsModal) { desenharFrame(); return; }
+    // Com o Guide aberto (desde 23/Dez, uma janela sem véu: ver O GUIDE COMO
+    // JANELA), o resto também se desenha sem ponteiro, e só ele o tem: nada do
+    // que está à vista por baixo se acende. Com a avaliação por cima, nem ele.
+    var mx = mouseX, my = mouseY, bloqueada = interfaceBloqueada();
     mouseX = -100000; mouseY = -100000;
-    try { desenharFrame(); } finally { mouseX = mx; mouseY = my; }
+    try { desenharFrame(); if (bloqueada) drawShortcutsModal(); } finally { mouseX = mx; mouseY = my; }
+    if (!bloqueada) drawShortcutsModal();
 }
 
 function desenharFrame() {
@@ -1204,8 +1248,8 @@ function desenharFrame() {
     }
 
     if (!showAlphabetPreview && !telaPorEscolher && selectionBox.active) {
-        selectionBox.currentX = max(sidebarWidth, min(width, mouseX));
-        selectionBox.currentY = max(topBarHeight, min(height, mouseY));
+        selectionBox.currentX = max(0, min(width, mouseX));
+        selectionBox.currentY = max(0, min(height, mouseY));
 
         var minX = min(selectionBox.startX, selectionBox.currentX);
         var maxX = max(selectionBox.startX, selectionBox.currentX);
@@ -1243,9 +1287,8 @@ function desenharFrame() {
         cursor(ARROW);               // sem tela (ou tapada) não há fantasma nem contornos
     } else {
         // O nome de cada versão, o interruptor e o «+», por cima de cada
-        // folha, e a barra por baixo dela: as guias, os dois centros, o «Colour»,
-        // a Print list, a contagem e o Flip (no cartaz, sem as guias e com os
-        // centros por cima do «Colour»). Antes da caixa da
+        // folha, e a barra por baixo dela: o «Colour», o Flip, a contagem e a
+        // Print list (até 21/Dez, também as guias e os dois centros). Antes da caixa da
         // selecção: o punho de rotação pode cair em cima de um cabeçalho ou de
         // uma barra por baixo de uma folha, e ganha-lhes (também no clique).
         // Por baixo das barras da interface, que são opacas. Nas folhas que não
@@ -1262,7 +1305,7 @@ function desenharFrame() {
     drawUI();
     desenharBarraDeToque();
 
-    drawShortcutsModal();
+    // (O Guide desenha-se depois de tudo, no draw: ver O GUIDE COMO JANELA.)
     drawWordPreview();
 
     // As notas e as dicas da prancheta são da folha aberta: com a Preview
@@ -1273,16 +1316,23 @@ function desenharFrame() {
     verificarAvaliacao();
     acompanharResolucaoDosModulos();
     desenharAvisoRecuperado();
+
+    // O menu aberto na barra de baixo (ou o do Preview, ao lado da janela das
+    // letras), por cima de tudo: da Preview alphabet, da faixa da Preview
+    // word e da barra de toque, que também se abrem por cima dela, e das notas,
+    // também a do trabalho devolvido e a da demo, que ficam no mesmo sítio e
+    // tapavam a dica dele (ver OS MENUS DA BARRA DE BAIXO).
+    desenharMenuDaBarra();
 }
 
-// A régua da letra de referência, a Print list aberta, a caixa das camadas, a
-// legenda das guias e as dicas, por cima da interface. A contagem dos módulos
-// e o botão da Print list estão, desde 7/Dez, na barra por baixo de cada folha
-// (ver desenharRodapesDasFolhas).
+// A régua da letra de referência, a Print list aberta, a caixa das camadas e
+// as dicas, por cima da interface. A contagem dos módulos e o botão da Print
+// list estão, desde 7/Dez, na barra por baixo de cada folha (ver
+// desenharRodapesDasFolhas). A legenda das guias saiu a 22/Dez: os nomes
+// aparecem ao lado delas, na folha aberta (ver desenharNomesDasGuias).
 function desenharNotasDaPrancheta() {
     desenharReguaReferencia();
     desenharCamadas();           // no canto de cima, com a cor ligada na folha aberta
-    desenharLegendaDasGuias();   // por cima da miniatura da letra, com as guias à vista
     desenharListaImpressao();    // ao lado do botão dela, só no Letterpress
     // A seguir, as dicas, por cima de tudo o que é do canvas: desenhadas junto
     // do fantasma, as notas, a faixa da palavra e a barra de baixo
@@ -1308,12 +1358,14 @@ function handleInteraction() {
     if (showShortcutsModal) return;
     if (sobreFaixaPreview()) return;
     if (sobreBarraDeToque()) return;
-    // A Print list aberta, a caixa das camadas e a legenda das guias são
-    // interface: nada se pinta nem apaga por baixo delas.
-    if (sobreListaImpressao() || sobreCamadas() || sobreLegendaDasGuias()) return;
+    // A barra de cima, a Print list aberta, a caixa das camadas, as duas
+    // janelas da esquerda (a das letras e a dos módulos) e o Guide e o
+    // pragmatipo.pt são interface: nada se pinta nem apaga por baixo deles (até
+    // 22/Dez, também a legenda das guias).
+    if (sobreBarraDeCima() || sobreListaImpressao() || sobreCamadas() || sobreJanelasEm(mouseX, mouseY)) return;
     // Nem por baixo dos controlos das folhas: o cabeçalho de cada versão (o
-    // nome, o interruptor, o «+»…) e a barra por baixo de cada folha (as
-    // guias, o «Colour», a contagem, a Print list e o Flip).
+    // nome, o interruptor, o «+»…) e a barra por baixo de cada folha (o
+    // «Colour», o Flip, a contagem e a Print list).
     if (sobreControlosDasFolhas(mouseX, mouseY)) return;
     // Dois dedos são zoom, não desenho — nem o dedo que fica depois de um sair.
     if (toque.gesto || toque.aguardarLevantar) return;
@@ -1346,14 +1398,14 @@ function handleInteraction() {
         if (primeiroDoToque && (toque.x0 !== mouseX || toque.y0 !== mouseY)) {
             var mxAgora = mouseX, myAgora = mouseY;
             mouseX = toque.x0; mouseY = toque.y0;     // onde o dedo pousou
-            if (mouseX > sidebarWidth && mouseY > topBarHeight) {
+            if (!sobreBarraDeCimaEm(mouseX, mouseY) && !sobreJanelasEm(mouseX, mouseY)) {
                 if (selectedModule >= 0 && !selectionBox.active && !isDraggingSelection) attemptSetTile(selectedModule);
                 else if (selectedModule == -1 && !selectionBox.active && !isDraggingSelection) attemptDeleteTile();
             }
             mouseX = mxAgora; mouseY = myAgora;
         }
 
-        if (mouseX > sidebarWidth && mouseY > topBarHeight) {
+        if (!sobreBarraDeCima()) {
             if (selectedModule >= 0 && !selectionBox.active && !isDraggingSelection) {
                 // Ao levantar, a peça vai para onde o fantasma foi visto no
                 // último frame, não para o ponto exacto da saída do dedo — que
@@ -1467,6 +1519,10 @@ function mousePressed(evento) {
         suppressDrawUntilRelease = true;   // este clique fecha, não desenha
         return;
     }
+    // Um menu da barra de baixo ou o do Preview também (desde 21/Dez à tarde): um
+    // clique nele escolhe, e fora dele fecha-o, menos nos botões com menu, que o
+    // fecham ou abrem outro mais abaixo (ver cliqueComOMenuDaBarra).
+    if (menuDaBarra && cliqueComOMenuDaBarra(evento)) return false;
     // O botão direito é só do menu (aoMenuDeContexto, que escolhe a peça e o
     // abre, seja qual for a ordem dos eventos do browser). Aqui não faz nada:
     // antes reescrevia o Shift e o Option de um arrasto em curso, deslocava a
@@ -1493,15 +1549,24 @@ function mousePressed(evento) {
     shiftNoClique = evento ? !!evento.shiftKey : keyIsDown(SHIFT);
     // No toque não há tecla Shift: o botão Shift da barra de baixo faz as vezes dela,
     // só no canvas — na lista, a letra de referência fixa-se com toque longo.
-    if (modoJuntar && mouseX > sidebarWidth && mouseY > topBarHeight) shiftNoClique = true;
+    if (modoJuntar && !sobreBarraDeCima() && !sobreJanelasEm(mouseX, mouseY)) shiftNoClique = true;
     cliqueRepetido = evento ? evento.detail > 1 : false;
     // A ferramenta Mão (e o Espaço) só desloca a prancheta se o arrasto
-    // começar nela. Começando na barra lateral ou na de cima, arrastar a
-    // lista das letras com o dedo movia a prancheta por baixo da interface.
-    arrastoComecouNaTela = !showShortcutsModal && mouseX > sidebarWidth && mouseY > topBarHeight &&
+    // começar nela. Começando na barra de cima ou numa janela (estão nas notas
+    // do canto), arrastar a lista das letras com o dedo movia a prancheta por
+    // baixo da interface.
+    arrastoComecouNaTela = !showShortcutsModal && !sobreBarraDeCima() &&
                            !(showWordPreview && sobreFaixaPreview()) && !sobreBarraDeToque() &&
                            !sobreNotasDoCanto(mouseX, mouseY);
     panUltimoX = mouseX; panUltimoY = mouseY;
+    // Com o Guide aberto, o clique é dele: uma categoria, um botão ou, fora da
+    // janela, o que o fecha. Nada do que está à vista por baixo reage (desde
+    // 23/Dez o Guide é uma janela sem véu: ver O GUIDE COMO JANELA; até aí, só
+    // mais abaixo, depois das janelas, que o véu tapava).
+    if (showShortcutsModal) {
+        if (mouseButton === LEFT) cliqueNoGuide();
+        return;
+    }
     if (cliqueNaBarraDeToque()) return false;
     // A Print list aberta é interface, nunca prancheta: o clique fica nela e
     // não faz nada, nem um arrasto que parta dela pinta ou apaga por baixo
@@ -1512,9 +1577,23 @@ function mousePressed(evento) {
     // Só um carregar de rato a sério pode começar a mudar uma camada de sítio
     // (no toque, este clique chega ao levantar, sem arrasto a seguir).
     if (mouseButton === LEFT && cliqueNasCamadas(!!evento && !eToque(evento), evento)) return false;
-    // A legenda das guias também: o clique (ou o toque) fica nela, e nem ele
-    // nem um arrasto que parta dela pintam, apagam ou escolhem por baixo.
-    if (mouseButton === LEFT && sobreLegendaDasGuias()) { suppressDrawUntilRelease = true; return false; }
+    // E a janela dos módulos, com o Fill / Dot e os módulos (desde 18/Dez; até
+    // aí estavam na barra de cima): ver cliqueNaJanelaDosModulos. E a das
+    // ferramentas (desde 20/Dez; até aí, a segunda linha da barra de cima), com o
+    // Letterpress / Free na primeira linha (desde 21/Dez; nessa manhã na última; de
+    // 20 a 21/Dez numa janela dele, e até aí o primeiro controlo da barra de
+    // cima): ver
+    // cliqueNaJanelaDasFerramentas. E a barra de baixo, com a grelha, as guias e
+    // os centros (desde 21/Dez; até aí, na barra por baixo de cada folha): ver
+    // cliqueNaBarraDeBaixo.
+    if (mouseButton === LEFT && cliqueNaJanelaDosModulos()) return false;
+    if (mouseButton === LEFT && cliqueNaJanelaDasFerramentas()) return false;
+    if (mouseButton === LEFT && cliqueNaBarraDeBaixo()) return false;
+    // E a miniatura da letra, no canto de baixo à esquerda, que não tem botões
+    // (revisão de 22/Dez): com o Move / select, um clique nela escolhia e
+    // arrastava a peça tapada por ela, ou tirava a selecção; e um arrasto que
+    // partisse dela, com um módulo na mão, pintava ao entrar na folha.
+    if (mouseButton === LEFT && sobreReguaEm(mouseX, mouseY)) { suppressDrawUntilRelease = true; arrastoComecouNaTela = false; return false; }
     // Lido do evento, como o Shift: o keyIsDown(ALT) não é de fiar, porque o
     // Option no macOS não gera keydown repetido enquanto se arrasta.
     altNoClique = evento ? !!evento.altKey : false;
@@ -1539,38 +1618,32 @@ function mousePressed(evento) {
             return;
         }
 
-        if (showShortcutsModal) { cliqueNoGuide(); return; }
-
-        if (mouseY < topBarHeight) {
+        if (sobreBarraDeCima()) {
+            // A barra de navegação (com o pragmatipo.pt, o Projects, o Guide e o
+            // Export, desde 20/Dez; até à noite desse dia, também a barra de cima).
+            // Como nas janelas: nem o clique nem um arrasto que parta dela pintam
+            // ou apagam na prancheta, que está à volta dela.
+            suppressDrawUntilRelease = true;
             checkTopBarClick();
         }
-        else if (mouseX < sidebarWidth) {
-            if (mouseX > btnAtalhos.x - btnAtalhos.w / 2 && mouseX < btnAtalhos.x + btnAtalhos.w / 2 && mouseY > btnAtalhos.y - btnAtalhos.h / 2 && mouseY < btnAtalhos.y + btnAtalhos.h / 2) {
-                abrirManual();
-                return;
-            }
-            if (mouseX > btnHome.x - btnHome.w / 2 && mouseX < btnHome.x + btnHome.w / 2 && mouseY > btnHome.y - btnHome.h / 2 && mouseY < btnHome.y + btnHome.h / 2) {
-                // No toque só ao levantar, e sem arrasto: o botão ocupa a largura
-                // da barra, encostado ao fundo, e um dedo a rolar a lista ou um
-                // gesto vindo de baixo fechava a sessão sem querer.
-                if (toque.ativo) toque.sair = true;
-                else goToSite();
-                return;
-            }
+        else if (sobreJanelaDasLetras()) {
+            // A janela das letras (até 18/Dez, a barra lateral). O clique fica
+            // nela: nem ele nem um arrasto que parta dela pintam, apagam,
+            // escolhem ou deslocam a prancheta, que agora está à volta (como na
+            // janela dos módulos; com a barra lateral, um arrasto que saísse dela
+            // para a folha pintava ou apagava). O Guide e o pragmatipo.pt, que
+            // ficaram por baixo dela de 18 a 20/Dez, estão na barra de navegação.
+            suppressDrawUntilRelease = true;
+            arrastoComecouNaTela = false;
             var sm = getSeletorModo();
             if (mouseX > sm.x - sm.w / 2 && mouseX < sm.x + sm.w / 2 &&
                 mouseY > sm.y - sm.h / 2 && mouseY < sm.y + sm.h / 2) {
-                definirModoCartaz(mouseX > sm.x);   // metade esquerda = alfabeto
+                fazerNaPilula(mouseX > sm.x ? 'modoCartaz' : 'modoAlfabeto');   // metade esquerda = alfabeto
                 return;
             }
-            if (btnPreview.visivel && naParteAVista(btnPreview)) {
-                if (showWordPreview) fecharPreview(); else abrirPreview();
-                return;
-            }
-            if (btnPreviewAlfabeto.visivel && naParteAVista(btnPreviewAlfabeto)) {
-                if (showAlphabetPreview) fecharPreviewAlfabeto(); else abrirPreviewAlfabeto();
-                return;
-            }
+            // O botão Preview, por baixo dele (só no alfabeto): abre e fecha o menu.
+            var pv = pilulaDaPreview(), naPreview = pv && parteDaPilulaEm([pv], mouseX, mouseY);
+            if (naPreview) { fazerNaPilula(naPreview.parte.tipo, pv); return; }
             checkSidebarClick();
         }
         else {
@@ -1629,7 +1702,7 @@ function mousePressed(evento) {
                     // histórico à primeira rotação que mude o desenho
                     // (mouseDragged, ou o R a meio: ver rodarSelecao):
                     // carregar e largar sem rodar não gasta nada.
-                    snapshotAntesDoPunho = JSON.parse(JSON.stringify(placedObjects));
+                    snapshotAntesDoPunho = fotografiaDoDesenho();
                     return;
                 }
             }
@@ -1647,10 +1720,9 @@ function mousePressed(evento) {
 
             // VERSÕES E BARRAS DAS FOLHAS: um controlo do cabeçalho
             // (interruptor, «+», duplicar, apagar), o nome, a folha de outra
-            // versão, ou um controlo da barra por baixo de uma folha (a pílula
-            // das guias, os centros, o «Colour», a Print list, o Flip; num cartaz,
-            // sem as guias). Este clique só faz isso: não pousa, não apaga e não
-            // abre caixa de selecção — o handleInteraction pousava no frame
+            // versão, ou um controlo da barra por baixo de uma folha (o «Colour»,
+            // a Print list, o Flip). Este clique só faz isso: não pousa, não apaga e
+            // não abre caixa de selecção — o handleInteraction pousava no frame
             // seguinte, na versão acabada de abrir (com a borracha, apagava).
             // O 2.º clique de um duplo clique que começou aqui também não pousa
             // nem apaga: o primeiro pode ter aberto a folha que está debaixo do
@@ -1725,7 +1797,7 @@ function mousePressed(evento) {
                         // peças saírem do tabuleiro para acompanharem o rato. Se
                         // fosse tirada ao largar, guardava o tabuleiro sem elas
                         // e o undo fazia-as desaparecer em vez de as repor.
-                        snapshotAntesDoArrasto = JSON.parse(JSON.stringify(placedObjects));
+                        snapshotAntesDoArrasto = fotografiaDoDesenho();
                         isDraggingSelection = true; dragStartGrid = { x: gX, y: gY }; currentRotation = 0;
                         dragOriginals = JSON.parse(JSON.stringify(selectedObjects));
                         dragOrigemIntacta = JSON.parse(JSON.stringify(selectedObjects));
@@ -3186,7 +3258,7 @@ function apagarCamadas(ns) {
                             (quantas === 1 ? (uma ? 'Its module is deleted with it' : 'The module in them is deleted with them')
                                            : (uma ? 'Its ' + quantas + ' modules are deleted with it'
                                                   : 'The ' + quantas + ' modules in them are deleted with them')) +
-                            (versoes.length > 1 ? ', in every version' : '') + '.' +
+                            (versoes.length > 1 ? ', in every frame' : '') + '.' +
                             (depois ? (uma ? ' The layers after it move back one number.' : ' The layers after them move back.') : ''));
         // O diálogo abre-se dentro do mousedown e engole o mouseup (ver o
         // apagarVersao): acaba aqui.
@@ -5319,6 +5391,14 @@ function papelA() {
 // O SVG do cartaz sai cortado às peças, por isso o que conta para caber no
 // papel é o tamanho do desenho, não o sítio: quem fica dentro da linha cabe.
 var rotuloDoPapelA = null;   // a caixa do nome do papel A na folha aberta, neste frame (ou null)
+// O nome do papel A («Printing area · A4 · 210 × 297 mm») só com o menu Frame
+// aberto, onde a Printing area se liga (pedido do Ângelo, 22/Dez: «a mesma
+// lógica» dos nomes das guias com o menu Guides): fechado o menu, a área fica
+// e o nome sai. Até aí via-se sempre, na folha aberta.
+function nomeDoPapelAAVista() {
+    return menuDaBarra === 'folha' && !telaPorEscolher && !showShortcutsModal &&
+           !showAlphabetPreview && !interfaceBloqueada();
+}
 function desenharPapelA(gridStartX, gridStartY, semRotulo) {
     var a = papelA();
     var fw = artW * tileSize, fh = artH * tileSize;
@@ -5354,11 +5434,10 @@ function desenharPapelA(gridStartX, gridStartY, semRotulo) {
 }
 
 // As guias em todas as folhas da letra aberta (pedido do Ângelo, 28/Nov), só
-// dentro de cada uma: cada folha recorta as suas. Só as linhas: os nomes estão
-// na legenda do canto, por cima da miniatura da letra (desenharLegendaDasGuias),
-// e por isso não fogem de nada dentro das folhas. Por cima da grelha e do papel
-// A; as peças, os eixos da simetria, os cabeçalhos e as barras ficam-lhes por
-// cima.
+// dentro de cada uma: cada folha recorta as suas. Só as linhas: os nomes vêm à
+// parte, só na folha aberta e só com o menu Guides aberto (ver
+// desenharNomesDasGuias). Por cima da grelha e do papel A; as peças, os eixos
+// da simetria, os cabeçalhos e as barras ficam-lhes por cima.
 function desenharGuiasNasFolhas(versoes) {
     var folhas = folhasDaPrancheta(versoes);
     push();
@@ -5384,6 +5463,93 @@ function desenharGuiasNasFolhas(versoes) {
             stroke(c[0], c[1], c[2]); line(x, f.y, x, f.y + f.h);
         }
         pop();   // tira o recorte e o tracejado
+    }
+    pop();
+}
+
+// Os nomes das guias, ao lado de cada uma (pedidos do Ângelo, 22/Dez):
+// - todos, na folha aberta, só com o menu Guides aberto e as Type guides à
+//   vista («apareçam só quando eu tenho o drop up aberto e as type guides
+//   visible»; fechado o menu, as guias ficam e os nomes saem, para se ver a
+//   causa e o efeito);
+// - a arrastar uma guia, só o dela, na folha onde se arrasta («Enquanto eu mexo
+//   na baseline, pode aparecer o nome dela»), desde que ela começa a andar (um
+//   clique, que noutra versão a abre, não o faz piscar) até a largar.
+// Ele escolheu-os ao lado das guias, e não numa caixa junto ao menu. De 28/Nov
+// a 22/Dez estavam numa legenda no canto de baixo à direita, que numa janela
+// baixa, ou com a caixa das camadas, ficava sem lugar e não voltava; até 28/Nov
+// estavam ao lado das guias, como agora. Com a letra dos outros nomes da folha
+// (o do papel A e os da simetria: 9), na cor da guia, e por baixo das peças,
+// como eles. Os das guias deitadas à esquerda da parte da folha à vista (à
+// direita das janelas da esquerda), por cima da linha, ou por baixo dela se não
+// couberem por cima; os da Left e da Right no topo da parte à vista, à direita
+// da linha. Fogem uns dos outros (os das deitadas para a direita, os das
+// verticais para baixo), e o da simetria vertical foge deles. Do nome do papel
+// A não precisam: só se vê com o menu Frame aberto, e com um menu aberto um
+// clique só o fecha, por isso nunca há uma guia em arrasto. Só os que cabem na
+// folha. Só se desenham: um clique num deles é um clique na folha, como no do
+// papel A.
+var nomesDasGuiasNaFolha = [];   // as caixas dos nomes à vista neste frame: { x, y, w, h }
+function nomesDasGuiasAVista() {
+    return showGuides && !modoCartaz && menuDaBarra === 'guias' && !telaPorEscolher &&
+           !showShortcutsModal && !showAlphabetPreview && !interfaceBloqueada();
+}
+function nomeDaGuiaArrastadaAVista() {
+    return !!draggedGuide && !!guiaArrastoDesde && guiaArrastoDesde.mexeu && showGuides && !modoCartaz &&
+           !telaPorEscolher && !showShortcutsModal && !showAlphabetPreview && !interfaceBloqueada();
+}
+function desenharNomesDasGuias(geo) {
+    nomesDasGuiasNaFolha = [];
+    var f = null, quais = null;
+    if (nomesDasGuiasAVista()) {
+        f = folhasDaPrancheta(geo).filter(function (fl) { return fl.ativa; })[0];
+        quais = ORDEM_GUIAS_Y.concat(ORDEM_GUIAS_X);
+    } else if (nomeDaGuiaArrastadaAVista()) {
+        f = folhaDaGuiaArrastada();
+        quais = [draggedGuide];
+    }
+    if (!f) return;
+    var nomes = nomesDasGuiasNaFolha, x1 = f.x + f.w, y1 = f.y + f.h;
+    var esq = max(f.x, direitaDasJanelasDaEsquerda()), cima = max(f.y, topBarHeight);
+    var H = 11, folga = 2, i, k, t, w, c, y, x, p, cor;
+    function quemBate(caixa) {
+        return nomes.filter(function (b) {
+            return caixa.x < b.x + b.w && caixa.x + caixa.w > b.x && caixa.y < b.y + b.h && caixa.y + caixa.h > b.y;
+        });
+    }
+    // Um lugar à altura yc: à esquerda, ou à direita do que lá estiver; ou null.
+    function lugarAoLado(yc) {
+        if (yc < cima || yc + H > y1) return null;
+        var caixa = { x: esq + 4, y: yc, w: w, h: H }, bate, volta;
+        for (volta = 0; volta < 4 && (bate = quemBate(caixa)).length; volta++) {
+            caixa.x = Math.max.apply(null, bate.map(function (b) { return b.x + b.w; })) + 6;
+        }
+        return !quemBate(caixa).length && caixa.x + w <= x1 - 3 ? caixa : null;
+    }
+    function escrever(caixa) {
+        cor = CORES_DAS_GUIAS[k];
+        fill(cor[0], cor[1], cor[2]);
+        text(t, caixa.x, caixa.y + H);
+        nomes.push(caixa);
+    }
+    push();
+    noStroke(); textSize(9); textStyle(NORMAL); textAlign(LEFT, BOTTOM);
+    for (i = 0; i < ORDEM_GUIAS_Y.length; i++) {
+        k = ORDEM_GUIAS_Y[i];
+        if (quais.indexOf(k) < 0) continue;
+        t = NOMES_DAS_GUIAS[k]; w = textWidth(t); y = yDaGuia(f, k);
+        if (y < cima || y > y1) continue;               // a guia não está à vista
+        c = lugarAoLado(y - folga - H) || lugarAoLado(y + folga);   // por cima da linha; senão, por baixo
+        if (c) escrever(c);
+    }
+    for (i = 0; i < ORDEM_GUIAS_X.length; i++) {
+        k = ORDEM_GUIAS_X[i];
+        if (quais.indexOf(k) < 0) continue;
+        t = NOMES_DAS_GUIAS[k]; w = textWidth(t); x = xDaGuia(f, k);
+        if (x < esq || x > x1) continue;
+        p = fugirDosControlosDasFolhas(nomes, x + 4, cima + 4, w, H);
+        c = { x: p.x, y: p.y, w: w, h: H };
+        if (c.x + w <= x1 - 3 && c.y + H <= y1 - 3) escrever(c);
     }
     pop();
 }
@@ -5433,9 +5599,9 @@ function drawGrid() {
             var dotSize = tileSize * (5.811 / 15);
 
             // Limitado visualmente às fronteiras do Artboard ativo E ao ecrã (otimização de FPS)
-            var startI = max(0, Math.floor((sidebarWidth - gridStartX) / tileSize));
+            var startI = max(0, Math.floor(-gridStartX / tileSize));
             var endI = min(artW, Math.ceil((width - gridStartX) / tileSize));
-            var startJ = max(0, Math.floor((topBarHeight - gridStartY) / tileSize));
+            var startJ = max(0, Math.floor(-gridStartY / tileSize));
             var endJ = min(artH, Math.ceil((height - gridStartY) / tileSize));
 
             for (var i = startI; i < endI; i++) {
@@ -5449,9 +5615,10 @@ function drawGrid() {
         pop();
     }
 
-    // 1b. Papel A, no alfabeto e no cartaz. Liga-se no controlo da folha.
+    // 1b. Papel A, no alfabeto e no cartaz. Liga-se no menu Frame, e o nome
+    // dele só se vê com esse menu aberto (ver nomeDoPapelAAVista).
     rotuloDoPapelA = null;
-    if (showPapelA) desenharPapelA(gridStartX, gridStartY);
+    if (showPapelA) desenharPapelA(gridStartX, gridStartY, !nomeDoPapelAAVista());
 
     // Com mais de uma versão, contorno verde na ativa — o mesmo verde da letra
     // aberta na barra lateral —, por cima da grelha fina, que o tapava.
@@ -5461,9 +5628,11 @@ function drawGrid() {
     }
 
     // 2. GUIAS TIPOGRÁFICAS E LATERAIS, em todas as folhas da letra e só dentro
-    // de cada uma (ver desenharGuiasNasFolhas). Sem nomes: estão na legenda do
-    // canto (ver desenharLegendaDasGuias).
+    // de cada uma (ver desenharGuiasNasFolhas). Os nomes, na aberta com o menu
+    // Guides aberto, e o da guia em arrasto, na folha dela (ver
+    // desenharNomesDasGuias).
     if (showGuides && !modoCartaz) desenharGuiasNasFolhas(versoes);
+    desenharNomesDasGuias(versoes);
 
     // Os centros. Há um par de botões por baixo de cada folha (desde 8/Dez), e por
     // isso as linhas vêem-se em todas, no meio de cada uma. Só dentro das folhas
@@ -5490,14 +5659,14 @@ function drawGrid() {
         drawingContext.setLineDash([]);
         noStroke(); fill(255, 50, 50, 180); textSize(9);
         // Os rótulos também, ao pé do eixo, na parte da folha à vista: o vertical
-        // em cima, à direita do eixo, e por baixo do nome do papel A se lhe cair
-        // em cima; o horizontal à direita, por cima do eixo. Só se couberem na
+        // em cima, à direita do eixo, e por baixo do nome do papel A ou dos nomes
+        // das guias se lhes cair em cima; o horizontal à direita, por cima do eixo. Só se couberem na
         // folha. Os controlos das folhas ficam fora dela, como o «No mirror» fica
         // dentro.
         var vCima = max(gridStartY, topBarHeight), vDireita = min(gridEndX, width), twSim;
         if (isMirrorModeV) {
             twSim = textWidth("Vertical symmetry");
-            var ySim = fugirDosControlosDasFolhas(rotuloDoPapelA ? [rotuloDoPapelA] : [], centerX + 10, vCima + 10, twSim, 11).y;
+            var ySim = fugirDosControlosDasFolhas((rotuloDoPapelA ? [rotuloDoPapelA] : []).concat(nomesDasGuiasNaFolha), centerX + 10, vCima + 10, twSim, 11).y;
             if (centerX + 10 + twSim <= gridEndX - 3 && ySim + 11 <= gridEndY - 3) {
                 textAlign(LEFT, TOP); text("Vertical symmetry", centerX + 10, ySim);
             }
@@ -5523,8 +5692,9 @@ function drawGrid() {
             if (semEspelhoH) rect(gridStartX, gridEndY - tileSize, gridPixW, tileSize);
             fill(255, 50, 50, 180); textSize(9);
             // Ao longo da coluna, de cima para baixo, a partir do topo à vista;
-            // na linha, a partir da esquerda à vista. Só se esse ponto for da folha.
-            var yNoMirror = max(gridStartY, topBarHeight) + 10, xNoMirror = max(gridStartX, sidebarWidth) + 10;
+            // na linha, a partir da esquerda à vista (à direita das janelas da
+            // esquerda). Só se esse ponto for da folha.
+            var yNoMirror = max(gridStartY, topBarHeight) + 10, xNoMirror = max(gridStartX, direitaDasJanelasDaEsquerda()) + 10;
             if (semEspelhoV && yNoMirror < gridEndY) {
                 push();
                 translate(gridEndX - tileSize / 2, yNoMirror);
@@ -5563,9 +5733,31 @@ var passoDoPunho = null;             // o passo que o punho guardou neste gesto,
 // que o estado atual já não é aquele a que se quer voltar. É um passo do
 // histórico da letra (ou do cartaz) aberta, com a versão aberta: o Cmd+Z
 // abre-a, se entretanto se abriu outra (ver O HISTÓRICO SEQUENCIAL).
+// Leva também a selecção de quando a fotografia foi tirada (ver
+// fotografiaDoDesenho), para o Cmd+Z a repor.
 function empurrarHistorico(snapshot) {
     if (!snapshot) return;
-    novoPasso({ tipo: 'desenho', fotos: [{ entrada: storedCharacters[currentChar], objects: snapshot }] });
+    var e = storedCharacters[currentChar];
+    novoPasso({ tipo: 'desenho', fotos: [{ entrada: e, objects: snapshot }],
+                selecaoDoLado: { entrada: e, lugares: snapshot.selecaoNaFoto || [] } });
+}
+
+// Os lugares, na lista das peças, das que estão escolhidas agora (as que já não
+// estão no tabuleiro não contam).
+function lugaresDaSelecaoAgora() {
+    return selectedObjects.map(function (o) { return placedObjects.indexOf(o); })
+                          .filter(function (i) { return i > -1; });
+}
+
+// Uma fotografia do desenho da versão aberta para o histórico, com a selecção de
+// agora (os lugares das peças escolhidas), que o Cmd+Z repõe com o desenho
+// (pedido do Ângelo, 22/Dez: «A seleção desaparece e isto não deveria
+// acontecer, deveria continuar selecionado»). Vai numa propriedade da lista, que
+// o JSON não leva: as cópias da fotografia não a têm.
+function fotografiaDoDesenho() {
+    var foto = JSON.parse(JSON.stringify(placedObjects));
+    foto.selecaoNaFoto = lugaresDaSelecaoAgora();
+    return foto;
 }
 var letraReferencia = null;
 var ALPHA_REFERENCIA = 45;
@@ -5752,14 +5944,22 @@ function drawCustomCursor() {
     // A faixa da palavra é zona de leitura, não de desenho: sobre ela o rato
     // volta a ser um rato normal, sem fantasma do módulo por baixo.
     if (sobreFaixaPreview()) { cursor(ARROW); return; }
-    // Sobre a lista para impressão, a caixa das camadas e a legenda das guias,
-    // o mesmo: sem fantasma nem realce por baixo, e o ponteiro à vista (com um
+    // Sobre a lista para impressão e a caixa das camadas, o mesmo: sem
+    // fantasma nem realce por baixo, e o ponteiro à vista (com um
     // módulo escolhido, o noCursor() escondia-o). A meio de um arrasto, de uma
     // caixa, do punho ou de uma guia, o gesto começou na prancheta e o fantasma
     // (ou o cursor da guia) continua.
-    if ((sobreListaImpressao() || sobreCamadas() || sobreLegendaDasGuias()) && !isDraggingSelection && !selectionBox.active && !isRotatingSelection && !draggedGuide) { cursor(ARROW); return; }
+    // As duas janelas da esquerda e o Guide e o pragmatipo.pt (desde 18/Dez)
+    // também. E a barra de toque (22/Dez): com um rato num ecrã de toque, a peça
+    // que ela tapa ganhava o contorno ao passar.
+    if ((sobreListaImpressao() || sobreCamadas() || sobreJanelasEm(mouseX, mouseY) || sobreBarraDeToque()) && !isDraggingSelection && !selectionBox.active && !isRotatingSelection && !draggedGuide) { cursor(ARROW); return; }
+    // Com um menu da barra de baixo aberto (o Frame, o Grid, o Guides ou o
+    // Preview), um clique fora dele só o fecha (cliqueComOMenuDaBarra): a seta,
+    // sem o módulo, o contorno das peças, a lupa, a mão nem o cursor das guias,
+    // que prometiam o contrário (revisão de 22/Dez).
+    if (menuDaBarra) { cursor(ARROW); return; }
 
-    if (mouseX > sidebarWidth && mouseY > topBarHeight) {
+    if (!sobreBarraDeCima()) {
 
         // Depois de um toque não há ponteiro por cima da prancheta: nada de
         // fantasma nem de realce parados onde o dedo saiu.
@@ -5965,8 +6165,8 @@ document.addEventListener('mousemove', function () { ponteiroForaDaJanela = fals
 // da Mão).
 function pecaSobOPonteiro() {
     if (selectedModule >= 0 || selectedModule === -4) return null;
-    if (telaPorEscolher || interfaceBloqueada() || showShortcutsModal || menuAberto) return null;
-    if (ponteiroForaDaJanela || mouseX <= sidebarWidth || mouseY <= topBarHeight) return null;
+    if (telaPorEscolher || interfaceBloqueada() || showShortcutsModal || menuAberto || menuDaBarra) return null;   // com um menu aberto, o clique só o fecha
+    if (ponteiroForaDaJanela || sobreBarraDeCima()) return null;
     if (!pairaLivre() || toque.ativo || mouseIsPressed) return null;
     if (isDraggingSelection || selectionBox.active || isRotatingSelection || hoveringRotateHandle) return null;
     if (draggedGuide || getHoveredGuide() || keyIsDown(32)) return null;
@@ -5993,7 +6193,7 @@ function desenharDicaDaPeca() {
     var esq = centerX + (caixa.minX - GRID_CX) * tileSize;
     var dir = centerX + (caixa.maxX + 1 - GRID_CX) * tileSize;
     var cy = centerY + ((caixa.minY + caixa.maxY + 1) / 2 - GRID_CY) * tileSize;
-    var fundo = showWordPreview ? getPreviewBounds().y : height;
+    var fundo = showWordPreview ? getPreviewBounds().y : topoDaBarraDeBaixo();   // nem por cima da barra de baixo (desde 21/Dez)
     // A barra de toque, quando se vê (um rato num aparelho táctil), é como a
     // faixa: a dica não lhe passa por cima, fica acima do topo dela.
     var barra = barraDeToque();
@@ -6001,16 +6201,16 @@ function desenharDicaDaPeca() {
     var y = constrain(cy, topBarHeight + h / 2 + 4 * g, fundo - h / 2 - 4 * g);
     var x = dir + afastada + tw / 2;
     // Se à direita sair da janela ou tocar nas notas do canto, vai para a
-    // esquerda da peça. Se aí entrasse na barra lateral (só em zooms enormes),
-    // fica à direita, limitada pelo desenharCaixaDeDica.
+    // esquerda da peça. Se aí saísse da janela (só em zooms enormes), fica à
+    // direita, limitada pelo desenharCaixaDeDica.
     var tocaNasNotas = caixasDasNotasDoCanto().some(function (n) {
         return x + tw / 2 >= n.x0 && x - tw / 2 <= n.x1 && y + h / 2 >= n.y0 && y - h / 2 <= n.y1;
     });
     if (x + tw / 2 > width - 10 || tocaNasNotas) {
         var xEsq = esq - afastada - tw / 2;
-        if (xEsq - tw / 2 >= sidebarWidth + 10) x = xEsq;
+        if (xEsq - tw / 2 >= 10) x = xEsq;
     }
-    desenharCaixaDeDica(texto, x, y, sidebarWidth);
+    desenharCaixaDeDica(texto, x, y);
 }
 
 // --- VERSÕES NA PRANCHETA ----------------------------------------------------
@@ -6021,16 +6221,16 @@ function desenharDicaDaPeca() {
 // passoDasFolhas). Por isso as contas do rato, do zoom e da simetria ficam como estavam:
 // só o desenho e os cliques nas outras é que são novos. As guias desenham-se e
 // apanham-se em todas as folhas de uma letra (ver guiaEm; nos cartazes não há
-// guias). Por cima de cada folha fica o cabeçalho dela (aqui); por baixo, a
-// barra das guias, dos centros, da cor, da Print list, da contagem e do Flip, sem
-// as guias nos cartazes (ver geometriaDosRodapes). Nas folhas que não são a
+// guias). Por cima de cada folha fica o cabeçalho dela (aqui), com a folha ao
+// lado do nome desde a noite de 20/Dez; por baixo, a barra da cor, do Flip, da
+// contagem e da Print list (ver geometriaDosRodapes). Nas folhas que não são a
 // aberta, só se vêem com o ponteiro por cima delas (ver OS COMANDOS DAS OUTRAS
 // FOLHAS).
 //
 // Uma só fonte para o desenho e para os cliques (como a geometriaDosCartazes),
 // para nunca divergirem. null sem tela aberta: aí nada do que é das versões
 // existe. Até 30/Nov era null também nos cartazes, que não tinham versões; o
-// que é só das letras (as guias, a legenda delas, a Preview word) pergunta
+// que é só das letras (as guias e os nomes delas, a Preview word) pergunta
 // pelo modo, ou pela letra (`cartaz` diz qual é).
 function geometriaDasVersoes() {
     if (telaPorEscolher) return null;
@@ -6066,7 +6266,11 @@ function geometriaDasVersoes() {
     }
     // À esquerda, a etiqueta do nome com o interruptor lá dentro (pedido do
     // Ângelo, 27/Nov); à direita, três botões: «+» (uma versão vazia logo a
-    // seguir), duplicar (uma cópia logo a seguir) e apagar.
+    // seguir), duplicar (uma cópia logo a seguir) e apagar. (Da noite de 20/Dez a
+    // 21/Dez, a folha — F1 · F2 · F3, ao alto · deitada e o papel A — ficava a 4
+    // da etiqueta; desde então esteve na janela das letras e, desde a tarde
+    // desse dia, no menu do Frame, na barra de baixo: ver OS MENUS DA BARRA DE
+    // BAIXO.)
     var pw = 24 * g, padE = 7 * g, entre = 5 * g, padD = 3 * g;
     var larguraNome = padE + larguraTexto + entre + pw + padD;
     var lb = 19 * g, eb = 2 * g, ei = 4 * g;
@@ -6078,7 +6282,7 @@ function geometriaDasVersoes() {
         var f = {
             k: lista[i], i: i, ativa: i === ia, ligada: lista[i] === ligada, dx: dx,
             x: x, y: y0, w: w, h: h,
-            aVista: x + w > sidebarWidth && x < width && y0 + h > topBarHeight && y0 < fundo,
+            aVista: x + w > 0 && x < width && y0 + h > 0 && y0 < fundo,
             nome: null, interruptor: null, mais: null, duplicar: null, apagar: null, faixa: null
         };
         // Em todas as folhas, também com uma versão só (pedido do Ângelo,
@@ -6119,7 +6323,13 @@ function geometriaDasVersoes() {
 // «os botões podiam diminuir ligeiramente a escala para estar tudo alinhado»,
 // e «a mesma relação de alturas» em cima e em baixo). Uma só unidade para os
 // dois, e as medidas num sítio só, para o desenho e os cliques nunca divergirem.
-var ROTULO_DAS_GUIAS = 'Type guides';   // no lugar do ícone das três linhas (pedido do Ângelo, 30/Nov)
+
+// As seis partes da folha: F1 · F2 · F3 ‖ ao alto · deitada ‖ papel A. Desde
+// 21/Dez à tarde no menu do Frame, aberto na barra de baixo (ver OS MENUS DA
+// BARRA DE BAIXO); nessa manhã em duas linhas, na janela das letras; da noite de
+// 20/Dez até aí, no cabeçalho de cada folha, e antes, o controlo da folha na
+// barra de cima.
+var CONTROLOS_DA_FOLHA = ['folhaF1', 'folhaF2', 'folhaF3', 'aoAlto', 'deitada', 'papelA'];
 
 // As larguras naturais (à unidade 1) do que vai por cima e por baixo de uma
 // folha. `letra`: a letra ou o cartaz da folha aberta (o cabeçalho mede o nome
@@ -6128,44 +6338,37 @@ var ROTULO_DAS_GUIAS = 'Type guides';   // no lugar do ícone das três linhas (
 //
 // O nome de um cartaz é escrito pela pessoa (até 40 caracteres): mede-se o
 // verdadeiro, com o número mais largo (com tantos algarismos como o maior
-// número fixo das versões dele), mas nunca mais largo do que a barra de
-// baixo antiga de uma letra (o nome das guias, quatro partes de 19 e a palavra
-// «Flip») menos o resto do cabeçalho. O nome que não couber sai cortado com
-// reticências, sem cortar o número (ver nomeDaVersaoQueCabe). «Poster 12» cabe
-// inteiro. O espaço para o nome ficou o dessa barra, que era um pouco mais
-// comprida do que a de hoje: os nomes que cabiam inteiros («Poster 1 copy»)
-// continuam a caber.
+// número fixo das versões dele), mas o lugar que tem sempre, numa folha
+// estreita, é o de «Poster 99» com esse número (desde a noite de 20/Dez, com a
+// folha no cabeçalho; até aí era a barra de baixo antiga de uma letra — o nome
+// das guias, quatro partes de 19 e a palavra «Flip» — menos o resto do
+// cabeçalho, e cabia «Poster 1 copy»). O nome que não couber sai cortado com
+// reticências, sem cortar o número (ver nomeDaVersaoQueCabe); numa folha larga,
+// cresce até ao inteiro (ver geometriaDasVersoes).
 //
-// Por baixo da folha, os dois lados (ver geometriaDosRodapes). O esquerdo tem
-// a largura da pílula das guias: o nome e duas partes de 19, o olho e o
-// cadeado. É também a do «Colour» por baixo dela, mesmo com espaço vazio a
-// seguir à palavra (pedido do Ângelo, 7/Dez), e a dele num cartaz, que não tem
-// guias. À direita da pílula, os dois botões dos centros (pedido do Ângelo,
-// 8/Dez), da largura dos do cabeçalho e a 2 um do outro, como eles; num cartaz
-// ficam no lugar dela, encostados à ponta da folha, e a barra não fica mais
-// comprida. O lado direito tem a largura da contagem, com lugar para três
-// algarismos (não muda enquanto se desenha; quatro ainda cabem na folga), mais 4
-// e o Flip, um botão da largura dos do cabeçalho (19), com o F espelhado (desde
-// 30/Nov; antes era a palavra «Flip»): é também a da Print list por cima deles.
-// Entre os dois lados, pelo menos 4.
+// Por baixo da folha, numa linha só (desde 21/Dez; ver geometriaDosRodapes): à
+// esquerda, o «Colour», com a largura da palavra e do interruptor, como a
+// etiqueta do nome; à direita, o Flip, um botão da largura dos do cabeçalho (19),
+// com o F espelhado, a contagem, com lugar para três algarismos (não muda
+// enquanto se desenha; quatro ainda cabem na folga), e a Print list (a palavra e a
+// seta), a 4 uns dos outros. Entre os dois lados, pelo menos 4. (Até 21/Dez
+// o lado esquerdo tinha três linhas — a pílula da grelha, a das guias com os
+// centros ao lado, e o «Colour» da largura dela — e o direito duas: a Print list,
+// e a contagem com o Flip.)
 var ROTULO_DA_COR = 'Colour';  // pedido do Ângelo, 1/Dez («Color» até à noite de 1/Dez: tudo em inglês britânico)
 var ROTULO_DA_LISTA = 'Print list', ROTULO_DA_CONTAGEM = 'modules: ';
 var MEIA_SETA_DA_LISTA = 3.2;   // a seta da Print list, a traço como a dos menus: metade da largura
 function medidasDosControlosDasFolhas(letra) {
-    var comGuias = eLetraDoAlfabeto(letra);
     var semNome = (7 + 5 + 24 + 3) + 4 + (3 * 19 + 2 * 2);   // o cabeçalho, sem o nome
     push(); textSize(9.5); textStyle(BOLD);
-    var rotulo = textWidth(ROTULO_DAS_GUIAS) + 14;   // 7 de cada lado, como a etiqueta
     var flip = 19, entreBotoes = 4;
-    // A Print list (7, o nome, 5 e a seta, ao centro por cima do Flip) cabe
-    // sempre na largura da contagem e do Flip; se um tipo de letra a fizesse
-    // maior, mandava ela.
-    var direita = Math.max(7 + textWidth(ROTULO_DA_CONTAGEM + '888') + 7 + entreBotoes + flip,
-                           7 + textWidth(ROTULO_DA_LISTA) + 5 + MEIA_SETA_DA_LISTA + flip / 2);
-    var flipDeTexto = textWidth('Flip') + 14;
+    var cor = 7 + textWidth(ROTULO_DA_COR) + 5 + 24 + 3;   // 7, a palavra, 5, o interruptor e 3, como a etiqueta
+    var lista = 7 + textWidth(ROTULO_DA_LISTA) + 6 + MEIA_SETA_DA_LISTA + 7;
+    var contagem = 7 + textWidth(ROTULO_DA_CONTAGEM + '888') + 7;
+    var direita = flip + entreBotoes + contagem + entreBotoes + lista;
     // `nome`: o lugar que o nome tem sempre, e que entra na largura mínima dos
-    // controlos (a de uma folha estreita). Num cartaz, no máximo o da barra de
-    // antes; `nomeCheio`, o nome inteiro, que o cabeçalho mostra quando a folha
+    // controlos (a de uma folha estreita). Num cartaz, no máximo o de «Poster
+    // 99» (até à noite de 20/Dez, o da barra de antes); `nomeCheio`, o nome inteiro, que o cabeçalho mostra quando a folha
     // tem lugar para ele (pedido do Ângelo, 1/Dez, ponto 5a: um nome comprido
     // saía cortado mesmo numa folha larga). Ver geometriaDasVersoes.
     // O número mais largo: tantos «9» quantos os algarismos do maior número
@@ -6175,18 +6378,16 @@ function medidasDosControlosDasFolhas(letra) {
     // folhas da letra têm o mesmo lugar para o nome).
     var noves = '.' + new Array(String(letra ? maiorNumeroVivo(letra) : 1).length + 1).join('9');
     var nome = 0, nomeCheio = 0;
-    if (comGuias) nome = nomeCheio = textWidth(letra + noves);
+    if (eLetraDoAlfabeto(letra)) nome = nomeCheio = textWidth(letra + noves);
     else if (letra) {
         nomeCheio = textWidth(nomeDoCartaz(letra) + noves);
-        nome = Math.min(nomeCheio, (rotulo + 4 * 19 + 4 + flipDeTexto) - semNome);
+        nome = Math.min(nomeCheio, textWidth('Poster 99' + noves));
     }
     pop();
     var cabecalho = letra ? semNome + nome : 0;
-    var pilula = rotulo + 2 * 19, centros = 2 * 19 + 2;
-    var esquerda = comGuias ? pilula + entreBotoes + centros : pilula;   // a linha mais comprida do lado esquerdo
-    return { nome: nome, nomeCheio: nomeCheio, semNome: semNome, rotulo: rotulo, flip: flip,
-             entreBotoes: entreBotoes, pilula: pilula, centros: centros, esquerda: esquerda, direita: direita,
-             total: Math.max(cabecalho, esquerda + entreBotoes + direita) };
+    return { nome: nome, nomeCheio: nomeCheio, semNome: semNome, flip: flip, entreBotoes: entreBotoes,
+             cor: cor, lista: lista, contagem: contagem, direita: direita,
+             total: Math.max(cabecalho, cor + entreBotoes + direita) };
 }
 
 // A unidade numa folha de w píxeis de largura: o globalScale, ou menos, se os
@@ -6197,47 +6398,40 @@ function unidadeDasFolhas(w, medidas) {
 }
 
 // --- A BARRA POR BAIXO DE CADA FOLHA -----------------------------------------
+// Desde 21/Dez, uma linha só, com o que é de cada folha (pedido do Ângelo, ao
+// aceitar a arrumação nova: a grelha, as guias e os centros, que são os mesmos
+// em todas as folhas, passaram para a barra de baixo; ver A BARRA DE BAIXO): à
+// esquerda, o «Colour», que liga a cor só nessa folha; à direita, o Flip, a
+// contagem dos módulos da folha e a Print list, por esta ordem (pedido do Ângelo,
+// à tarde: «eu quero que a ordem seja esta, da minha esquerda para a direita. Flip,
+// contagem de módulos e print list»; de manhã era Print list, contagem e Flip). A
+// Print list fica na ponta, ao pé de onde a lista se abre. (Da noite de 20/Dez a
+// 21/Dez o lado esquerdo tinha três linhas: a pílula da grelha, a das guias com os
+// centros ao lado, e o «Colour»; o direito tinha duas, a Print list e, por baixo,
+// a contagem com o Flip.)
 // (pedido do Ângelo, 30/Nov; em duas linhas de cada lado desde 7/Dez, também a
-// pedido dele) A mesma lógica do cabeçalho, por baixo da folha. À esquerda, a
-// pílula das guias tipográficas («Type guides», ver | esconder e desbloquear |
-// bloquear), que até 30/Nov era o controlo Guides da linha das ferramentas, e
-// por baixo dela o «Colour», exactamente do mesmo comprimento, com o
-// interruptor alinhado com o olho e com o cadeado. Ao lado da pílula, os dois
-// centros (Vertical Centre e Horizontal Centre), que até 8/Dez estavam na linha
-// das ferramentas (pedido do Ângelo). À direita, a Print list e,
-// por baixo dela, a contagem dos módulos da folha e o Flip, que saiu da barra
-// de cima a 30/Nov (as duas primeiras trocadas a pedido dele, ainda a 7/Dez: a
-// lista abre-se ao lado do botão, e o botão fica junto à folha). A contagem e
-// a Print list estavam na coluna das notas da direita, uma vez só para a
-// janela toda: numa janela estreita ou baixa ocupavam o lugar das outras
-// («estava só agora aqui a olhar para a responsividade», Ângelo, 7/Dez). Agora
-// há uma de cada por folha, e cada uma conta a sua (a Print list contava a
-// versão ligada).
+// pedido dele) A mesma lógica do cabeçalho, por baixo da folha. A Print list, a
+// contagem e o Flip saíram da barra de cima a 30/Nov; a contagem e a Print list
+// estavam na coluna das notas da direita, uma vez só para a janela toda: numa
+// janela estreita ou baixa ocupavam o lugar das outras («estava só agora aqui a
+// olhar para a responsividade», Ângelo, 7/Dez). Há uma de cada por folha, e cada
+// uma conta a sua (a Print list contava a versão ligada).
 //
-// Em todas as folhas da letra aberta: a pílula das guias e os centros de
-// qualquer uma mudam os de todas (são os mesmos), o «Colour» muda só a dela, sem
-// a abrir, e o Flip e a Print list de outra versão abrem-na primeiro. Num
-// cartaz, o mesmo sem as guias (que não existem lá): o «Colour» fica à esquerda,
-// no sítio que tem nas letras, e os centros por cima dele, no lugar da pílula.
+// Em todas as folhas da letra aberta (ou do cartaz): o «Colour» muda só a dela,
+// sem a abrir, e o Flip e a Print list de outra versão abrem-na primeiro.
 // No código chama-se «rodapé» da folha: a «barra de baixo» dos comentários mais
-// antigos é a barra de toque.
+// antigos (até 21/Dez) é a barra de toque.
 
-// As três partes da pílula, da esquerda para a direita — o nome, o olho e o
-// cadeado —, e os controlos da barra, pela ordem em que se testam. O olho e o
-// cadeado alternam, como no Illustrator (pedido do Ângelo, 30/Nov): cada um
-// mostra o estado em que as guias estão e um clique troca-o. Até aí eram
-// quatro opções, ver | esconder e desbloquear | bloquear. A contagem não é um
+// Os controlos da barra, pela ordem em que se testam. A contagem não é um
 // controlo: só diz quantos são.
-var CONTROLOS_DAS_GUIAS = ['nomeDasGuias', 'verGuias', 'bloqueioDasGuias'];
-var CONTROLOS_DO_RODAPE = CONTROLOS_DAS_GUIAS.concat(['centroV', 'centroH', 'cor', 'lista', 'flip']);
+var CONTROLOS_DO_RODAPE = ['cor', 'lista', 'flip'];
 
 // Uma só fonte para o desenho e para os cliques, nos dois modos. É à parte da
 // geometriaDasVersoes, que é dos cabeçalhos (até 30/Nov, só das letras, e
 // null nos cartazes). Com a unidade e as medidas do cabeçalho (ver
-// unidadeDasFolhas): cada linha da mesma altura (20) e a primeira à mesma
-// distância da folha (6), mas por baixo dela; entre as linhas, 4, como entre
-// os botões. Anda com a folha e, com zoom alto, sai da vista com ela, por
-// baixo das barras da interface, que se desenham depois e são opacas (nunca se
+// unidadeDasFolhas): da mesma altura (20) e à mesma distância da folha (6), mas
+// por baixo dela. Anda com a folha e, com zoom alto, sai da vista com ela, por
+// baixo das janelas e das barras da interface, que se desenham depois (nunca se
 // cola às bordas da vista: o Ângelo recusou-o no cabeçalho, a 27/Nov). O lado
 // esquerdo encosta à ponta esquerda da folha e o direito à direita; numa folha
 // estreita os controlos encolhem até caberem nela, e os dois lados ficam a 4
@@ -6251,54 +6445,32 @@ function geometriaDosRodapes(geo) {
     var medidas = geo ? geo.medidas : medidasDosControlosDasFolhas(null);
     var g = geo ? geo.u : unidadeDasFolhas(folhas[0].w, medidas);
     var h = 20 * g, margem = 6 * g;   // as do cabeçalho
-    var comGuias = !!geo && !geo.cartaz;   // só nas letras
-    var parte = 19 * g, entre = medidas.entreBotoes * g;
-    var wEsq = medidas.pilula * g, wDir = medidas.direita * g;
-    var wCentros = medidas.centros * g, wLado = medidas.esquerda * g;   // wLado: o lado esquerdo, com os centros
-    var wNome = medidas.rotulo * g, wFlip = medidas.flip * g;
+    var entre = medidas.entreBotoes * g;
+    var wCor = medidas.cor * g, wDir = medidas.direita * g, wLista = medidas.lista * g;
+    var wContagem = medidas.contagem * g, wFlip = medidas.flip * g;
 
     var out = [];
     for (var i = 0; i < folhas.length; i++) {
-        var f = folhas[i], ya = f.y + f.h + margem, yb = ya + h + entre;   // as duas linhas
-        var xe = f.x, xd = Math.max(f.x + f.w - wDir, xe + wLado + entre);
+        var f = folhas[i], y = f.y + f.h + margem;
+        var xe = f.x, xd = Math.max(f.x + f.w - wDir, xe + wCor + entre);
         var n = objectosDaTela(f.k, true).length;   // a meio de um arrasto, o desenho de antes dele
-        var r = { k: f.k, ativa: f.ativa, u: g, folha: f, guias: null,
-                  x0: xe, x1: xd + wDir, y0: ya, y1: yb + h };   // a barra inteira
-        if (comGuias) {
-            r.guias = { x: xe, y: ya, w: wEsq, h: h };
-            // O nome só diz o que é: não é botão (fica com o clique, sem efeito).
-            var xs = xe;
-            for (var j = 0; j < CONTROLOS_DAS_GUIAS.length; j++) {
-                var wj = (j === 0) ? wNome : parte;
-                r[CONTROLOS_DAS_GUIAS[j]] = { x: xs, y: ya, w: wj, h: h, desligado: j === 0 };
-                xs += wj;
-            }
-        }
-        // Os centros, a seguir à pílula; num cartaz, no lugar dela.
-        var xc = comGuias ? xe + wEsq + entre : xe;
-        r.centroV = { x: xc, y: ya, w: parte, h: h, u: g, desligado: false };
-        r.centroH = { x: xc + wCentros - parte, y: ya, w: parte, h: h, u: g, desligado: false };
-        // O interruptor (24 de largura) ao centro do par do olho e do cadeado.
-        r.cor = { x: xe, y: yb, w: wEsq, h: h, u: g, xInterruptor: xe + wEsq - parte - 12 * g, desligado: false };
+        var r = { k: f.k, ativa: f.ativa, u: g, folha: f, x0: xe, x1: xd + wDir, y0: y, y1: y + h };   // a barra inteira
+        // O interruptor (24 de largura) a 3 da ponta, como o da etiqueta do nome.
+        r.cor = { x: xe, y: y, w: wCor, h: h, u: g, xInterruptor: xe + wCor - (3 + 24) * g, desligado: false };
         // No Free as peças sobrepõem-se e não há tipos a juntar; sem peças, não
         // há lista. Esbatida, como o Flip no Free (que não vira, como o H), mas
-        // continuam os dois a ser alvos: o clique fica neles. A seta, ao centro
-        // por cima do Flip, como o interruptor ao centro do olho e do cadeado.
+        // continuam os dois a ser alvos: o clique fica neles. A seta a 7 da ponta.
         var semLista = isOverlapMode || n === 0;
-        r.lista = { x: xd, y: ya, w: wDir, h: h, u: g, xSeta: xd + wDir - wFlip / 2,
+        r.flip = { x: xd, y: y, w: wFlip, h: h, u: g, desligado: isOverlapMode };
+        r.contagem = { x: xd + wFlip + entre, y: y, w: wContagem, h: h, n: n };
+        r.lista = { x: r.x1 - wLista, y: y, w: wLista, h: h, u: g, xSeta: r.x1 - (7 + MEIA_SETA_DA_LISTA / 2) * g,
                     desligado: semLista, aberta: f.ativa && listaImpressaoAberta && !semLista };
-        r.contagem = { x: xd, y: yb, w: wDir - entre - wFlip, h: h, n: n };
-        r.flip = { x: xd + wDir - wFlip, y: yb, w: wFlip, h: h, u: g, desligado: isOverlapMode };
         // O que a barra ocupa, com os intervalos lá de dentro (e, numa folha
         // estreita, o que separa os dois lados): é tudo interface, como a faixa
         // dos botões do cabeçalho, e um clique num intervalo não chega à
-        // prancheta. São três caixas: a pílula e o «Colour», os centros (com o
-        // intervalo até à pílula ou, num cartaz, até ao «Colour», por baixo
-        // deles) e o lado direito.
-        var xbd = (xd - (xe + wLado + entre) < 0.5) ? xe + wLado : xd;
-        r.lados = [{ x: xe, y: comGuias ? ya : yb, w: wEsq, h: r.y1 - (comGuias ? ya : yb) },
-                   comGuias ? { x: xe + wEsq, y: ya, w: entre + wCentros, h: h } : { x: xe, y: ya, w: wCentros, h: h + entre },
-                   { x: xbd, y: ya, w: r.x1 - xbd, h: r.y1 - ya }];
+        // prancheta. Duas caixas: o «Colour» e o lado direito.
+        var xbd = (xd - (xe + wCor + entre) < 0.5) ? xe + wCor : xd;
+        r.lados = [{ x: xe, y: y, w: wCor, h: h }, { x: xbd, y: y, w: r.x1 - xbd, h: h }];
         out.push(r);
     }
     return { folhas: out, fundo: showWordPreview ? getPreviewBounds().y : height };
@@ -6314,7 +6486,7 @@ var CONTROLOS_DA_VERSAO = ['interruptor', 'mais', 'duplicar', 'apagar'];
 // a Print list (um duplo clique vale por um: abre-a e não a fecha logo a
 // seguir, como sempre).
 function cliqueRapidoConta(tipo) {
-    return ['interruptor', 'mais', 'duplicar', 'verGuias', 'bloqueioDasGuias', 'centroV', 'centroH', 'cor', 'flip'].indexOf(tipo) >= 0;
+    return ['interruptor', 'mais', 'duplicar', 'cor', 'flip'].indexOf(tipo) >= 0;
 }
 
 var ultimoCliqueFoiDeVersao = false, cliqueAnteriorFoiDeVersao = false;
@@ -6326,13 +6498,12 @@ function dentroDaCaixa(c, x, y) {
 // O que há das versões e das barras das folhas num ponto do ecrã: um controlo
 // do cabeçalho de uma versão (interruptor, «+», duplicar, apagar), o nome de
 // uma, a folha de uma que não é a ativa, ou um controlo da barra por baixo de
-// uma folha (uma das três partes da pílula das guias, um dos centros, o
-// «Colour», a Print list ou o Flip). A folha da ativa nunca é alvo: é onde se
-// desenha. Num cartaz, o mesmo, mas sem as guias.
+// uma folha (o «Colour», a Print list ou o Flip; até 21/Dez, também as guias,
+// os centros e a grelha). A folha da ativa nunca é alvo: é onde se desenha.
 // Por cima de interface que está por cima da prancheta (as notas do canto — a
-// régua, a legenda das guias, a caixa das camadas e a Print list aberta: ver
-// caixasDasNotasDoCanto —, a barra de toque, a faixa da palavra) não há
-// alvo. Também não sobre o punho de rotação, nem sobre uma guia que se apanhe
+// régua, a caixa das camadas e a Print list aberta: ver
+// caixasDasNotasDoCanto, com as janelas, a barra de navegação e a de baixo —,
+// a barra de toque, a faixa da palavra) não há alvo. Também não sobre o punho de rotação, nem sobre uma guia que se apanhe
 // (com o Move / Select, fora das peças: ver guiaEm; menos para o botão
 // direito, que não arrasta guias: `ignorarGuias`), nem com a Mão, o Espaço ou a
 // lupa: esses gestos ganham.
@@ -6347,7 +6518,7 @@ function dentroDaCaixa(c, x, y) {
 function alvoDeVersaoEm(x, y, ignorarGuias) {
     var geo = geometriaDasVersoes(), rod = geometriaDosRodapes(geo);
     if (!geo && !rod) return null;
-    if (x <= sidebarWidth || y <= topBarHeight || y >= (geo || rod).fundo) return null;
+    if (sobreBarraDeCimaEm(x, y) || y >= (geo || rod).fundo) return null;
     if (sobreNotasDoCanto(x, y) || sobreBarraDeToqueEm(x, y)) return null;   // com a Print list aberta
     // Com a Mão, o Espaço e a lupa, os controlos das folhas são interface, como
     // a barra de cima (pedido do Ângelo, 14/Dez): a seta, o realce e o clique.
@@ -6398,11 +6569,10 @@ function alvoDeVersaoEm(x, y, ignorarGuias) {
 }
 
 // Um controlo da barra por baixo de uma folha num ponto, só pela geometria (as
-// guardas são as do alvoDeVersaoEm, que o chama): uma das partes da pílula das
-// guias, um dos centros, o «Colour», a Print list, o Flip, ou o resto da barra (a
-// contagem, os intervalos entre eles e, numa folha estreita, o que separa os
-// dois lados), que também é interface (do tipo 'nome', como os intervalos do
-// cabeçalho: sem efeito nem dica).
+// guardas são as do alvoDeVersaoEm, que o chama): o «Colour», a Print list, o
+// Flip, ou o resto da barra (a contagem, os intervalos entre todos e, numa folha
+// estreita, o que separa os dois lados), que também é interface (do tipo 'nome',
+// como os intervalos do cabeçalho: sem efeito nem dica).
 function alvoNoRodapeEm(rod, x, y) {
     if (!rod) return null;
     for (var i = 0; i < rod.folhas.length; i++) {
@@ -6418,9 +6588,9 @@ function alvoNoRodapeEm(rod, x, y) {
 
 // Os controlos das folhas num ponto, só pela geometria: os do cabeçalho de
 // cada versão (nome, interruptor, «+», duplicar, apagar) e os da barra por
-// baixo de cada folha (as guias, os centros, o «Colour», a contagem, a Print
-// list e o Flip; no cartaz, sem as guias). São interface, e um arrasto que lhes
-// passe por cima não pinta nem conta recusas por baixo deles.
+// baixo de cada folha (o «Colour», o Flip, a contagem e a Print list). São
+// interface, e um arrasto que lhes passe por cima não pinta nem conta recusas
+// por baixo deles.
 function sobreControlosDasFolhas(x, y) {
     return caixasDosControlosDasFolhas(geometriaDasVersoes()).some(function (c) { return dentroDaCaixa(c, x, y); });
 }
@@ -6452,8 +6622,9 @@ function caixasDosControlosDasFolhas(geo) {
 // Um rótulo em (x, y), de w × h (canto de cima à esquerda), que cai em cima de
 // um controlo das folhas (um cabeçalho, uma barra por baixo de uma folha) passa
 // para baixo dele, e testa outra vez, porque pode cair no seguinte. Devolve
-// {x, y}. Só os rótulos da simetria o usam (até 28/Nov, os nomes das guias
-// também, e passavam para a direita).
+// {x, y}. Usam-no os rótulos da simetria e, desde 22/Dez, os nomes da Left e da
+// Right (até 28/Nov, os nomes das guias também o usavam, e passavam para a
+// direita).
 function fugirDosControlosDasFolhas(caixas, x, y, w, h) {
     for (var volta = 0; volta < 4; volta++) {
         var c = null;
@@ -6543,8 +6714,8 @@ function encaixarSerieDeGuias(g, ordem, lo, hi) {
 // Select sempre fez (na ativa, escolhe-a; noutra, abre essa versão). Também
 // não no punho de rotação (o mousePressed testa-o primeiro), nem por baixo da
 // interface que está por cima da prancheta: a faixa da Preview word, as notas
-// do canto (a régua, a legenda das guias, a caixa das camadas e a Print list
-// aberta) e a barra de toque. Num empate ganha a horizontal, como sempre. Por
+// do canto (a régua, a caixa das camadas e a Print list aberta) e a barra de
+// toque. Num empate ganha a horizontal, como sempre. Por
 // ser só dentro da folha, nunca apanha o cabeçalho, que fica todo por cima
 // dela, nem a barra das guias e do Flip, que fica toda por baixo. Nem a meio de
 // outro gesto (arrastar peças, a caixa de selecção, o punho ou o zoom de dois
@@ -6556,8 +6727,8 @@ function guiaEm(x, y, geo) {
     if (!showGuides || guiasBloqueadas || modoCartaz || telaPorEscolher || selectedModule !== -2) return null;
     if (keyIsDown(32)) return null;   // o Espaço é a Mão
     if (isDraggingSelection || selectionBox.active || isRotatingSelection || toque.gesto) return null;
-    if (x <= sidebarWidth || y <= topBarHeight) return null;
-    if (showWordPreview && y >= getPreviewBounds().y) return null;
+    if (sobreBarraDeCimaEm(x, y) || sobreJanelasEm(x, y)) return null;
+    if (sobreFaixaPreviewEm(x, y)) return null;
     var folhas = folhasDaPrancheta(geo !== undefined ? geo : geometriaDasVersoes());
     var achada = null, naFolha = null;
     for (var i = 0; i < folhas.length; i++) {
@@ -6660,7 +6831,7 @@ function moverGuiaArrastada() {
 // O alvo sob o rato, para o realce, o cursor e a dica: só com um ponteiro a
 // pairar e sem nada a meio (as mesmas condições da dica da peça).
 function versaoSobOPonteiro() {
-    if (telaPorEscolher || interfaceBloqueada() || showShortcutsModal || menuAberto) return null;
+    if (telaPorEscolher || interfaceBloqueada() || showShortcutsModal || menuAberto || menuDaBarra) return null;   // com um menu aberto, o clique só o fecha
     if (ponteiroForaDaJanela || !pairaLivre() || toque.ativo || mouseIsPressed) return null;
     if (isDraggingSelection || selectionBox.active || isRotatingSelection || hoveringRotateHandle) return null;
     if (draggedGuide || sobreFaixaPreview()) return null;
@@ -6726,8 +6897,8 @@ function desenharPecasDasVersoes() {
 
 // --- OS COMANDOS DAS OUTRAS FOLHAS -------------------------------------------------
 // Os comandos por cima e por baixo de uma folha (o interruptor, o «+», o duplicar e
-// o apagar; as guias, os centros, o «Colour», a Print list, a contagem e o Flip)
-// vêem-se sempre na folha aberta. Nas outras, só com o ponteiro na zona delas
+// o apagar; o «Colour», o Flip, a contagem e a Print list) vêem-se
+// sempre na folha aberta. Nas outras, só com o ponteiro na zona delas
 // (pedido do Ângelo, 8/Dez, com três versões abertas: «deixar aqui a interface o
 // mais limpa possível e mais interativa»). A zona é a folha, o cabeçalho e a barra
 // dela, com os intervalos e uma folga à volta: entre a folha e os botões nunca se
@@ -6753,7 +6924,7 @@ function folhaNaMira(geo) {
     if (!geo || !geo.varias || interfaceBloqueada() || showShortcutsModal || menuAberto) return null;
     // Também com a Mão, o Espaço e a lupa: os comandos são botões (14/Dez).
     if (toque.ativo || toqueLevantado) return toque.folha;
-    if (ponteiroForaDaJanela || mouseX <= sidebarWidth || mouseY <= topBarHeight || mouseY >= geo.fundo) return null;
+    if (ponteiroForaDaJanela || sobreBarraDeCima() || mouseY >= geo.fundo) return null;
     var soFicam = mouseIsPressed || sobreNotasDoCanto(mouseX, mouseY) || sobreBarraDeToque();
     var rod = geometriaDosRodapes(geo), folga = FOLGA_DA_ZONA * globalScale;
     for (var i = 0; i < geo.folhas.length; i++) {
@@ -6797,22 +6968,43 @@ function comandosRespondem(k) { return !toque.ativo || k === currentChar || coma
 // baixo não se via nada, porque o realce sai (ver versaoSobOPonteiro).
 // De fora: o apagar, que fica como estava, a vermelho; e o nome de outra versão,
 // que ao passar fica com o contorno cinzento da folha dela, para se lerem como
-// uma coisa só (pedido dele, 30/Nov): o verde é o da folha aberta.
+// uma coisa só (pedido dele, 30/Nov): o verde é o da folha aberta. E as três
+// pílulas (a da folha, no cabeçalho, e a da grelha e a das guias, por baixo):
+// o contorno verde é o da pílula inteira e, desde 21/Dez, ao passar e ao
+// clicar, a parte debaixo do ponteiro fica com o fundo cinzento mais escuro
+// (CINZA_AO_PASSAR), como o Fill / Dot das janelas, sem escurecer a letra ou o
+// ícone (pedido do Ângelo: «quero que o background do F1 que fique com um
+// cinzento mais escuro… este comportamento deve ser igual para o botão do grid
+// line e dot e para o botão dos type guides»; o contorno saiu por engano e
+// voltou no mesmo dia: «Eu queria manter o outline verde»).
+//
+// Desde o fim da tarde de 21/Dez, os botões das janelas também: ao passar, só o
+// contorno verde (pedido do Ângelo: «quando fazemos over nos módulos, aparece aqui
+// este sombreado a cinza e também nas ferramentas […] nos botões da navbar
+// superior […] nos thumbnails das letras e nos próprios thumbnails dos posters […]
+// por uma questão de uniformização vamos fazer esta lógica do contorno a verde no
+// over»; até aí, o fundo a 235). São os módulos, as ferramentas (na rotação, a
+// caixa das duas setas), a barra de navegação, as letras, os cartazes e a fila das
+// acções deles, com o apagar a vermelho, como aqui. Pouco depois, a caixa das
+// camadas também («vamos alterar as camadas também»): as linhas, a cabeça e o
+// Overprint, que de 1 a 21/Dez tinham só o cinzento, sem contorno (ver
+// desenharCamadas).
 //
 // O clique vê-se enquanto o rato está em baixo e, num clique rápido, pelo menos
 // TEMPO_DO_CLIQUE: um clique dura menos de um décimo de segundo. Mais do que
 // isto, dois cliques seguidos («+», «+») pareciam um só. No toque, vê-se desde
 // que o dedo pousa: o que o botão faz é ao levantar.
 var CINZA_DO_CLIQUE = 225, TEMPO_DO_CLIQUE = 150;
+var CINZA_AO_PASSAR = 235;   // o da parte apontada das pílulas das janelas (e, até 21/Dez, o do drawSegmentedControl)
 var botaoCarregado = null;   // o último em que se clicou: { tipo, id, em }
 
 // Um alvo (ver alvoDeVersaoEm) em que o clique se vê: os botões com efeito e o
-// nome de outra versão. A folha dela não: ao abrir-se, já se vê. O nome das
-// guias não faz nada, mas é parte da pílula: ao clicar nele, o contorno dela
-// fica (senão apagava-se enquanto o rato está em baixo), sem o cinzento.
+// nome de outra versão. A folha dela não: ao abrir-se, já se vê. (Até 21/Dez,
+// também o nome das guias e o da grelha, por baixo das folhas: ver AS PÍLULAS
+// DAS JANELAS.)
 function mostraOClique(alvo) {
     if (!alvo || alvo.tipo === 'apagar' || (alvo.tipo === 'folha' && !alvo.noNome)) return false;
-    return !alvo.desligado || alvo.tipo === 'nomeDasGuias';
+    return !alvo.desligado;
 }
 
 // O botão carregado neste momento, ou null. Pelo id da versão, que não muda
@@ -6857,8 +7049,8 @@ function desenharCabecalhosDasVersoes() {
     for (var i = 0; i < geo.folhas.length; i++) {
         var f = geo.folhas[i];
         // Fora da vista, ou todo por baixo da barra de cima: nada a desenhar.
-        if (f.apagar.x + f.apagar.w < sidebarWidth || f.nome.x > width ||
-            f.nome.y + f.nome.h < topBarHeight || f.nome.y > height) continue;
+        if (f.apagar.x + f.apagar.w < 0 || f.nome.x > width ||
+            f.nome.y + f.nome.h < 0 || f.nome.y > height) continue;
         // Etiqueta: «A.1», «A.2»… (num cartaz, «Poster 1.1», «Poster 1.2»…),
         // com o número fixo de cada versão (desde 2/Dez; podem não ir por
         // ordem: A.1, A.4, A.3), e o interruptor dentro; a ativa a verde, como
@@ -6909,6 +7101,10 @@ function desenharCabecalhosDasVersoes() {
     }
     pop();
 }
+
+// (De 20/Dez à noite a 21/Dez, a folha — F1 · F2 · F3 ‖ ao alto · deitada ‖
+// papel A — era uma pílula no cabeçalho de cada folha, a 4 da etiqueta do nome:
+// desde então está no menu do Frame, ver OS MENUS DA BARRA DE BAIXO.)
 
 // Um botão do cabeçalho, como os do cartaz (Duplicate, Rename e Delete por
 // baixo da lista), em ponto pequeno: fundo 249 com contorno 238; por cima e
@@ -6961,10 +7157,10 @@ function desenharBotaoDeVersao(id, b, estado) {
     pop();
 }
 
-// A barra por baixo de cada folha (ver geometriaDosRodapes): à esquerda, a
-// pílula das guias (só nas letras), os centros e o «Colour»; à direita, a Print
-// list, a contagem e o Flip. Na família visual do cabeçalho, logo depois dele e
-// antes da caixa da selecção e do punho (ver desenharFrame).
+// A barra por baixo de cada folha (ver geometriaDosRodapes), numa linha: à
+// esquerda, o «Colour»; à direita, o Flip, a contagem e a Print list. Na família
+// visual do cabeçalho, logo depois dele e antes da caixa da selecção e do punho
+// (ver desenharFrame).
 function desenharRodapesDasFolhas() {
     var rod = geometriaDosRodapes();
     if (!rod) return;
@@ -6972,18 +7168,15 @@ function desenharRodapesDasFolhas() {
     for (var i = 0; i < rod.folhas.length; i++) {
         var r = rod.folhas[i];
         // Fora da vista, ou toda por baixo da barra de cima: nada a desenhar.
-        if (r.x1 < sidebarWidth || r.x0 > width || r.y1 < topBarHeight || r.y0 > height) continue;
+        if (r.x1 < 0 || r.x0 > width || r.y1 < 0 || r.y0 > height) continue;
         var aVista = comandosAVista(r.k);   // nas outras folhas, só com o ponteiro na zona delas
         if (!aVista) continue;
         push();
         drawingContext.globalAlpha = aVista;
-        if (r.guias) desenharPilulaDasGuias(r, sobre, carregado);
-        desenharBotaoDoCentro(r.centroV, toolIcons.centroV, estadoDoBotao(r.k, 'centroV', sobre, carregado), showCenterV);
-        desenharBotaoDoCentro(r.centroH, toolIcons.centroH, estadoDoBotao(r.k, 'centroH', sobre, carregado), showCenterH);
         desenharBotaoDaCor(r.cor, estadoDoBotao(r.k, 'cor', sobre, carregado), corLigadaNaFolha(r.k));
-        desenharBotaoDaLista(r.lista, estadoDoBotao(r.k, 'lista', sobre, carregado));
-        desenharContagemDaFolha(r);
         desenharBotaoDeVersao('flip', r.flip, estadoDoBotao(r.k, 'flip', sobre, carregado));
+        desenharContagemDaFolha(r);
+        desenharBotaoDaLista(r.lista, estadoDoBotao(r.k, 'lista', sobre, carregado));
         pop();
     }
 }
@@ -7026,9 +7219,8 @@ function desenharVeuDasFolhas() {
     pop();
 }
 
-// Quantos módulos tem a folha: a caixa e a letra do nome das guias, e como ele
-// não é um botão (não se realça nem faz nada). Começa onde começa a «Print
-// list», que está por cima.
+// Quantos módulos tem a folha: a caixa e a letra dos botões ao lado, mas não é um
+// botão (não se realça nem faz nada). Entre o Flip e a Print list.
 function desenharContagemDaFolha(r) {
     var g = r.u, b = r.contagem;
     push();
@@ -7058,13 +7250,13 @@ function desenharBotaoDaLista(b, estado) {
     pop();
 }
 
-// O controlo da cor de uma folha, por baixo da pílula das guias e do mesmo
-// comprimento (pedido do Ângelo, 7/Dez; de 1/Dez até aí, mais curto e à
-// esquerda do Flip): a palavra «Colour», na letra e no cinzento de «Type
-// guides», e um interruptor como o da etiqueta de cada versão — ligado, verde
-// com a bola à direita; desligado, cinzento com a bola à esquerda —, alinhado
-// com o olho e com o cadeado («prefiro ter um toggle e ter um descritivo
-// chamado color», 1/Dez). A caixa inteira é o botão. Sem dica: já diz o que é
+// O controlo da cor de uma folha, à esquerda por baixo dela, da largura da
+// palavra e do interruptor (desde 21/Dez; de 7/Dez até aí, por baixo da pílula
+// das guias e do mesmo comprimento, a pedido do Ângelo; de 1/Dez a 7/Dez, mais
+// curto e à esquerda do Flip): a palavra «Colour», na letra e no cinzento de
+// «Type guides», e um interruptor como o da etiqueta de cada versão — ligado,
+// verde com a bola à direita; desligado, cinzento com a bola à esquerda
+// («prefiro ter um toggle e ter um descritivo chamado color», 1/Dez). A caixa inteira é o botão. Sem dica: já diz o que é
 // (como «Type guides»). Até 1/Dez era um botão de 19 com um ícone (o palette da
 // Phosphor, ou três pontos).
 function desenharBotaoDaCor(b, estado, ligada) {
@@ -7082,87 +7274,14 @@ function desenharBotaoDaCor(b, estado, ligada) {
     pop();
 }
 
-// A pílula das guias de uma barra: a do controlo Guides da linha das
-// ferramentas (de que o Ângelo gosta), à altura do cabeçalho e com a caixa
-// dele (raio 4, contorno 238). Primeiro o nome, «Type guides», que só diz o
-// que é (não se realça nem faz nada; até 30/Nov era o ícone das três linhas);
-// depois o olho e o cadeado, que alternam como no Illustrator (pedido do
-// Ângelo, 30/Nov): o olho aberto com as guias à vista e riscado escondidas; o
-// cadeado aberto desbloqueadas e fechado bloqueadas. Um clique troca. Entre as
-// três partes, o separador mais comprido e mais escuro. Ao passar, o contorno
-// da pílula inteira fica com o verde fino da folha ativa, onde quer que o
-// ponteiro esteja nela, e o ícone debaixo dele escurece; ao clicar, o fundo
-// cinzento é só o da parte carregada, de borda a borda. O nome não tem dica:
-// já diz o que é. A mesma em todas as folhas: as guias são as mesmas. `sobre` e
-// `carregado`: ver estadoDoBotao.
-function desenharPilulaDasGuias(r, sobre, carregado) {
-    var g = r.u, b = r.guias, cy = b.y + b.h / 2;
-    // Que desenho mostra cada parte (os de desenharIconeDasGuias): 1 o olho, 2 o
-    // riscado, 3 o cadeado aberto, 4 o fechado.
-    var desenhos = { verGuias: showGuides ? 1 : 2, bloqueioDasGuias: guiasBloqueadas ? 4 : 3 };
-    // O nome também conta para o contorno, e não é um botão: nunca fica cinzento.
-    var naPilula = !!sobre && sobre.k === r.k && CONTROLOS_DAS_GUIAS.indexOf(sobre.tipo) >= 0;
-    push();
-    rectMode(CORNER);
-    fill(249); stroke(238); strokeWeight(0.75);
-    rect(b.x, b.y, b.w, b.h, 4 * g);
-    for (var j = 0; j < CONTROLOS_DAS_GUIAS.length; j++) {
-        var tipo = CONTROLOS_DAS_GUIAS[j], s = r[tipo], cx = s.x + s.w / 2;
-        var estado = estadoDoBotao(r.k, tipo, sobre, carregado);
-        if (estado === 2) naPilula = true;
-        if (estado === 2 && j > 0) {
-            // A última parte leva os cantos redondos da pílula.
-            var raio = (j === CONTROLOS_DAS_GUIAS.length - 1) ? 4 * g : 0;
-            fill(CINZA_DO_CLIQUE); noStroke();
-            rect(s.x, s.y, s.w, s.h, 0, raio, raio, 0);
-        }
-        if (j > 0) {
-            stroke(225); strokeWeight(0.75);
-            var meia = s.h / 2 - 2.5 * g;
-            line(s.x, cy - meia, s.x, cy + meia);
-        }
-        if (j === 0) {
-            // O nome, com a letra da etiqueta do cabeçalho, no cinzento dos ícones.
-            noStroke(); fill(80); textAlign(LEFT, CENTER); textSize(9.5 * g); textStyle(BOLD);
-            text(ROTULO_DAS_GUIAS, s.x + 7 * g, cy);
-            continue;
-        }
-        desenharIconeDasGuias(desenhos[tipo], cx, cy, estado ? color(40) : color(80), g);
-    }
-    // O contorno verde por cima de tudo, com o ponteiro (ou o clique) em
-    // qualquer parte da pílula: o verde fino da folha ativa (pedido do Ângelo,
-    // 30/Nov).
-    if (naPilula) {
-        noFill(); stroke(0, 200, 0); strokeWeight(0.75);
-        rect(b.x, b.y, b.w, b.h, 4 * g);
-    }
-    pop();
-}
+// (Até 21/Dez, a pílula da grelha, a das guias e os dois centros desenhavam-se
+// aqui, na barra por baixo de cada folha: desde então estão na barra de baixo,
+// ver A BARRA DE BAIXO e desenharPilulaDaJanela.)
 
-// Um dos centros de uma folha: um botão do tamanho do Flip, com o ícone que tinha
-// na linha das ferramentas. Ligado, fica a roxo, como lá: é a cor da linha que
-// mostra. Ao passar e ao clicar, responde como os outros botões das folhas. Os
-// mesmos em todas as folhas, como a pílula das guias: a linha vê-se em todas.
-function desenharBotaoDoCentro(b, img, estado, ligado) {
-    push();
-    rectMode(CORNER); strokeWeight(0.75);
-    if (estado === 2) fill(CINZA_DO_CLIQUE);
-    else if (ligado) fill(237, 226, 250);   // o roxo da linha das ferramentas, já misturado com o 249
-    else fill(249);
-    if (estado) stroke(0, 200, 0);
-    else if (ligado) stroke(150, 50, 255);
-    else stroke(238);
-    rect(b.x, b.y, b.w, b.h, 4 * b.u);
-    desenharIconeDaPasta(img, b.x + b.w / 2, b.y + b.h / 2, 14 * b.u,
-                         ligado ? color(150, 50, 255) : color(estado ? 40 : 80));
-    pop();
-}
-
-// Os ícones das quatro opções da pílula das guias, centrados em (x, y): 1 o
+// Os ícones do olho e do cadeado das guias, centrados em (x, y): 1 o
 // olho (eye), 2 o olho riscado (eye-slash), 3 o cadeado aberto (lock-open), 4
-// o fechado (lock) — os da Phosphor que o Ângelo escolheu a 30/Nov, a 14, como
-// os ícones dos botões do cabeçalho. `g`: a unidade das folhas (ver
-// unidadeDasFolhas). Se o ficheiro não chegar, ficam os desenhos de antes,
+// o fechado (lock) — os da Phosphor que o Ângelo escolheu a 30/Nov, a 14 × `g`
+// (na barra de baixo, desde 21/Dez, a 16: ver desenharIconeDaParte). Se o ficheiro não chegar, ficam os desenhos de antes,
 // feitos à mão no mesmo tamanho: o olho aberto, o fechado (a pálpebra e as
 // pestanas) e os dois cadeados (o aberto com a asa solta à esquerda).
 function desenharIconeDasGuias(i, x, y, cor, g) {
@@ -7199,22 +7318,34 @@ function desenharIconeDasGuias(i, x, y, cor, g) {
 
 // A dica dos controlos das versões e das barras das folhas, por cima do
 // ponteiro, com a mesma espera da dica da peça: passar por cima de uma folha a
-// caminho de outro sítio não a acende. Os textos da pílula das guias, dos centros
-// e do Flip são os que tinham na barra de cima; o Flip no Free continua sem dica, e o
-// nome da pílula («Type guides»), o «Colour», a contagem e a Print list
-// também: a dica repetia o que lá está escrito (pedido do Ângelo, 30/Nov).
+// caminho de outro sítio não a acende. O texto do Flip é o que tinha na barra de
+// cima; o Flip no Free continua sem dica, e o «Colour», a contagem e a Print list
+// também: a dica repetia o que lá está escrito (pedido do Ângelo, 30/Nov). (As
+// da grelha, das guias, dos centros e da folha estão, desde 21/Dez, na barra de
+// baixo e na janela das letras: ver desenharBarraDeBaixo e desenharJanelaDasLetras.)
 var dicaDasVersoes = { chave: null, desde: 0 };
-// O olho e o cadeado alternam: a dica diz o que o clique vai fazer.
-function dicaDasGuias(tipo) {
-    if (tipo === 'verGuias') return showGuides ? 'Hide guides' : 'Show guides';
-    if (tipo === 'bloqueioDasGuias') return guiasBloqueadas ? 'Unlock guides' : 'Lock guides';
-    return null;
+// As da folha, no menu do Frame (desde 21/Dez à tarde; de manhã, na janela das
+// letras, e até aí na barra de cima), com «this poster only» num cartaz (a
+// folha muda só o cartaz aberto; o papel A é de todas). Só o que as linhas do
+// menu não dizem (as dicas não repetem o que se vê: pedido do Ângelo, 7/Dez):
+// até aí eram 'Frame 1 (690 × 990 px / ≈ 25 × 35 cm)' e 'Paper size: A4 (210 ×
+// 297 mm)', e o menu já mostra os centímetros; a da Printing area diz o papel e
+// a medida, como a linha dele na folha. As linhas dos outros dois menus (Visible,
+// Locked, Vertical…) não têm: dizem o que fazem. Devolve null nas outras.
+function dicaDaFolha(tipo, cartaz) {
+    if (tipo === 'papelA') {
+        var p = papelA();
+        return p.nome + ' \u00b7 ' + p.mm[0] + ' × ' + p.mm[1] + ' mm';
+    }
+    var texto = { folhaF1: 'Frame 1 (690 × 990 px)', folhaF2: 'Frame 2 (990 × 1380 px)',
+                  folhaF3: 'Frame 3 (1380 × 1980 px)', aoAlto: 'Portrait', deitada: 'Landscape' }[tipo];
+    return texto ? texto + (cartaz ? ' — this poster only' : '') : null;
 }
 function desenharDicaDasVersoes() {
     var a = versaoSobOPonteiro();
     // «Colour» também não: diz o que é, e o interruptor mostra o estado (1/Dez).
     // Nem a Print list: o mesmo, com a seta.
-    var semDica = !a || ['nome', 'nomeDasGuias', 'cor', 'lista'].indexOf(a.tipo) >= 0 || (a.tipo === 'flip' && a.desligado);
+    var semDica = !a || ['nome', 'cor', 'lista'].indexOf(a.tipo) >= 0 || (a.tipo === 'flip' && a.desligado);
     var chave = semDica ? null : a.tipo + '|' + a.k;
     if (chave !== dicaDasVersoes.chave) { dicaDasVersoes.chave = chave; dicaDasVersoes.desde = millis(); }
     if (!chave || millis() - dicaDasVersoes.desde < ATRASO_DICA_PECA) return;
@@ -7224,23 +7355,20 @@ function desenharDicaDasVersoes() {
     var texto, nome = nomeDaVersao(a.k);
     // «at a time» (2/Dez): os números fixos podem passar do 9 (A.10, A.12);
     // o limite é de versões ao mesmo tempo.
-    var limite = (cartaz ? 'A poster' : 'A letter') + ' can have up to ' + MAX_VERSOES + ' versions at a time';
-    if (dicaDasGuias(a.tipo)) texto = dicaDasGuias(a.tipo);
-    else if (a.tipo === 'centroV') texto = 'Vertical Centre';
-    else if (a.tipo === 'centroH') texto = 'Horizontal Centre';
-    else if (a.tipo === 'flip') texto = 'Flip Horizontal Composition';
-    else if (a.tipo === 'mais') texto = a.desligado ? limite : 'Add an empty version after ' + nome;
+    var limite = (cartaz ? 'A poster' : 'A letter') + ' can have up to ' + MAX_VERSOES + ' frames at a time';
+    if (a.tipo === 'flip') texto = 'Flip Horizontal Composition';
+    else if (a.tipo === 'mais') texto = a.desligado ? limite : 'Add an empty frame after ' + nome;
     else if (a.tipo === 'duplicar') texto = a.desligado ? limite : 'Duplicate ' + nome;
     else if (a.tipo === 'apagar') texto = a.esvazia ? (a.desligado ? nome + ' is empty' : 'Clear ' + nome) : 'Delete ' + nome;
     else if (a.tipo === 'folha') texto = 'Work on ' + nome;
     else texto = telaLigada(letraDaTela(a.k)) === a.k
-        ? (cartaz ? 'In use: side list' : 'In use: side list and Preview word')   // a Print list é de cada folha, desde 7/Dez
+        ? 'Selected frame'   // palavras do Ângelo (23/Dez); até aí dizia onde a versão ligada aparece
         : 'Use ' + nome + (cartaz ? ' for this poster' : ' for this letter');
     // Por cima do ponteiro; junto à barra de cima não há lá espaço, e passa
     // para baixo, para não tapar o controlo.
     var g = globalScale, yDica = mouseY - 24 * g;
     if (yDica < topBarHeight + 16 * g) yDica = mouseY + 28 * g;
-    desenharCaixaDeDica(texto, mouseX, yDica, sidebarWidth);
+    desenharCaixaDeDica(texto, mouseX, yDica);
 }
 
 // Fazer o que o alvo pede. Devolve true se fez alguma coisa.
@@ -7256,9 +7384,9 @@ function aplicarAlvoDeVersao(alvo) {
     if (alvo.tipo === 'cor') return alternarCorDaFolha(alvo.k);   // só nessa folha, sem a abrir
     if (alvo.tipo === 'lista') return alternarListaDaFolha(alvo.k);
     if (alvo.tipo === 'flip') return virarFolha(alvo.k);
-    if (CONTROLOS_DAS_GUIAS.indexOf(alvo.tipo) >= 0) return escolherNasGuias(alvo.tipo);
-    if (alvo.tipo === 'centroV') { showCenterV = !showCenterV; return true; }   // em todas as folhas, como as guias
-    if (alvo.tipo === 'centroH') { showCenterH = !showCenterH; return true; }
+    // (A grelha, as guias, os centros e a folha, que de 20/Dez à noite a 21/Dez
+    // estavam à volta de cada folha, estão na barra de baixo e na janela das
+    // letras: ver fazerNaPilula.)
     return false;
 }
 
@@ -7292,8 +7420,8 @@ function virarFolha(k) {
     return true;
 }
 
-// O olho e o cadeado da pílula das guias, em qualquer folha: o olho mostra ou
-// esconde, o cadeado desbloqueia ou bloqueia (cada clique troca). Mudam as
+// O Visible e o Locked das type guides, no menu das Guides (desde 21/Dez à tarde;
+// até aí, o olho e o cadeado da pílula das guias): cada clique troca. Mudam as
 // guias de todas as folhas (são as mesmas), sem abrir essa versão nem mexer na
 // ferramenta ou na selecção; esconder não mexe no bloqueio, nem bloquear na
 // vista. Fica para a visita seguinte (guardarGuias).
@@ -7302,6 +7430,40 @@ function escolherNasGuias(tipo) {
     else if (tipo === 'bloqueioDasGuias') guiasBloqueadas = !guiasBloqueadas;
     else return false;
     guardarGuias();
+    return true;
+}
+
+// A folha no cabeçalho de uma folha, em qualquer das folhas: o formato e a
+// orientação mudam a folha de todas as versões da letra (ou do cartaz), que a
+// partilham, sem abrir essa versão; o papel A liga e desliga a linha dele. É o
+// que fazia o controlo da folha na barra de cima, até à noite de 20/Dez: o aviso,
+// e o que fica de fora apagado, estão no aplicarMudancaDeFolha.
+function escolherNaFolha(tipo) {
+    if (tipo === 'papelA') { showPapelA = !showPapelA; return true; }
+    var formato = ['folhaF1', 'folhaF2', 'folhaF3'].indexOf(tipo);
+    if (formato >= 0) {
+        var idxAnterior = currentArtboardIdx;
+        // Só conta quando a folha mudou mesmo: carregar no formato que já estava
+        // escolhido, ou recusar o aviso, não é uma troca. E só no alfabeto: no
+        // cartaz o formato é do cartaz aberto, e a coluna é sobre a folha em que
+        // se desenha o alfabeto.
+        if (aplicarMudancaDeFolha(function () { currentArtboardIdx = formato; },
+                                  function () { currentArtboardIdx = idxAnterior; })
+            && formato !== idxAnterior && sessao && !modoCartaz) {
+            acoes.trocasDeFormato++;
+        }
+    } else if (tipo === 'aoAlto' || tipo === 'deitada') {
+        var novaOrient = (tipo === 'deitada'), orientAnterior = isLandscape;
+        if (aplicarMudancaDeFolha(function () { isLandscape = novaOrient; },
+                                  function () { isLandscape = orientAnterior; })
+            && novaOrient !== orientAnterior && sessao && !modoCartaz) {
+            acoes.trocasDeOrientacao++;
+        }
+    } else return false;
+    // O aviso, quando aparece, abre-se dentro do mousedown e engole o mouseup
+    // (ver virarFolha): acaba aqui o clique, aceite ou recusado.
+    porPressao(false);
+    arrastoComecouNaTela = false;
     return true;
 }
 
@@ -7658,18 +7820,18 @@ function apagarVersao(k) {
 
 // Depois de criar uma versão: se a folha dela não se vê por inteiro na
 // horizontal, a prancheta desloca-se só o que falta (um salto de propósito).
-// À direita, até à coluna das notas (a caixa das camadas, a legenda das guias
-// e a miniatura da letra), se a folha couber antes dela. A caixa das camadas
-// tapava o duplicar e o lixo do cabeçalho da versão acabada de criar (1/Dez), e
-// a miniatura tapava a Print list, a contagem e o Flip, desde que estão à
-// direita por baixo da folha (7/Dez): o clique não lhes chegava. A coluna conta
-// mesmo sem miniatura: numa versão vazia, ela aparece com a primeira peça. Uma
-// folha que não caiba antes da coluna só se desvia da caixa das camadas.
+// À direita, até à coluna da direita (desde 20/Dez, a janela das letras, com a
+// caixa das camadas e as notas por baixo; até aí só as notas, e a folha que
+// não coubesse antes delas só se desviava da caixa das camadas). A caixa das
+// camadas tapava o duplicar e o lixo do cabeçalho da versão acabada de criar
+// (1/Dez), e a miniatura tapava a Print list, a contagem e o Flip, desde que
+// estão à direita por baixo da folha (7/Dez): o clique não lhes chegava. Uma
+// folha que não caiba entre as janelas dos dois lados fica com a borda
+// esquerda à vista.
 function trazerAtivaParaAVista() {
     var x0 = centerX + (artOffsetX - GRID_CX) * tileSize, w = artW * tileSize;
-    var esq = sidebarWidth + 20 * globalScale, dir = width - 20 * globalScale;
-    var p = planoDaColuna(), coluna = p.dir - p.W - 8 * globalScale;
-    if (p.camadas || w <= coluna - esq) dir = Math.min(dir, coluna);
+    var esq = direitaDasJanelasDaEsquerda() + 20 * globalScale, dir = width - 20 * globalScale;   // à direita das janelas da esquerda
+    dir = Math.min(dir, esquerdaDaColunaDaDireita() - 8 * globalScale);
     var mover = 0;
     if (x0 + w > dir) mover = dir - (x0 + w);
     if (x0 + mover < esq) mover = esq - x0;
@@ -7694,55 +7856,874 @@ function initAllCharacters() {
 }
 
 // A margem até às bordas da janela, à escala 1 (pedido do Ângelo, 1/Dez: as
-// margens todas iguais). É a que a barra de cima e a barra lateral já tinham à
-// esquerda (a primeira coluna, centrada nos 30, com caixas de 34): agora é
-// também a de cima e a de baixo da barra de cima, a da direita do Export e do
-// Projects, e a da coluna das notas da direita (a caixa das camadas por baixo da
-// barra de cima; a legenda das guias e a miniatura da letra em baixo).
-var MARGEM_DA_JANELA = 13;
+// margens todas iguais): a das janelas que flutuam sobre a prancheta (a barra de
+// navegação, as janelas dos dois lados, a caixa das camadas, a miniatura da
+// letra) até às bordas e entre si (até 22/Dez, também a da legenda das guias, no
+// fundo da coluna da direita).
+// Desde a noite de 20/Dez, depois do corte de luz (pedido do Ângelo: «o espaço
+// entre os thumbnails e o padding passam para 10, os thumbnails passam para 30.
+// As ferramentas de navegação e controles segmentados passam também para 30. A
+// margem por fora passa também para 10»): 10 por fora, 10 por dentro e entre as
+// caixas, caixas de 30, uma a cada 40, e janelas de 130 de largura. Até aí eram 13
+// por fora, 11 por dentro e entre as caixas, caixas de 34 a cada 45 e janelas de
+// 146: os comentários mais antigos falam dessas medidas. A página dos projectos
+// também passou a estas, logo a seguir (pedido dele: «Sim, passa também»).
+var MARGEM_DA_JANELA = 10;
+// À escala 1: entre as caixas e a borda da janela (o padding), e entre o controlo
+// de cima de uma janela (o Fill / Dot, o Alphabet / Poster) e a grelha. É o
+// intervalo que separa duas caixas. (11 até à noite de 20/Dez, e declarada mais
+// abaixo, junto da janela dos módulos: a LINHA_DA_NAVEGACAO precisa dela aqui.)
+var MARGEM_DOS_MODULOS = 10;
+// O lado das caixas das janelas (os módulos, as letras, as ferramentas e os botões
+// da barra de navegação), que é também a altura dos controlos segmentados, e a
+// distância de uma caixa à seguinte (34 e 45 até à noite de 20/Dez).
+var CAIXA_DAS_JANELAS = 30;
+var PASSO_DAS_JANELAS = CAIXA_DAS_JANELAS + MARGEM_DOS_MODULOS;   // 40
+// O lado dos ícones dessas caixas (as ferramentas, a barra de navegação e as acções
+// dos cartazes): 20 nas caixas de 34, e encolheram com elas. Os desenhos dos
+// módulos e das letras encolhem sozinhos, com a folga fixa que têm.
+var ICONE_DAS_JANELAS = 18;
+// Os cantos (pedido do Ângelo, 21/Dez, com o exemplo «Outer radius = inner
+// radius + padding»: «temos de fazer este cálculo para fazer com que as
+// curvaturas exteriores acompanhem as curvaturas interiores… tens que adicionar à
+// curvatura interior o padding para obter o valor da curvatura exterior»). As
+// caixas, os botões e as pílulas das janelas têm cantos de 6; as janelas, a barra
+// de navegação e a barra de baixo, que os têm a 10 da borda, 6 + 10 = 16 (até aí,
+// 6 como as caixas), e a caixa da miniatura da letra, com o mesmo padding e na
+// coluna delas, também. Dentro das pílulas, a
+// parte escolhida ou apontada tem 4, a 2 da borda: 4 + 2 = 6, já estava. A
+// caixa das camadas (4 + 4 = 8), a da Print list aberta (6 + 5 = 11), o menu do
+// botão direito (5 + 5 = 10) e a escolha da tinta de uma camada (5 + 8 = 13)
+// fazem a mesma conta com o padding delas. As notas e as dicas, sem nada
+// arredondado dentro, ficam com 6.
+var CANTO_DAS_CAIXAS = 6;
+var CANTO_DAS_JANELAS = CANTO_DAS_CAIXAS + MARGEM_DOS_MODULOS;   // 16
 
-// As três linhas da barra de cima, de cima para baixo: modos de trabalho,
-// ferramentas e módulos (o centro de cada uma, à escala 1). Num sítio só, para
-// o desenho e os cliques nunca divergirem. A primeira começa a 13 da borda de
-// cima, como a primeira coluna da esquerda, e a barra acaba 13 abaixo da
-// última (ver calculateLayout; até 1/Dez eram 35, 80 e 125, com 18 em cima e
-// em baixo).
-var LINHA_MODOS = 30, LINHA_FERRAMENTAS = 75, LINHA_MODULOS = 120;
+// --- EM CIMA, DESDE A NOITE DE 20/DEZ: SÓ A BARRA DE NAVEGAÇÃO ---------------
+// A barra de cima, que desde a noite de 18/Dez era uma janela no canto de cima à
+// esquerda e desde a manhã de 20/Dez só tinha a linha dos modos de trabalho,
+// saiu (pedido do Ângelo, 20/Dez à noite): o Letterpress / Free passou para uma
+// janela dele, entre a das ferramentas e a dos módulos; a grelha («Grid», o Line
+// / Dot e o olho), para a barra por baixo de cada folha, por cima das Type
+// guides; e a folha (F1 · F2 · F3, ao alto / deitada e o papel A), para o
+// cabeçalho de cada folha, ao lado do nome. Desde 21/Dez, o Letterpress / Free
+// está na janela das ferramentas, e a grelha e a folha nos menus da barra de
+// baixo (ver OS MENUS DA BARRA DE BAIXO). Em
+// cima fica a barra de navegação, ao meio (ver A BARRA DE NAVEGAÇÃO), e as
+// janelas dos dois lados sobem até à margem de cima.
+// O centro da linha da barra de navegação, à escala 1: 10 + 10 + 15 = 35 (13 + 11
+// + 17 = 41 até à noite de 20/Dez, depois do corte de luz). A barra acaba 10
+// abaixo dela, a 60 (ver calculateLayout: topBarHeight é a borda de baixo dela, e
+// as folhas centram-se por baixo).
+var LINHA_DA_NAVEGACAO = MARGEM_DA_JANELA + MARGEM_DOS_MODULOS + CAIXA_DAS_JANELAS / 2;
 
-// A linha das ferramentas, em colunas de 45 a partir dos 30 (as da paleta, por
-// baixo), seguida e sem buracos (pedido do Ângelo, 30/Nov: «tudo encostado»):
-// os botões 0–6 (Move / Select … Horizontal Symmetry e o Fit) nas colunas 0–6, a
-// rotação (três colunas) centrada na 8, e o Undo e o Redo, a seguir à rotação,
-// na 10 e na 11. O controlo Guides e o Flip, que de 28 a 30/Nov estavam nesta
-// linha (e a faziam passar a paleta), foram para a barra por baixo de cada
-// folha (ver geometriaDosRodapes), e os dois centros também, a 8/Dez. A barra do
-// zoom, entre o Fit e a rotação, tinha cinco colunas; deu lugar à lupa, a seguir
-// ao Pan Camera (pedido do Ângelo, 8/Dez). O Toggle Grid é, desde esse dia, o
-// olho do controlo da grelha, na linha de cima (ver drawControloDaGrelha). Num
-// sítio só, para o desenho, os cliques e a escala nunca divergirem.
-var COLUNAS_DOS_BOTOES = [0, 1, 2, 3, 4, 5, 6, 10, 11];   // os nove botões, pela ordem do toolsList do drawUI
-var COLUNA_DA_ROTACAO = 8, COLUNAS_DA_ROTACAO = 3;        // o centro da caixa, e quantas colunas ocupa
-// Onde acaba o último botão da linha (o Redo), à escala 1.
-function fimDaLinhaDasFerramentas() { return 30 + COLUNAS_DOS_BOTOES[COLUNAS_DOS_BOTOES.length - 1] * 45 + 34 / 2; }
-
-// Rodapé da barra lateral: dois botões de texto, um sobre o outro — Guide (o
-// manual) e pragmatipo.pt (o regresso ao site). Os modos passaram para a barra
-// de cima; o Flip também, e depois (30/Nov) para a barra por baixo das folhas.
-var ALTURA_RODAPE_LATERAL = 96;
-
-// Cabeçalho da barra lateral, onde vive o controlo Alphabet/Poster. Fica fora
-// da zona com scroll, para não subir com o alfabeto.
-var ALTURA_CABECALHO_MODO = 50;
-function getSeletorModo() {
-    var g = (typeof globalScale !== 'undefined') ? globalScale : 1;
-    var gap = 45 * g, inicio = 30 * g, cSize = 34 * g;
-    // Mesma largura e altura do bloco dos thumbnails: três colunas de ponta a
-    // ponta. É a mesma expressão que os botões do rodapé usam, para os três
-    // blocos da barra ficarem alinhados entre si.
-    return { x: inicio + gap, y: topBarHeight + 25 * g,
-             w: (2 * gap) + cSize, h: cSize };
+// A interface de cima é a barra de navegação: um clique nela é tratado pelo
+// checkTopBarClick. (O nome ficou de quando era também a barra de cima.)
+function sobreBarraDeCimaEm(x, y) {
+    var n = getBarraDeNavegacao();
+    return x > n.x0 && x < n.x1 && y > n.y0 && y < n.y1;
 }
-function getCharTop() { return topBarHeight + ALTURA_CABECALHO_MODO * globalScale; }
+function sobreBarraDeCima() { return sobreBarraDeCimaEm(mouseX, mouseY); }
+
+// --- A BARRA DE NAVEGAÇÃO (pedido do Ângelo, 20/Dez: «onde diz Export, Project,
+// o Guide e o Pragmatipo, eu queria passar isto tudo para uma navbar no topo do
+// ecrã… uma casinha… que nos leva para o pragmatipo.pt… o símbolo dos
+// projects… o símbolo do guide… o símbolo do export… E isto ficava de igual
+// forma a flutuar no topo do ecrã») ---
+// Uma janela em cima, ao meio do ecrã (desde a noite de 20/Dez: «quero que fique
+// centrado horizontalmente no ecrã… que em termos de padding, que respeite tudo o
+// restante»; de manhã ficava no canto de cima à direita), com as medidas das
+// outras janelas: à margem da borda de cima, com o padding delas até aos botões e quatro
+// botões de 34 com um ícone de 20, como os das ferramentas, a 45 uns dos outros.
+// Da esquerda para a direita: o pragmatipo.pt (a casa), o Projects (os quatro
+// quadrados; na consulta, o Import), o Guide (o livro aberto; verde enquanto está
+// aberto) e o Export (a seta a sair da caixa; verde com o menu aberto, que abre
+// por baixo dele). Até 20/Dez o Export e o Projects eram botões com texto na ponta
+// direita da barra de cima, e o Guide e o pragmatipo.pt ficavam no canto de baixo
+// à esquerda.
+// O nome do projecto aberto vai dentro do Export, à direita da seta (pedido do
+// Ângelo, 22/Dez: «quero que o nome do Project One, ou o nome do projeto, fique
+// dentro do thumbnail do botão Export… é aquilo que se pode fazer com um
+// projeto»; e, visto o esquema, «que o ícone fique do lado esquerdo»): um botão
+// só, que cresce para a direita com o nome, com o contorno verde à volta dos
+// dois ao passar e o menu a abrir por baixo dele. Até aí, o nome ficava à
+// esquerda da casa, a 11 dela, a cinzento. A janela cresce com ele, sempre ao
+// meio do ecrã, e o nome encurta-se para ela ficar a 10 das janelas dos lados
+// (sem lugar nem para as reticências, o Export fica só com a seta).
+// Põe os botões no btnHome, no btnProjectos, no btnAtalhos e no btnExport, para
+// o desenho, os cliques e o menu do Export, e devolve a caixa (x0…x1, y0…y1) e
+// o nome (`nome`: o texto, onde começa e se foi encurtado), ou null.
+var BOTOES_DA_NAVEGACAO = 4;
+var nomeDaNavegacao = { chave: '', texto: '', largura: 0 };   // o nome encurtado, guardado entre frames
+function getBarraDeNavegacao() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g, passo = PASSO_DAS_JANELAS * g;
+    var botoes = (BOTOES_DA_NAVEGACAO - 1) * passo + caixa, cy = LINHA_DA_NAVEGACAO * g, meio = width / 2;
+    // Até onde a janela pode ir de cada lado do meio: a 10 das janelas dos lados
+    // (com elas escondidas, das bordas).
+    var meia = Math.min(meio - (direitaDasJanelasDaEsquerda() + M), esquerdaDaColunaDaDireita() - M - meio);
+    var comNome = 0;
+    if (!MODO_CONSULTA && projectoAberto) {
+        var larg = 2 * meia - (m + botoes + m) - m;   // o lugar do nome, dentro do Export, com 10 depois dele
+        if (larg >= 12 * g) {   // senão, nem as reticências cabem
+            // Com a letra na chave, como na barra de baixo: online, a Marist pode
+            // chegar depois do 1.º desenho (revisão de 22/Dez).
+            var chave = projectoAberto.nome + '|' + Math.round(larg * 100) + '|' + g + '|' + String(textFont());
+            if (chave !== nomeDaNavegacao.chave) {
+                push(); textSize(11 * g); textStyle(NORMAL);
+                var t = encurtar(projectoAberto.nome, larg);
+                nomeDaNavegacao = { chave: chave, texto: t, largura: textWidth(t) };
+                pop();
+            }
+            comNome = nomeDaNavegacao.largura + m;
+        }
+    }
+    var x0 = meio - (m + botoes + comNome + m) / 2, x1 = x0 + m + botoes + comNome + m;
+    var xCasa = x0 + m;   // a borda esquerda da casa
+    [btnHome, btnProjectos, btnAtalhos, btnExport].forEach(function (b, k) {
+        b.w = b.h = caixa; b.x = xCasa + caixa / 2 + k * passo; b.y = cy; b.visivel = true;
+    });
+    // O Export cresce para a direita com o nome: a seta fica na ponta esquerda.
+    var xExport = xCasa + (BOTOES_DA_NAVEGACAO - 1) * passo;
+    btnExport.w = caixa + comNome; btnExport.x = xExport + btnExport.w / 2;
+    var nome = comNome ? { texto: nomeDaNavegacao.texto, x: xExport + caixa,
+                           encurtado: nomeDaNavegacao.texto !== projectoAberto.nome } : null;
+    return { x0: x0, y0: M, x1: x1, y1: topBarHeight, y: cy, nome: nome };
+}
+
+// Desenha a barra de navegação: a janela e os quatro botões, como os das
+// ferramentas (as mesmas caixas, com o contorno verde ao passar), com o Guide
+// verde enquanto está aberto e o Export verde com o menu aberto, como eram os
+// botões de texto, e com o nome do projecto à direita da seta. Devolve a dica
+// do que está debaixo do ponteiro ({ texto, x, y }: por baixo do botão), ou
+// null. Com a Preview alphabet aberta os quatro continuam a funcionar, como o
+// Export e o Projects na barra de cima.
+function desenharBarraDeNavegacao() {
+    var n = getBarraDeNavegacao(), g = globalScale, c = CAIXA_DAS_JANELAS * g, dica = null;
+    var livre = !showShortcutsModal && pairaLivre();
+    push();
+    rectMode(CORNERS); fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(n.x0, n.y0, n.x1, n.y1, CANTO_DAS_JANELAS * g);
+    var botoes = [
+        // As dicas são os nomes que os botões tinham escritos (o pragmatipo.pt e o
+        // Guide no canto de baixo, o Projects e o Export na barra de cima). Com o
+        // nome encurtado, a do Export di-lo inteiro (até 22/Dez, dizia-o a dica do
+        // nome, que ficava fora dele).
+        { b: btnHome, icone: toolIcons.casa, desenho: 'casa', dica: 'pragmatipo.pt', aceso: false },
+        { b: btnProjectos, icone: MODO_CONSULTA ? toolIcons.importar : toolIcons.projectos,
+          desenho: MODO_CONSULTA ? 'importar' : 'projectos', dica: MODO_CONSULTA ? 'Import' : 'Projects', aceso: false },
+        { b: btnAtalhos, icone: toolIcons.guia, desenho: 'guia', dica: 'Guide', aceso: showShortcutsModal },
+        { b: btnExport, icone: toolIcons.exportar, desenho: 'exportar', aceso: menuDeQuem === 'export',
+          dica: n.nome && n.nome.encurtado ? 'Export \u201c' + projectoAberto.nome + '\u201d' : 'Export' }
+    ];
+    rectMode(CENTER); imageMode(CENTER);
+    botoes.forEach(function (v) {
+        var b = v.b, sobre = livre && dentroDe(b), xi = b.x - b.w / 2 + c / 2;   // o ícone, na ponta esquerda
+        fill(v.aceso ? [220, 255, 220] : 249);
+        stroke(v.aceso ? [0, 150, 0] : (sobre ? [0, 200, 0] : 238)); strokeWeight(0.75);
+        rect(b.x, b.y, b.w, c, 6 * g);
+        // Os ícones são pretos, como os das ferramentas (ver desenharIconeDaPasta).
+        if (iconeCarregado(v.icone)) { tint(sobre ? 40 : 80); image(v.icone, xi, b.y, ICONE_DAS_JANELAS * g, ICONE_DAS_JANELAS * g); noTint(); }
+        else desenharIconeDaNavegacao(v.desenho, xi, b.y, sobre ? 40 : 80);
+        if (v.b === btnExport && n.nome) {
+            noStroke(); fill(sobre ? 40 : 80); textAlign(LEFT, CENTER); textStyle(NORMAL); textSize(11 * g);
+            text(n.nome.texto, n.nome.x, b.y);
+        }
+        if (sobre) dica = { texto: v.dica, x: b.x, y: b.y + c / 2 + 15 * g };
+    });
+    pop();
+    return dica;
+}
+
+// Os ícones da barra de navegação, desenhados à mão, para quando o SVG não chega
+// (por exemplo, ainda sem estar no GitHub): a casa, os quatro quadrados, a seta a
+// entrar no tabuleiro do Import, o livro aberto e a seta a sair da caixa.
+function desenharIconeDaNavegacao(qual, x, y, cinza) {
+    var g = globalScale;
+    push(); noFill(); stroke(cinza); strokeWeight(1.3 * g); rectMode(CENTER);
+    if (qual === 'casa') {
+        line(x - 7 * g, y - 1 * g, x, y - 7.5 * g); line(x, y - 7.5 * g, x + 7 * g, y - 1 * g);
+        rect(x, y + 3 * g, 11 * g, 9 * g);
+    } else if (qual === 'projectos') {
+        [[-3.6, -3.6], [3.6, -3.6], [-3.6, 3.6], [3.6, 3.6]].forEach(function (q) { rect(x + q[0] * g, y + q[1] * g, 5 * g, 5 * g); });
+    } else if (qual === 'importar') {
+        line(x, y - 6.5 * g, x, y + 2 * g); line(x - 3.5 * g, y - 1.5 * g, x, y + 2 * g); line(x, y + 2 * g, x + 3.5 * g, y - 1.5 * g);
+        line(x - 6 * g, y + 1 * g, x - 6 * g, y + 6 * g); line(x - 6 * g, y + 6 * g, x + 6 * g, y + 6 * g); line(x + 6 * g, y + 6 * g, x + 6 * g, y + 1 * g);
+    } else if (qual === 'guia') {
+        rect(x - 3.75 * g, y, 6.5 * g, 11 * g, 1 * g); rect(x + 3.75 * g, y, 6.5 * g, 11 * g, 1 * g);
+    } else if (qual === 'exportar') {
+        line(x, y - 7.5 * g, x, y + 1.5 * g); line(x - 3.5 * g, y - 4 * g, x, y - 7.5 * g); line(x, y - 7.5 * g, x + 3.5 * g, y - 4 * g);
+        line(x - 3 * g, y - 1 * g, x - 6.5 * g, y - 1 * g); line(x - 6.5 * g, y - 1 * g, x - 6.5 * g, y + 7 * g);
+        line(x - 6.5 * g, y + 7 * g, x + 6.5 * g, y + 7 * g); line(x + 6.5 * g, y + 7 * g, x + 6.5 * g, y - 1 * g); line(x + 6.5 * g, y - 1 * g, x + 3 * g, y - 1 * g);
+    }
+    pop();
+}
+
+// (As duas linhas que a barra de cima teve, a dos modos e a das ferramentas,
+// saíram a 20/Dez: ver EM CIMA, DESDE A NOITE DE 20/DEZ, e A JANELA DAS
+// FERRAMENTAS.)
+
+// ===========================================================================
+// AS PÍLULAS DAS JANELAS (pedido do Ângelo, 21/Dez)
+// ===========================================================================
+// «Sim, podemos avançar com esta alternativa, mas para manter aqui algumas
+// coerências, ali na zona do grid quero que o olho fique logo a seguir à palavra,
+// como aparece em Type Guides. E o resto pode ser como sugeriste.» A folha, a
+// grelha, as guias e os centros (nos menus da barra de baixo, desde a tarde: ver
+// OS MENUS DA BARRA DE BAIXO) aplicam-se a todas as
+// folhas, e saíram de à volta delas, onde se repetiam em cada uma, andavam com o
+// zoom e, com o F2 ou o F3, saíam do ecrã. Ficam em pílulas com o comportamento
+// que tinham lá, aprovado nesse dia («Ficou tudo certo, mas retiraste o outline
+// verde. Eu queria manter o outline verde. Não quero o line e o dot bold, quero
+// a regular também»): ao passar, o contorno da pílula inteira fica verde e a
+// parte debaixo do ponteiro fica com o fundo cinzento mais escuro
+// (CINZA_AO_PASSAR), sem escurecer a letra ou o ícone; ao clicar, o mesmo, pelo
+// menos TEMPO_DO_CLIQUE. A escolha (o F1, ao alto, o Line) fica com o fundo
+// branco e a letra ou o ícone a verde, sem negrito. O que se liga e desliga (a
+// Printing area, o Visible, um centro) tem um interruptor, que diz o estado: o
+// fundo não fica branco. (Menos o Word e o Alphabet, no menu do Preview: ligam-se
+// cada um por si, sem interruptor, e o que está ligado fica como uma escolha;
+// podem estar os dois.) A palavra («Frame», «Type guides») diz o que é, a
+// negrito: nunca fica cinzenta, mas conta para o contorno. As medidas são as
+// das janelas: 30 de altura, os cantos de 6, o texto a 10.5 (como o Fill / Dot)
+// e os ícones a 16. Com a Preview alphabet aberta, ficam a cinzento e sem efeito,
+// como estavam na barra de cima; a escolha continua a ler-se.
+//
+// Uma pílula é { x, y, w, h, u, partes } e cada parte { tipo, x, w } com o que
+// mostra: `nome` (a palavra), `texto` (uma escolha escrita) ou um ícone (pelo
+// tipo, ver desenharIconeDaParte); `longo`: o separador antes dela é o comprido
+// e mais escuro, entre partes que fazem coisas diferentes. Desde 21/Dez à tarde,
+// para os menus da barra de baixo: uma pílula `vertical` tem as partes umas por
+// baixo das outras, cada uma com `y` e `h` em vez de `x` e `w` (ver
+// caixaDaParte); uma escolha escrita pode ter `medida`, escrita à direita (o
+// `texto` fica à esquerda, com a `nota` a seguir); uma parte com `interruptor`
+// tem o ícone (`icone`), o `rotulo` e o interruptor à direita; e a pílula de um
+// botão com menu (`menu`: os da barra de baixo e o Preview, na janela das letras)
+// mostra o que está escolhido (`valor`: ver valorDoBotao) e fica com o contorno
+// verde com o menu dela aberto.
+var ICONE_DAS_PILULAS = 16;
+var controloCarregado = null;   // a parte de uma pílula das janelas em que se clicou: { tipo, em }
+
+// A parte carregada neste momento, ou null (como o botaoCarregadoAgora).
+function controloCarregadoAgora() {
+    if (controloCarregado && !mouseIsPressed && millis() - controloCarregado.em >= TEMPO_DO_CLIQUE) controloCarregado = null;
+    return controloCarregado;
+}
+
+// A caixa de uma parte (x, y, w, h): numa pílula deitada, a largura dela e a
+// altura da pílula; numa `vertical`, a largura da pílula e a altura dela.
+function caixaDaParte(p, s) {
+    return p.vertical ? { x: p.x, y: s.y, w: p.w, h: s.h } : { x: s.x, y: p.y, w: s.w, h: p.h };
+}
+
+// A parte de uma das pílulas num ponto: { pilula, parte }, ou null.
+function parteDaPilulaEm(pilulas, x, y) {
+    for (var i = 0; pilulas && i < pilulas.length; i++) {
+        var p = pilulas[i];
+        if (x <= p.x || x >= p.x + p.w || y <= p.y || y >= p.y + p.h) continue;
+        for (var j = 0; j < p.partes.length; j++) {
+            var s = p.partes[j], c = caixaDaParte(p, s);
+            if (x > c.x && x < c.x + c.w && y > c.y && y < c.y + c.h) return { pilula: p, parte: s };
+        }
+    }
+    return null;
+}
+
+// Uma parte escolhida, com o fundo branco e a verde (as que têm interruptor: ver
+// parteLigada). O Word e o Alphabet, no menu do Preview, podem estar os dois.
+function parteEscolhida(tipo) {
+    return { folhaF1: currentArtboardIdx === 0, folhaF2: currentArtboardIdx === 1, folhaF3: currentArtboardIdx === 2,
+             aoAlto: !isLandscape, deitada: isLandscape,
+             linhasDaGrelha: currentGridStyle === 'lines', pontosDaGrelha: currentGridStyle === 'dots',
+             modoAlfabeto: !modoCartaz, modoCartaz: modoCartaz,
+             temaFill: currentVisualTheme === 'fill', temaDot: currentVisualTheme === 'dotted',
+             modoLetterpress: !isOverlapMode, modoLivre: isOverlapMode,
+             verPalavra: showWordPreview, verAlfabeto: showAlphabetPreview }[tipo] === true;
+}
+
+// As três escolhas de duas partes, no topo das janelas (desde 21/Dez, mais tarde,
+// pílulas como as outras: pedido do Ângelo, «Sim, podem começar a funcionar com
+// as pílulas novas»; até aí, o drawSegmentedControl, com a escolha a negrito e
+// sem contorno verde): o Alphabet / Poster, na das letras, o Fill / Dot, na dos
+// módulos, e o Letterpress / Free, na das ferramentas. `c` é a caixa pelo centro
+// (como o seletor, o tema e o modo das janelas), e cada parte fica com metade.
+var ESCOLHAS_DE_DUAS = {
+    seletor: [{ tipo: 'modoAlfabeto', texto: 'Alphabet' }, { tipo: 'modoCartaz', texto: 'Poster' }],
+    tema: [{ tipo: 'temaFill', texto: 'Fill' }, { tipo: 'temaDot', texto: 'Dot' }],
+    modo: [{ tipo: 'modoLetterpress', texto: 'Letterpress' }, { tipo: 'modoLivre', texto: 'Free' }]
+};
+function pilulaDeDuasEscolhas(c, qual) {
+    var x = c.x - c.w / 2, metade = c.w / 2;
+    return { x: x, y: c.y - c.h / 2, w: c.w, h: c.h, u: globalScale,
+             partes: ESCOLHAS_DE_DUAS[qual].map(function (s, k) {
+                 return { tipo: s.tipo, texto: s.texto, x: x + k * metade, w: metade };
+             }) };
+}
+
+// O botão Preview, na janela das letras, por baixo do Alphabet / Poster: igual aos
+// da barra de baixo (a palavra e, num fundo branco, o olho e a seta do menu), com
+// a largura da janela e a seta para a esquerda, para onde o menu se abre (ver OS
+// MENUS DA BARRA DE BAIXO). No menu, numa linha só, o Word e o Alphabet, a Preview
+// word e a Preview alphabet; o olho fica aberto, e a verde, com alguma das duas à
+// vista. (Pedido do Ângelo, 21/Dez ao fim da tarde: «esse preview vai ter um caret a
+// apontar para o lado esquerdo. Clicando […] aparece-nos a possibilidade de
+// escolher entre o Word e o alfabeto. Pronto, no fundo, aqui os grafismos é imitar
+// os comportamentos da navbar inferior que agora temos»; e, ao ver o menu com duas
+// linhas, cada uma com um ícone e um interruptor: «estamos a complicar. Não
+// precisamos dos ícones, nem precisamos do toggle. […] ficamos só com a palavra
+// Word e a palavra alfabeto. Um botão para cada uma». Até à tarde desse dia eram
+// dois botões, um por baixo do outro, e «temos 2 vezes a palavra Preview»; nessa
+// tarde, uma linha com Word | Alphabet, com e sem a palavra «Preview».)
+// Nos cartazes não há: devolve null.
+function pilulaDaPreview(j) {
+    var b = (j || getJanelaDasLetras()).preview;
+    if (!b) return null;
+    var g = globalScale, valor = larguraDoValor('preview', g);
+    return { x: b.x, y: b.y, w: b.w, h: b.h, u: g, menu: 'preview',
+             partes: [{ tipo: 'nomeDaPreview', nome: 'Preview', x: b.x, w: b.w - valor },
+                      { tipo: 'valorDaPreview', valor: true, longo: true, x: b.x + b.w - valor, w: valor }] };
+}
+
+// O que está ligado, numa parte com interruptor (nos menus da barra de baixo).
+function parteLigada(tipo) {
+    return { papelA: showPapelA, verGrelha: showSmallGrid, verGuias: showGuides, bloqueioDasGuias: guiasBloqueadas,
+             centroV: showCenterV, centroH: showCenterH }[tipo] === true;
+}
+
+// Fazer o que a parte pede (o que fazia à volta das folhas: ver
+// aplicarAlvoDeVersao). Numa pílula com menu (`pilula`, um botão da barra de
+// baixo ou o Preview), qualquer parte abre e fecha o menu dela, a palavra também;
+// nas outras, a palavra não faz nada. Devolve true se fez alguma coisa.
+function fazerNaPilula(tipo, pilula) {
+    controloCarregado = { tipo: tipo, em: millis() };
+    if (pilula && pilula.menu) { alternarMenuDaBarra(pilula.menu); return true; }
+    if (tipo === 'verGrelha') { showSmallGrid = !showSmallGrid; return true; }
+    if (tipo === 'linhasDaGrelha') { currentGridStyle = 'lines'; return true; }
+    if (tipo === 'pontosDaGrelha') { currentGridStyle = 'dots'; return true; }
+    if (tipo === 'verGuias' || tipo === 'bloqueioDasGuias') return escolherNasGuias(tipo);
+    if (tipo === 'centroV') { showCenterV = !showCenterV; return true; }   // em todas as folhas
+    if (tipo === 'centroH') { showCenterH = !showCenterH; return true; }
+    if (CONTROLOS_DA_FOLHA.indexOf(tipo) >= 0) return escolherNaFolha(tipo);
+    // As três escolhas de duas partes (ver ESCOLHAS_DE_DUAS), pelas funções de sempre.
+    if (tipo === 'modoAlfabeto' || tipo === 'modoCartaz') { definirModoCartaz(tipo === 'modoCartaz'); return true; }
+    if (tipo === 'temaFill' || tipo === 'temaDot') { setVisualTheme(tipo === 'temaFill' ? 'fill' : 'dotted'); return true; }
+    if (tipo === 'modoLetterpress' || tipo === 'modoLivre') { definirModo(tipo === 'modoLivre'); return true; }
+    // As duas vistas do menu da Preview: cada uma por si, e podem estar as duas.
+    if (tipo === 'verPalavra') { if (showWordPreview) fecharPreview(); else abrirPreview(); return true; }
+    if (tipo === 'verAlfabeto') { if (showAlphabetPreview) fecharPreviewAlfabeto(); else abrirPreviewAlfabeto(); return true; }
+    return false;
+}
+
+// O ícone de uma parte, centrado em (x, y), na cor `cor`. O olho e o cadeado
+// mostram o estado em que estão (os de desenharIconeDasGuias; o `olhoAberto` e o
+// `olhoFechado`, para o botão Guides, que junta vários); a folha, o rectangle da
+// Phosphor, deitado no Landscape e rodado um quarto de volta no Portrait, e o
+// rectangle-dashed do papel A, ao alto ou deitado como a folha.
+function desenharIconeDaParte(tipo, x, y, cor, g) {
+    var lado = ICONE_DAS_PILULAS * g, gGuias = g * ICONE_DAS_PILULAS / 14;   // os das guias desenham-se a 14 × g
+    if (tipo === 'olhoAberto' || tipo === 'olhoFechado') return desenharIconeDasGuias(tipo === 'olhoAberto' ? 1 : 2, x, y, cor, gGuias);
+    if (tipo === 'verGrelha') return desenharIconeDasGuias(showSmallGrid ? 1 : 2, x, y, cor, gGuias);
+    if (tipo === 'verGuias') return desenharIconeDasGuias(showGuides ? 1 : 2, x, y, cor, gGuias);
+    if (tipo === 'bloqueioDasGuias') return desenharIconeDasGuias(guiasBloqueadas ? 4 : 3, x, y, cor, gGuias);
+    if (tipo === 'centroV' || tipo === 'centroH') return desenharIconeDaPasta(toolIcons[tipo], x, y, lado, cor);
+    var img = (tipo === 'papelA') ? toolIcons.folhaTracejada : toolIcons.folha;
+    var deitada = (tipo === 'deitada') || (tipo === 'papelA' && isLandscape);
+    if (desenharIconeDaPasta(img, x, y, lado, cor, deitada ? 0 : 90)) return;
+    // Sem o ficheiro, a folha desenhada, na proporção das folhas.
+    var u = g * ICONE_DAS_PILULAS / 14, curto = 7.5 * u, longo = 10.5 * u;
+    push();
+    noFill(); stroke(cor); strokeWeight(1.1 * u); strokeJoin(ROUND); rectMode(CENTER);
+    if (tipo === 'papelA') drawingContext.setLineDash([2 * u, 1.5 * u]);
+    rect(x, y, deitada ? longo : curto, deitada ? curto : longo, 1 * u);
+    drawingContext.setLineDash([]);
+    pop();
+}
+
+// Desenha uma pílula. `parada`: com a Preview alphabet aberta, a cinzento, sem
+// realce nem contorno.
+function desenharPilulaDaJanela(p, parada) {
+    var g = p.u;
+    var livre = !parada && !showShortcutsModal && pairaLivre() && !interfaceBloqueada();
+    var carregado = parada ? null : controloCarregadoAgora(), naPilula = !!p.menu && menuDaBarra === p.menu;
+    push();
+    // As escolhas escritas encolhem, por igual em todas as partes da pílula, se a
+    // mais comprida não couber com 4 de cada lado (o «Letterpress», em metade da
+    // janela das ferramentas, como no drawSegmentedControl que ele tinha). As que
+    // têm medida (no menu do Frame) cabem sempre, e a nota delas fica alinhada em
+    // todas as linhas, a contar do texto mais largo.
+    textSize(10.5 * g); textStyle(NORMAL);
+    var escalaDoTexto = 1, textoMaisLargo = 0;
+    p.partes.forEach(function (s) {
+        if (s.texto) textoMaisLargo = Math.max(textoMaisLargo, textWidth(s.texto));
+        if (s.texto && !s.medida) escalaDoTexto = Math.min(escalaDoTexto, (caixaDaParte(p, s).w - 8 * g) / Math.max(1, textWidth(s.texto)));
+    });
+    escalaDoTexto = Math.max(0.1, escalaDoTexto);
+    rectMode(CORNER);
+    fill(249); stroke(238); strokeWeight(0.75);
+    rect(p.x, p.y, p.w, p.h, 6 * g);
+    for (var j = 0; j < p.partes.length; j++) {
+        var s = p.partes[j], c = caixaDaParte(p, s), cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+        var sobre = livre && mouseX > c.x && mouseX < c.x + c.w && mouseY > c.y && mouseY < c.y + c.h;
+        var carregada = !!carregado && carregado.tipo === s.tipo;
+        if (sobre || carregada) naPilula = true;
+        var escolhida = !!s.valor || parteEscolhida(s.tipo);   // o botão de um menu mostra sempre o que está escolhido
+        if (escolhida || ((sobre || carregada) && !s.nome)) {
+            if (escolhida) { fill(255); stroke(238); strokeWeight(0.75); }
+            else { fill(CINZA_AO_PASSAR); noStroke(); }
+            rect(c.x + 2 * g, c.y + 2 * g, c.w - 4 * g, c.h - 4 * g, 4 * g);
+        }
+        if (j > 0) {
+            stroke(s.longo ? 225 : 238); strokeWeight(0.75);
+            if (p.vertical) line(p.x + MARGEM_DAS_PILULAS * g, c.y, p.x + p.w - MARGEM_DAS_PILULAS * g, c.y);
+            else {
+                var meia = s.longo ? p.h / 2 - 4 * g : p.h / 3;
+                line(c.x, cy - meia, c.x, cy + meia);
+            }
+        }
+        noStroke(); textSize(10.5 * g);
+        var corDaEscolha = parada ? color(CINZENTO_PARADO) : (escolhida ? color(0, 200, 0) : color(120));
+        if (s.nome) {
+            fill(parada ? CINZENTO_PARADO : 80); textAlign(LEFT, CENTER); textStyle(BOLD);
+            text(s.nome, c.x + MARGEM_DAS_PILULAS * g, cy);
+        } else if (s.interruptor) {
+            var ligada = parteLigada(s.tipo), xr = c.x + MARGEM_DAS_PILULAS * g;
+            // O ícone de um centro ligado fica a roxo, a cor da linha que mostra
+            // (como era o botão dele).
+            var eCentro = s.tipo === 'centroV' || s.tipo === 'centroH';
+            if (s.icone) {
+                desenharIconeDaParte(s.tipo, xr + ICONE_DAS_PILULAS * g / 2, cy, parada ? color(CINZENTO_PARADO) :
+                                     (ligada && eCentro ? color(150, 50, 255) : color(80)), g);
+                xr += (ICONE_DAS_PILULAS + 6) * g;
+            }
+            noStroke(); fill(parada ? CINZENTO_PARADO : 80); textAlign(LEFT, CENTER); textStyle(NORMAL); textSize(10.5 * g);
+            text(s.rotulo, xr, cy);
+            desenharInterruptorDaParte(c.x + c.w - MARGEM_DAS_PILULAS * g, cy, ligada, sobre || carregada, g);
+        } else if (s.texto && s.medida) {
+            fill(corDaEscolha); textStyle(NORMAL);
+            textAlign(LEFT, CENTER); text(s.texto, c.x + MARGEM_DAS_PILULAS * g, cy);
+            if (s.nota) text(s.nota, c.x + MARGEM_DAS_PILULAS * g + textoMaisLargo + textWidth(' '), cy);   // F1 ≈ A4, como se fosse escrito
+            if (!escolhida && !parada) fill(150);
+            textAlign(RIGHT, CENTER); text(s.medida, c.x + c.w - MARGEM_DAS_PILULAS * g, cy);
+        } else if (s.texto) {
+            fill(corDaEscolha);
+            textAlign(CENTER, CENTER); textStyle(NORMAL); textSize(10.5 * g * escalaDoTexto);
+            text(s.texto, cx, cy);
+        } else if (s.valor) {
+            desenharValorDoBotao(p.menu, cx, cy, parada, g);
+        } else {
+            desenharIconeDaParte(s.tipo, cx, cy, parada ? color(CINZENTO_PARADO) : (escolhida ? color(0, 200, 0) : color(80)), g);
+        }
+    }
+    textStyle(NORMAL);
+    if (naPilula) {
+        noFill(); stroke(0, 200, 0); strokeWeight(0.75);
+        rect(p.x, p.y, p.w, p.h, 6 * g);
+    }
+    pop();
+}
+
+// O interruptor de uma parte, com a borda direita em `direita` e centrado em
+// `cy`: o do «Colour» (ver desenharBotaoDaCor), ligado verde com a bola à
+// direita, desligado cinzento com a bola à esquerda (mais escuro com o ponteiro
+// por cima).
+function desenharInterruptorDaParte(direita, cy, ligado, escuro, g) {
+    var pw = 24 * g, ph = 13 * g, px = direita - pw, py = cy - ph / 2, r = ph - 4 * g;
+    push();
+    noStroke(); rectMode(CORNER);
+    if (ligado) fill(0, 200, 0); else fill(escuro ? 185 : 210);
+    rect(px, py, pw, ph, ph / 2);
+    fill(255);
+    ellipse(ligado ? px + pw - ph / 2 : px + ph / 2, cy, r, r);
+    pop();
+}
+
+// O que cada botão da barra de baixo (e o Preview) mostra ao lado da palavra (ver A
+// BARRA DE BAIXO): o ícone (pelo tipo, ver desenharIconeDaParte), o texto, se
+// tiver, e se está ligado. No Frame, a folha (ao alto ou deitada) e o tamanho; no
+// Grid, nas Guides e no Preview, só o olho: o da grelha; nas Guides, aberto com
+// alguma linha à vista (as type guides, que nos cartazes não há, ou um dos
+// centros); no Preview, com alguma das duas vistas.
+function valorDoBotao(qual) {
+    if (qual === 'folha') return { icone: isLandscape ? 'deitada' : 'aoAlto', texto: 'F' + (currentArtboardIdx + 1), ligado: true };
+    if (qual === 'grelha') return { icone: 'verGrelha', texto: '', ligado: showSmallGrid };
+    var alguma = qual === 'preview' ? showWordPreview || showAlphabetPreview
+                                    : (showGuides && !modoCartaz) || showCenterV || showCenterH;
+    return { icone: alguma ? 'olhoAberto' : 'olhoFechado', texto: '', ligado: alguma };
+}
+// Os textos que cada um pode ter: o lugar é o do mais largo, para o botão não
+// mudar de largura (nem a barra de sítio) com a escolha.
+var TEXTOS_DO_VALOR = { folha: ['F1', 'F2', 'F3'], grelha: [], guias: [], preview: [] };
+var VAO_DO_VALOR = [4, 5];   // do ícone ao texto, e do texto (ou do ícone) à seta
+function larguraDoTextoDoValor(qual, g) {
+    push(); textSize(10.5 * g); textStyle(NORMAL);
+    var tw = TEXTOS_DO_VALOR[qual].reduce(function (w, t) { return Math.max(w, textWidth(t)); }, 0);
+    pop();
+    return tw;
+}
+function conteudoDoValor(qual, g) {
+    var tw = larguraDoTextoDoValor(qual, g);
+    return (ICONE_DAS_PILULAS + (tw ? VAO_DO_VALOR[0] : 0) + VAO_DO_VALOR[1] + 2 * MEIA_SETA_DA_LISTA) * g + tw;
+}
+function larguraDoValor(qual, g) { return 2 * MARGEM_DAS_PILULAS * g + conteudoDoValor(qual, g); }
+
+// Desenha-o centrado em (cx, cy): a verde o que está ligado, a cinzento o que
+// está escondido, e a seta do menu, para onde ele abre (para cima, na barra; para a
+// esquerda, no Preview), e ao contrário com ele aberto (como a da Print list, que
+// vira com a lista aberta). O ícone e a seta ficam sempre no mesmo sítio.
+function desenharValorDoBotao(qual, cx, cy, parada, g) {
+    var v = valorDoBotao(qual), meia = conteudoDoValor(qual, g) / 2, d = MEIA_SETA_DA_LISTA * g;
+    var cor = parada ? color(CINZENTO_PARADO) : (v.ligado ? color(0, 200, 0) : color(120));
+    push();
+    desenharIconeDaParte(v.icone, cx - meia + ICONE_DAS_PILULAS * g / 2, cy, cor, g);
+    if (v.texto) {
+        noStroke(); fill(cor); textAlign(LEFT, CENTER); textSize(10.5 * g); textStyle(NORMAL);
+        text(v.texto, cx - meia + (ICONE_DAS_PILULAS + VAO_DO_VALOR[0]) * g, cy);
+    }
+    var x = cx + meia - d, s = menuDaBarra === qual ? 1 : -1;   // o meio da seta; -1: o bico para onde o menu abre
+    stroke(parada ? CINZENTO_PARADO : 120); strokeWeight(1.2 * g); noFill(); strokeCap(ROUND); strokeJoin(ROUND);
+    if (qual === 'preview') {
+        line(x - s * d / 2, cy - d, x + s * d / 2, cy);
+        line(x + s * d / 2, cy, x - s * d / 2, cy + d);
+    } else {
+        line(x - d, cy - s * d / 2, x, cy + s * d / 2);
+        line(x, cy + s * d / 2, x + d, cy - s * d / 2);
+    }
+    pop();
+}
+
+// ===========================================================================
+// A BARRA DE BAIXO (pedido do Ângelo, 21/Dez)
+// ===========================================================================
+// Uma janela em baixo, ao meio do ecrã, como a barra de navegação em cima (a 10
+// da borda de baixo, com o padding das janelas e as pílulas de 30: 50 de altura,
+// à escala 1), com três botões a 10 uns dos outros, cada um com o seu menu, que
+// se abre por cima dela (ver OS MENUS DA BARRA DE BAIXO): «Frame» (a folha),
+// «Grid» (a grelha) e «Guides» (as type guides e os centros). Cada botão tem a
+// palavra e, num fundo branco, o que está escolhido e a seta do menu (ver
+// valorDoBotao): no Frame, a folha, ao alto ou deitada, e o tamanho; no Grid e
+// nas Guides, só o olho. O que está à vista fica a verde; escondido, a cinzento.
+// O botão é a pílula inteira.
+//
+// Foi-se fazendo ao longo de 21/Dez. Até esse dia, a grelha (da noite de 20/Dez;
+// até aí na barra de cima, em Line | Dot e o olho), as guias e os centros
+// estavam na barra por baixo de cada folha. De manhã passaram para aqui, em três
+// pílulas com tudo à vista: «Grid», o olho e Line | Dot; «Type guides», o olho e
+// o cadeado, só no alfabeto; e «Centres», o Vertical Centre e o Horizontal
+// Centre. À tarde, a folha saiu da janela das letras («não gosto muito da opção
+// do F1, F2, F3 e do vertical e do horizontal estarem ali») para o botão Frame,
+// a primeira de três hipóteses («Escolho a A: o Frame na barra de baixo, com o
+// menu por cima dela»). E a seguir as outras três ficaram como ela, em dois
+// botões: «eu gostei desta lógica de termos o frame e termos esta espécie de drop
+// up. Eu queria fazer isso para a grid, queria fazer isso para o type guides e
+// para os centros. E basicamente eu queria juntar o type guides aos centros e
+// vamos passar a chamar isto de guides. E depois lá dentro fazemos a distinção de
+// type guides e de centros.» Por fim, o botão Grid, que dizia também Line ou Dot a
+// seguir ao olho, ficou igual ao das Guides: «na grid e na guide, mantemos só o
+// olho. Porque ali na grid diz line ou dot, e pronto, não faz muito sentido,
+// considerando que em guides depois só tem o olho se está visível ou não».
+//
+// Fica sempre no mesmo sítio: a faixa da Preview word abre-se por cima dela, e a
+// barra de toque do tablet também lá fica. Entre as janelas dos dois lados, a 10
+// delas, como a barra de navegação. Numa janela estreita, as palavras saem, uma
+// a uma, da direita para a esquerda: primeiro «Guides», depois «Grid» e por fim
+// «Frame» (pedido do Ângelo, 21/Dez: «eu vi que estás a diminuir o tamanho da
+// navbar inferior, mas eu basicamente quero que vás ocultando as palavras»; até
+// aí encolhia toda por igual); a dica do botão diz então o nome. Cabem todas a
+// partir de 636 px de largura, à escala 1 (com tudo à vista na barra, eram
+// precisos 863). Sem nenhuma, se ainda não couber (abaixo de 493), a barra
+// encolhe toda por igual até caber. É interface, como as janelas: nada se pinta,
+// apaga ou escolhe por baixo dela, nem com um arrasto que comece nela, a roda não
+// faz nada, e um toque é um clique (zona 'outra' do zonaDoToque). Com o Guide
+// aberto fica parada, por baixo dele, e num ecrã tão baixo que ele não lhe deixa
+// lugar, sai (ver barraDeBaixoAVista; até 23/Dez o Guide, um cartão ao meio do
+// ecrã, tapava-a).
+var MARGEM_DAS_PILULAS = 9;   // da palavra às bordas da parte dela, e das escolhas escritas
+var PILULAS_DA_BARRA_DE_BAIXO = [
+    { menu: 'folha', partes: [{ tipo: 'nomeDaFolha', nome: 'Frame' }, { tipo: 'valorDaFolha', valor: true, longo: true }] },
+    { menu: 'grelha', partes: [{ tipo: 'nomeDaGrelha', nome: 'Grid' }, { tipo: 'valorDaGrelha', valor: true, longo: true }] },
+    { menu: 'guias', partes: [{ tipo: 'nomeDasGuias', nome: 'Guides' }, { tipo: 'valorDasGuias', valor: true, longo: true }] }
+];
+
+// A altura que a barra tira à vista, do fundo do ecrã: a margem e a barra (60, à
+// escala 1), como a de navegação em cima (ver topBarHeight). As folhas centram-se
+// entre as duas (ver calculateLayout).
+function alturaDaBarraDeBaixo() {
+    return (MARGEM_DA_JANELA + 2 * MARGEM_DOS_MODULOS + CAIXA_DAS_JANELAS) * globalScale;
+}
+function topoDaBarraDeBaixo() { return height - alturaDaBarraDeBaixo(); }
+
+// As larguras naturais das partes (à escala 1), medidas uma vez por tipo de letra
+// (a do site chega depois de a página abrir).
+var medidasDaBarraDeBaixo = { chave: null, pilulas: null, total: 0 };
+function medirABarraDeBaixo() {
+    var chave = String(textFont());
+    if (medidasDaBarraDeBaixo.chave === chave) return medidasDaBarraDeBaixo;
+    push(); textSize(10.5); textStyle(BOLD);
+    var pilulas = PILULAS_DA_BARRA_DE_BAIXO.map(function (q) {
+        var larguras = q.partes.map(function (s) {
+            return s.valor ? larguraDoValor(q.menu, 1) : textWidth(s.nome) + 2 * MARGEM_DAS_PILULAS;
+        });
+        return { partes: q.partes, larguras: larguras, w: larguras.reduce(function (a, b) { return a + b; }, 0),
+                 nome: larguras[0],   // a largura da palavra, que sai primeiro
+                 menu: q.menu };
+    });
+    pop();
+    var total = 2 * MARGEM_DOS_MODULOS + (pilulas.length - 1) * MARGEM_DOS_MODULOS;
+    pilulas.forEach(function (q) { total += q.w; });
+    medidasDaBarraDeBaixo = { chave: chave, pilulas: pilulas, total: total };
+    return medidasDaBarraDeBaixo;
+}
+
+// A geometria da barra, uma só conta para o desenho, os cliques e o toque: a
+// caixa (x0…x1, y0…y1), a unidade `u`, as pílulas (ver AS PÍLULAS DAS JANELAS)
+// e quantas palavras saíram (`semPalavras`).
+function getBarraDeBaixo() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, med = medirABarraDeBaixo(), meio = width / 2;
+    // Até onde pode ir de cada lado do meio: a 10 das janelas dos lados, como a de navegação.
+    var meia = Math.min(meio - (direitaDasJanelasDaEsquerda() + M), esquerdaDaColunaDaDireita() - M - meio);
+    var cabe = 2 * meia / g;   // à escala 1
+    // Sem lugar, as palavras saem da direita para a esquerda; sem nenhuma, se
+    // ainda não couber, encolhe.
+    var semNome = med.pilulas.map(function () { return false; }), total = med.total, saem = 0;
+    for (var i = med.pilulas.length - 1; i >= 0 && total > cabe + 1e-6; i--) {
+        semNome[i] = true; total -= med.pilulas[i].nome; saem++;
+    }
+    var u = g * Math.max(0.1, Math.min(1, cabe / total));
+    var m = MARGEM_DOS_MODULOS * u, caixa = CAIXA_DAS_JANELAS * u;
+    var w = total * u, x0 = meio - w / 2, y1 = height - M, y0 = y1 - (2 * m + caixa);
+    var x = x0 + m, pilulas = [];
+    med.pilulas.forEach(function (q, k) {
+        var partes = [], xs = x;
+        q.partes.forEach(function (s, j) {
+            if (s.nome && semNome[k]) return;
+            partes.push({ tipo: s.tipo, nome: s.nome, valor: s.valor, longo: s.longo, x: xs, w: q.larguras[j] * u });
+            xs += q.larguras[j] * u;
+        });
+        pilulas.push({ x: x, y: y0 + m, w: xs - x, h: caixa, u: u, partes: partes, menu: q.menu,
+                       dica: semNome[k] ? q.partes[0].nome : null });   // sem a palavra, o nome na dica
+        x = xs + m;
+    });
+    return { x0: x0, y0: y0, x1: x0 + w, y1: y1, u: u, pilulas: pilulas, semPalavras: saem };
+}
+
+// A barra está à vista? Com o Guide aberto num ecrã tão baixo que ele não lhe
+// deixa lugar a 10 dele (abaixo de 230 px, à escala 1: ver getModalBounds), sai
+// (pedido do Ângelo, 23/Dez, à noite, com uma janela de 190 px de altura:
+// «preferia que a downbar desaparecesse em tamanhos tipo este»; até aí ficava
+// meio tapada por ele). Sem o Guide aberto, fica sempre.
+function barraDeBaixoAVista() {
+    if (!showShortcutsModal) return true;
+    return getModalBounds().y1 + MARGEM_DA_JANELA * globalScale <= getBarraDeBaixo().y0 + 0.01;
+}
+
+// O ponto está sobre a barra? Com o Guide aberto, não: os cliques são dele.
+function sobreBarraDeBaixoEm(x, y) {
+    if (showShortcutsModal) return false;
+    var b = getBarraDeBaixo();
+    return x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1;
+}
+
+// Um clique (ou um toque) na barra: um botão abre o menu dele, ou fecha-o se já
+// estiver aberto. Devolve true quando o clique foi dela: fica nela, e nem ele nem
+// um arrasto que parta dela pintam, apagam, escolhem ou deslocam a prancheta.
+// Com a Preview alphabet aberta, não faz nada.
+function cliqueNaBarraDeBaixo() {
+    if (!sobreBarraDeBaixoEm(mouseX, mouseY)) return false;
+    suppressDrawUntilRelease = true;
+    arrastoComecouNaTela = false;
+    if (showAlphabetPreview) return true;
+    var a = parteDaPilulaEm(getBarraDeBaixo().pilulas, mouseX, mouseY);
+    if (a) fazerNaPilula(a.parte.tipo, a.pilula);
+    return true;
+}
+
+// Desenha a barra. Devolve a dica do botão debaixo do ponteiro ({ texto, x, y }:
+// por cima dele), ou null: só o nome, e só quando a palavra não coube (as dicas
+// não repetem o que se vê), sem o menu dele aberto, que lhe fica por cima.
+function desenharBarraDeBaixo(parada) {
+    if (!barraDeBaixoAVista()) return null;
+    var b = getBarraDeBaixo(), g = b.u, dica = null;
+    push();
+    rectMode(CORNERS); fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(b.x0, b.y0, b.x1, b.y1, CANTO_DAS_JANELAS * g);
+    pop();
+    b.pilulas.forEach(function (p) { desenharPilulaDaJanela(p, parada); });
+    if (parada || !pairaLivre() || !sobreBarraDeBaixoEm(mouseX, mouseY)) return null;
+    var a = parteDaPilulaEm(b.pilulas, mouseX, mouseY);
+    if (!a || !a.pilula.dica || menuDaBarra) return null;
+    return { texto: a.pilula.dica, x: a.pilula.x + a.pilula.w / 2, y: a.pilula.y - 15 * globalScale };
+}
+
+// --- OS MENUS DA BARRA DE BAIXO (pedidos do Ângelo, 21/Dez à tarde: ver A BARRA
+// DE BAIXO) ---
+// Cada botão da barra abre o seu, por cima dela, a 10, centrado no botão (pedido
+// do Ângelo, ao fim da tarde: «gostava que o drop up aparecesse centrado […] pelo
+// botão que o está a abrir»; até aí, alinhado pela esquerda dele). Numa janela
+// estreita, o menu chega-se para dentro, para não passar por cima das janelas dos
+// lados. São janelas como as outras (10 de padding, os cantos de 16), com mais uma
+// caixa de largura (170, quatro caixas de 30), e com as pílulas a 10 umas das
+// outras:
+// - Frame: os três tamanhos, um por linha, com o papel A parecido e os centímetros
+//   (F1 ≈ A4 · 25 × 35 cm, F2 ≈ A3 · 35 × 50 cm, F3 ≈ A2 · 50 × 70 cm: «onde diz F1,
+//   F2, F3, preciso que ali digas aproximadamente A4»); ao alto | deitada; e a
+//   «Printing area», o papel A desenhado na folha, com um interruptor (até aí,
+//   «Paper A4»: «eu prefiro que diga printing area […] porque é o que é», o
+//   nome que a linha já tem na folha). São as seis partes que estavam na janela
+//   das letras (CONTROLOS_DA_FOLHA) e fazem o mesmo (escolherNaFolha): o aviso
+//   das peças que ficam de fora, e as contagens (trocasDeFormato e
+//   trocasDeOrientacao, só no alfabeto e só quando a folha muda mesmo).
+//   Aplicam-se ao alfabeto inteiro ou ao cartaz aberto, como antes (a dica diz
+//   «this poster only»).
+// - Grid: «Visible», com um interruptor (o olho; a tecla G faz o mesmo), e
+//   Line | Dot.
+// - Guides: duas pílulas com o nome no topo, «Type guides» (Visible e Locked, o
+//   olho e o cadeado: só no alfabeto, nos cartazes não há guias) e «Centres»
+//   (Vertical e Horizontal), cada linha com um interruptor.
+// O botão Preview, na janela das letras, tem um igual (desde o fim dessa tarde: ver
+// pilulaDaPreview), que se abre à esquerda dela, a 10, centrado na altura do botão:
+// uma linha, Word | Alphabet, com a largura das janelas (130); cada um liga-se e
+// desliga-se por si. Numa janela estreita, em que chegava à barra de navegação,
+// fica por baixo dela.
+// Só um aberto de cada vez. Fica aberto enquanto se escolhe; fecha-se no botão
+// dele (outro botão com menu troca de menu), com o Escape ou com um clique fora,
+// que fica por aí, como nos outros menus (não pinta, não escolhe e não carrega no
+// que está por baixo). Com o Guide, a Preview alphabet, a página dos projectos, a
+// avaliação ou o portão, fecha-se; o da Preview não se fecha com a Preview alphabet,
+// que se liga e desliga nele. As dicas, só no Frame, à direita do menu, e no
+// Preview, à esquerda, ficam na altura da linha. É interface, como as janelas: nada
+// se pinta por baixo dele, a roda não faz nada e um toque é um clique.
+var MEDIDAS_DAS_FOLHAS = ['25 × 35 cm', '35 × 50 cm', '50 × 70 cm'];
+var LARGURA_DOS_MENUS_DA_BARRA = 170;   // quatro caixas de 30, os intervalos e o padding (as janelas, e o menu do Preview, têm três: 130)
+var menuDaBarra = null;   // o que está aberto: 'folha', 'grelha' ou 'guias', da barra, ou 'preview', da janela das letras
+function alternarMenuDaBarra(qual) {
+    menuDaBarra = (menuDaBarra === qual) ? null : qual;
+    if (menuDaBarra && menuAberto) fecharMenu();   // um menu de cada vez
+}
+function fecharMenuDaBarra() { menuDaBarra = null; }
+
+// As pílulas de cada menu, ainda sem sítio (ver getMenuDaBarra).
+function pilulasDoMenu(qual) {
+    if (qual === 'folha') return [
+        { vertical: true, partes: MEDIDAS_DAS_FOLHAS.map(function (medida, i) {
+            return { tipo: CONTROLOS_DA_FOLHA[i], texto: 'F' + (i + 1), nota: '≈ ' + PAPEL_DE_CADA_FOLHA[i].nome, medida: medida };
+        }) },
+        { partes: [{ tipo: 'aoAlto' }, { tipo: 'deitada' }] },
+        { vertical: true, partes: [{ tipo: 'papelA', interruptor: true, icone: true, rotulo: 'Printing area' }] }
+    ];
+    if (qual === 'grelha') return [
+        { vertical: true, partes: [{ tipo: 'verGrelha', interruptor: true, icone: true, rotulo: 'Visible' }] },
+        { partes: [{ tipo: 'linhasDaGrelha', texto: 'Line' }, { tipo: 'pontosDaGrelha', texto: 'Dot' }] }
+    ];
+    if (qual === 'preview') return [
+        { partes: [{ tipo: 'verPalavra', texto: 'Word', dica: 'See your letters together' },
+                   { tipo: 'verAlfabeto', texto: 'Alphabet', dica: 'See the whole alphabet at once' }] }
+    ];
+    var guias = { vertical: true, partes: [{ tipo: 'tituloDasGuias', nome: 'Type guides' },
+        { tipo: 'verGuias', interruptor: true, icone: true, rotulo: 'Visible', longo: true },
+        { tipo: 'bloqueioDasGuias', interruptor: true, icone: true, rotulo: 'Locked' }] };
+    var centros = { vertical: true, partes: [{ tipo: 'tituloDosCentros', nome: 'Centres' },
+        { tipo: 'centroV', interruptor: true, icone: true, rotulo: 'Vertical', longo: true },
+        { tipo: 'centroH', interruptor: true, icone: true, rotulo: 'Horizontal' }] };
+    return modoCartaz ? [centros] : [guias, centros];
+}
+
+// A geometria do menu aberto, uma só conta para o desenho, os cliques e o toque:
+// a caixa (x0…x1, y0…y1), a unidade e as pílulas (ver AS PÍLULAS DAS JANELAS),
+// cada linha com 30 de altura; numa deitada, as partes com a mesma largura. Sem
+// nenhum aberto (ou, nos cartazes, sem o botão Preview), null.
+function getMenuDaBarra() {
+    if (!menuDaBarra) return null;
+    var g = globalScale, M = MARGEM_DA_JANELA * g, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g;
+    var W = (menuDaBarra === 'preview' ? LARGURA_DAS_JANELAS : LARGURA_DOS_MENUS_DA_BARRA) * g;
+    var largura = W - 2 * m, pilulas = pilulasDoMenu(menuDaBarra), h = m, x0, y0;
+    pilulas.forEach(function (p) { p.h = (p.vertical ? p.partes.length : 1) * caixa; h += p.h + m; });
+    if (menuDaBarra === 'preview') {
+        // À esquerda da janela das letras, centrado na altura do botão.
+        var j = getJanelaDasLetras(), preview = pilulaDaPreview(j), nav = getBarraDeNavegacao();
+        if (!preview) return null;
+        x0 = Math.max(M, j.x0 - M - W);
+        y0 = preview.y - m;
+        if (nav && x0 < nav.x1 + M) y0 = Math.max(y0, nav.y1 + M);
+    } else {
+        // Por cima do botão e centrado nele; numa janela estreita, chega-se para dentro
+        // o que for preciso para ficar a 10 das janelas dos lados. Sempre dentro do ecrã.
+        var b = getBarraDeBaixo(), botao = b.pilulas.filter(function (p) { return p.menu === menuDaBarra; })[0];
+        x0 = Math.max(direitaDasJanelasDaEsquerda() + M, Math.min(botao.x + botao.w / 2 - W / 2, esquerdaDaColunaDaDireita() - M - W));
+        x0 = Math.max(M, Math.min(x0, width - M - W));
+        y0 = Math.max(M, b.y0 - M - h);
+    }
+    var x = x0 + m, y = y0 + m;
+    pilulas.forEach(function (p) {
+        p.x = x; p.y = y; p.w = largura; p.u = g;
+        p.partes.forEach(function (s, i) {
+            if (p.vertical) { s.y = y + i * caixa; s.h = caixa; }
+            else { s.w = largura / p.partes.length; s.x = x + i * s.w; }
+        });
+        y += p.h + m;
+    });
+    return { x0: x0, y0: y0, x1: x0 + W, y1: y0 + h, u: g, pilulas: pilulas };
+}
+
+// O ponto está sobre o menu aberto? E sobre um dos botões com menu? (Com a Preview
+// alphabet aberta, os da barra estão parados: só o Preview.)
+function sobreMenuDaBarraEm(x, y) {
+    if (!menuDaBarra || showShortcutsModal) return false;
+    var j = getMenuDaBarra();
+    return !!j && x > j.x0 && x < j.x1 && y > j.y0 && y < j.y1;
+}
+function sobreBotaoDeMenuEm(x, y) {
+    if (sobreJanelaDasLetrasEm(x, y)) return !!parteDaPilulaEm([pilulaDaPreview()].filter(Boolean), x, y);
+    return !showAlphabetPreview && sobreBarraDeBaixoEm(x, y) && !!parteDaPilulaEm(getBarraDeBaixo().pilulas, x, y);
+}
+
+// Um clique (ou um toque) com um menu aberto, à cabeça do mousePressed (antes da
+// barra de toque e da faixa da Preview word, que ele pode tapar): no menu,
+// escolhe, e o menu fica aberto; num botão com menu, segue para ele, que o fecha
+// ou abre o outro; noutro sítio, fecha-o, e o clique fica por aí. Devolve true
+// quando o clique acabou aqui.
+function cliqueComOMenuDaBarra(evento) {
+    var esquerdo = mouseButton === LEFT && !(evento && evento.button === 2);
+    if (sobreMenuDaBarraEm(mouseX, mouseY)) {
+        suppressDrawUntilRelease = true;
+        arrastoComecouNaTela = false;
+        if (esquerdo) {
+            var a = parteDaPilulaEm(getMenuDaBarra().pilulas, mouseX, mouseY);
+            if (a) fazerNaPilula(a.parte.tipo);
+        }
+        return true;
+    }
+    if (esquerdo && sobreBotaoDeMenuEm(mouseX, mouseY)) return false;
+    fecharMenuDaBarra();
+    suppressDrawUntilRelease = true;
+    arrastoComecouNaTela = false;
+    return true;
+}
+
+// Desenha o menu aberto, se houver, com a dica da parte debaixo do ponteiro.
+// Depois da faixa da Preview word e da barra de toque, que ele pode tapar.
+function desenharMenuDaBarra() {
+    if (!menuDaBarra) return;
+    var j = getMenuDaBarra(), daPreview = menuDaBarra === 'preview';
+    if (!j || showShortcutsModal || interfaceBloqueada() || (showAlphabetPreview && !daPreview)) { fecharMenuDaBarra(); return; }
+    var g = j.u;
+    push();
+    // Com o fundo das janelas, a 249 e um pouco transparente (pedido do Ângelo,
+    // 22/Dez: «preciso que também haja esta lógica da transparência, como tens
+    // nas outras janelas»; até aí, opaco).
+    rectMode(CORNERS); fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(j.x0, j.y0, j.x1, j.y1, CANTO_DAS_JANELAS * g);
+    pop();
+    j.pilulas.forEach(function (p) { desenharPilulaDaJanela(p, false); });
+    if (!pairaLivre()) return;
+    var a = parteDaPilulaEm(j.pilulas, mouseX, mouseY);
+    var texto = a && (a.parte.dica || dicaDaFolha(a.parte.tipo, modoCartaz));
+    if (!texto) return;
+    var c = caixaDaParte(a.pilula, a.parte), meia = larguraDaCaixaDeDica(texto) / 2;
+    desenharCaixaDeDica(texto, daPreview ? j.x0 - 8 * g - meia : j.x1 + 8 * g + meia, c.y + c.h / 2);
+}
+
+// O Alphabet / Poster, por cima da lista, fora da parte que rola (ver A JANELA
+// DAS LETRAS): com a largura das três colunas e a altura de uma linha.
+function getSeletorModo() { return getJanelaDasLetras().seletor; }
 
 // --- VERSÕES DE CADA LETRA E DE CADA CARTAZ ---
 // No alfabeto, cada letra pode ter até nove pranchetas lado a lado, como os
@@ -8300,7 +9281,7 @@ function apagarCartaz(k) {
     });
     var modulos = n + (n === 1 ? ' module' : ' modules');
     var msg = 'Delete "' + nomeDoCartaz(k) + '"?\n\n' +
-              (versoes.length > 1 ? 'Its ' + versoes.length + ' versions' + (n > 0 ? ' (' + modulos + ')' : '') +
+              (versoes.length > 1 ? 'Its ' + versoes.length + ' frames' + (n > 0 ? ' (' + modulos + ')' : '') +
                                     ' and their undo history go with it. '
                                   : (n > 0 ? 'Its ' + modulos + ' and its undo history go with it. ' : '')) +
               'This cannot be undone.';
@@ -8491,7 +9472,7 @@ function limparHistoricos(bases) {
 
 // O passo de um gesto no desenho da versão aberta, com a fotografia de agora.
 function saveHistory() {
-    empurrarHistorico(JSON.parse(JSON.stringify(placedObjects)));
+    empurrarHistorico(fotografiaDoDesenho());
 }
 
 // As camadas de uma base como um passo as guarda: as tintas (undefined se a
@@ -8741,6 +9722,10 @@ function aplicarPasso(passo) {
     }
     saveCharacter(currentChar);
     var abertaAntes = storedCharacters[currentChar];
+    // A selecção de agora, para o outro lado do passo: os lugares na lista da
+    // aberta, que é a de agora pela mesma ordem (o saveCharacter acabou de a
+    // copiar), e por isso também a que o outro lado repõe.
+    var selecaoAgora = { entrada: abertaAntes, lugares: lugaresDaSelecaoAgora() };
     var ia = versoesDaLetra(base).indexOf(currentChar);
     // As que saem deixam o registo de uma apagada, enquanto têm chave.
     saem.forEach(function (e) { guardarVersaoApagada(chaveDaEntrada(base, e)); });
@@ -8762,6 +9747,8 @@ function aplicarPasso(passo) {
     passo.versoes = deixaVersoes;
     passo.camadas = deixaCamadas;
     passo.fotos = deixaFotos;
+    var selecaoDoPasso = passo.selecaoDoLado;
+    passo.selecaoDoLado = selecaoAgora;
     var ali = passo.ali;
     passo.ali = passo.aqui;
     passo.aqui = ali;
@@ -8772,6 +9759,20 @@ function aplicarPasso(passo) {
     var abrir = (ali && chaveDaEntrada(base, ali)) || chaveDaEntrada(base, abertaAntes) || base;
     if (letraDaTela(currentChar) === base) {
         loadCharacter(abrir);
+        // A selecção do lado reposto, se é da versão que fica aberta (pedido do
+        // Ângelo, 22/Dez: depois do Cmd+Z e do Cmd+Shift+Z, as peças escolhidas
+        // continuam escolhidas; até aí, o loadCharacter tirava a selecção). No
+        // Cmd+Z, a de antes do gesto (a peça movida fica escolhida no sítio de
+        // onde veio); no Redo, a de antes do Cmd+Z. Só com o Move / select e a
+        // lupa, que a mostram, e sem as peças das camadas que entretanto se
+        // bloquearam (os cadeados não são passos). Os passos sem selecção (a
+        // folha, as camadas, as versões) deixam-na vazia, como até aqui, no
+        // primeiro Cmd+Z.
+        if (selecaoDoPasso && selecaoDoPasso.entrada === storedCharacters[currentChar] &&
+            (selectedModule === -2 || selectedModule === -4)) {
+            selectedObjects = semBloqueadas(selecaoDoPasso.lugares.map(function (i) { return placedObjects[i]; })
+                                                                   .filter(Boolean));
+        }
         lembrarCartazAberto();
         resetRotationBase();
         var na = versoesDaLetra(base).indexOf(abrir);
@@ -8837,7 +9838,7 @@ function recusarPasso(motivo, feito, fazer, onde) {
     // Desde 3/Dez saíram os avisos das recusas que deixaram de poder acontecer
     // (as camadas a passar de nove; a camada do «+» com peças noutra versão).
     avisar(motivo === 'folha'
-        ? 'This step cannot be ' + feito + ' on this sheet: part of it' + em + ' would fall outside the sheet. Go back to a sheet where it fits to ' + fazer + ' it.'
+        ? 'This step cannot be ' + feito + ' on this frame size: part of it' + em + ' would fall outside the frame. Go back to a frame size where it fits to ' + fazer + ' it.'
         : 'This step cannot be ' + feito + ' in Letterpress mode: two modules' + em + ' would end up on top of each other. Switch to Free mode to ' + fazer + ' it.');
 }
 
@@ -9275,56 +10276,51 @@ function desenharMiniaturaCartaz(k, x, y, tam) {
 }
 
 // Uma só fonte para a geometria da lista de cartazes, para o desenho e os
-// cliques nunca divergirem. Mesma grelha das letras: linhas a 45 de distância,
-// blocos de 124 de largura, os mesmos dos botões do rodapé.
+// cliques nunca divergirem. Na janela das letras (ver A JANELA DAS LETRAS):
+// linhas a 40 de distância, da largura das três colunas. `topo` e `fundo`: a
+// parte da lista que se vê.
+// A FILA DAS ACÇÕES DOS CARTAZES (pedido do Ângelo, noite de 20/Dez: «queria
+// substituir este botão New Poster por um thumbnail com um mais… um bloco de 4
+// opções… logo debaixo do segmented control do alfabeto e do poster. Porque
+// assim, sempre que clicarmos num mais ou num delete, esse botão também não se
+// mexe»; «Vamos manter os 4 thumbnails, tanto no iPad como no Safari»; numa
+// linha, escolha dele): o «+» (um cartaz novo, com a folha do aberto),
+// duplicar, mudar o nome e apagar, as três últimas sobre o cartaz aberto. Ficam
+// fixas entre o Alphabet / Poster e a lista, que rola por baixo delas. Até aí o
+// + New poster e as três acções eram as duas últimas linhas da lista, e desciam
+// um passo a cada cartaz novo. As quatro caixas têm a altura das outras e 24 de
+// largura (com 30 não cabiam: a lista tem 110), e o que sobra fica nos três
+// vãos (4,7, à escala 1).
+var LADO_DAS_ACCOES_DOS_CARTAZES = 24;
 function geometriaDosCartazes() {
-    var g = globalScale;
-    var gapY = 45 * g, largura = (2 * 45 * g) + 34 * g;
-    var cx = 30 * g + 45 * g;
-    var bottomPanelH = ALTURA_RODAPE_LATERAL * g;
-    var effectiveBottom = max(height, topBarHeight + bottomPanelH + 50 * g);
-    var topo = getCharTop();
-    var fundo = effectiveBottom - bottomPanelH;
+    var g = globalScale, j = getJanelaDasLetras(true);
     var lista = listaDeCartazes();
 
-    // Linhas dos cartazes, o botão de criar e a fila das três acções.
-    var maxScroll = max(0, (lista.length + 2) * gapY + 20 * g - (fundo - topo));
-    cartazScrollY = constrain(cartazScrollY, 0, maxScroll);
-    var inicioY = topo + 18 * g - cartazScrollY;
-
+    // Linhas dos cartazes e a fila das quatro acções.
     var linhas = [];
     for (var i = 0; i < lista.length; i++) {
-        linhas.push({ k: lista[i], x: cx, y: inicioY + i * gapY, w: largura, h: 34 * g });
+        linhas.push({ k: lista[i], x: j.centro, y: j.inicioY + i * j.passo, w: j.largura, h: j.caixa });
     }
-    var novo = { x: cx, y: inicioY + lista.length * gapY, w: largura, h: 30 * g };
-    var yAccoes = novo.y + gapY;
-    var accoes = [
-        { id: 'duplicar', x: 30 * g, y: yAccoes, w: 34 * g, h: 34 * g },
-        { id: 'renomear', x: 75 * g, y: yAccoes, w: 34 * g, h: 34 * g },
-        { id: 'apagar',   x: 120 * g, y: yAccoes, w: 34 * g, h: 34 * g }
-    ];
-    return { topo: topo, fundo: fundo, linhas: linhas, novo: novo, accoes: accoes, total: lista.length };
-}
-
-// Um elemento da lista desenha-se assim que toca na zona com scroll, cortado
-// pelo clip da barra lateral, e responde na parte que se vê — como as linhas
-// dos cartazes. Desenhado só quando inteiro, o "+ New artboard" e os botões de
-// baixo sumiam e voltavam de repente a meio do scroll. A parte escondida não
-// responde: os cliques fora da zona já não chegam aqui (ver o `livre` e o
-// início do cliqueNaListaDeCartazes).
-function tocaNaLista(b, geo) {
-    return b.y + b.h / 2 > geo.topo && b.y - b.h / 2 < geo.fundo;
+    var lado = LADO_DAS_ACCOES_DOS_CARTAZES * g, vao = (j.largura - 4 * lado) / 3;
+    var xPrimeira = j.centro - j.largura / 2 + lado / 2;
+    var accoes = ['mais', 'duplicar', 'renomear', 'apagar'].map(function (id, k) {
+        return { id: id, x: xPrimeira + k * (lado + vao), y: j.accoes.y, w: lado, h: j.caixa };
+    });
+    return { topo: j.recorte.y0, fundo: j.recorte.y1, linhas: linhas, accoes: accoes, total: lista.length };
 }
 
 // Sem cartaz aberto (a tela ainda por escolher) não há a que aplicar as acções.
-// Apagar pede também que fique pelo menos um.
+// Apagar pede também que fique pelo menos um. O «+» cria sempre, como o + New
+// poster que ele substituiu.
 function accaoDisponivel(id, geo) {
+    if (id === 'mais') return true;
     if (telaPorEscolher || !eCartaz(currentChar)) return false;
     if (id === 'apagar') return geo.total > 1;
     return true;
 }
 
 function dicaDaAccao(id, geo) {
+    if (id === 'mais') return 'Add a poster with the frame size of this one';   // a do + New poster
     if (telaPorEscolher) return 'Open a poster first';
     if (id === 'duplicar') return 'Duplicate this poster';
     if (id === 'renomear') return 'Rename this poster';
@@ -9341,12 +10337,12 @@ var ALPHA_PARADO = 55;   // a transparência do ícone, em 255
 var CINZENTO_PARADO = 195;
 var ICONES_DAS_ACCOES = { duplicar: 'copiar', renomear: 'lapis', apagar: 'limparAlfabeto', mais: 'mais', flip: 'flip' };
 
-// `tam`: o lado do ícone (20 nos cartazes; mais pequeno nos cabeçalhos das versões).
+// `tam`: o lado do ícone (o das janelas nos cartazes, 18; mais pequeno nos cabeçalhos das versões).
 function desenharIconeAccao(id, cx, cy, cor, fundo, pode, sobre, tam) {
     var g = globalScale;
     var img = toolIcons[ICONES_DAS_ACCOES[id]];
     if (img && img.width > 1) {
-        var lado = tam || 20 * g;
+        var lado = tam || ICONE_DAS_JANELAS * g;
         push();
         imageMode(CENTER);
         if (!pode) tint(255, ALPHA_PARADO);
@@ -9366,6 +10362,9 @@ function desenharIconeAccao(id, cx, cy, cor, fundo, pode, sobre, tam) {
         rect(1.5 * g, 0, 10 * g, 3.6 * g, 0.6 * g);
         line(-3.5 * g, -1.8 * g, -6.5 * g, 0);
         line(-6.5 * g, 0, -3.5 * g, 1.8 * g);
+    } else if (id === 'mais') {
+        line(cx - 5 * g, cy, cx + 5 * g, cy);
+        line(cx, cy - 5 * g, cx, cy + 5 * g);
     } else {
         line(cx - 5.5 * g, cy - 4 * g, cx + 5.5 * g, cy - 4 * g);
         line(cx - 1.8 * g, cy - 5.8 * g, cx + 1.8 * g, cy - 5.8 * g);
@@ -9386,8 +10385,9 @@ function encurtar(texto, largura) {
     return t + '…';
 }
 
-// A barra lateral no modo cartaz: um cartaz por linha, o botão de criar e as
-// três acções sobre o aberto. Devolve a dica a mostrar, ou null.
+// A lista no modo cartaz: um cartaz por linha (a fila das acções fica por cima
+// dela, fora do recorte: ver desenharAccoesDosCartazes). Devolve a dica a
+// mostrar, ou null.
 function desenharListaDeCartazes() {
     var geo = geometriaDosCartazes();
     var g = globalScale;
@@ -9404,8 +10404,8 @@ function desenharListaDeCartazes() {
         var sobre = livre && dentroDe(r);
         push();
         rectMode(CENTER);
-        fill(aberto ? 220 : (sobre ? 235 : 249));
-        stroke(aberto ? [0, 200, 0] : 238); strokeWeight(0.75);
+        fill(aberto ? 220 : 249);
+        stroke(aberto || sobre ? [0, 200, 0] : 238); strokeWeight(0.75);
         rect(r.x, r.y, r.w, r.h, 4 * g);
         var tam = r.h - 4 * g;
         var mx = r.x - r.w / 2 + 2 * g, my = r.y - r.h / 2 + 2 * g;
@@ -9417,39 +10417,32 @@ function desenharListaDeCartazes() {
         text(encurtar(nomeDoCartaz(r.k), r.x + r.w / 2 - 6 * g - xTexto), xTexto, r.y);
         textStyle(NORMAL);
         pop();
-        // No toque não há duplo clique: o nome muda-se com o botão do meio.
-        if (sobre) dica = { texto: aberto ? (dicaDeToque() ? 'Rename with the middle button below' : 'Double-click to rename')
+        // No toque não há duplo clique: o nome muda-se com o lápis, na fila por
+        // cima da lista (até à noite de 20/Dez, o botão do meio por baixo dela).
+        if (sobre) dica = { texto: aberto ? (dicaDeToque() ? 'Rename with the pencil above' : 'Double-click to rename')
                                           : 'Open ' + nomeDoCartaz(r.k), y: r.y };
     }
 
-    // + New artboard: o mesmo desenho do Preview word, que fecha o alfabeto.
-    var b = geo.novo;
-    if (tocaNaLista(b, geo)) {
-        var sobreNovo = livre && dentroDe(b);
-        push();
-        rectMode(CENTER);
-        fill(sobreNovo ? 235 : 249); stroke(238); strokeWeight(0.75);
-        rect(b.x, b.y, b.w, b.h, 6 * g);
-        noStroke(); fill(sobreNovo ? 80 : 150);
-        textAlign(CENTER, CENTER); textSize(9.5 * g); textStyle(BOLD);
-        text('+ New artboard', b.x, b.y);
-        textStyle(NORMAL);
-        pop();
-        if (sobreNovo) dica = { texto: 'Add a poster in the frame of this one', y: b.y };
-    }
+    return dica;
+}
 
-    // Duplicar, mudar o nome, apagar — sempre sobre o cartaz aberto.
+// A fila das acções, por cima da lista (ver A FILA DAS ACÇÕES DOS CARTAZES):
+// as caixas, as cores e os ícones de quando estavam no fundo da lista (o «+»
+// com o do «+» dos cabeçalhos das folhas e da caixa das camadas). Devolve a
+// dica, ou null.
+function desenharAccoesDosCartazes() {
+    var geo = geometriaDosCartazes(), g = globalScale, dica = null;
+    var livre = !showShortcutsModal && pairaLivre();
     for (var a = 0; a < geo.accoes.length; a++) {
         var ac = geo.accoes[a];
-        if (!tocaNaLista(ac, geo)) continue;
         var pode = accaoDisponivel(ac.id, geo);
         var sobreAc = livre && dentroDe(ac);
         var perigo = (ac.id === 'apagar');
-        var fundo = !pode ? color(252) : (sobreAc ? (perigo ? color(255, 235, 235) : color(235)) : color(249));
+        var fundo = !pode ? color(252) : (sobreAc && perigo ? color(255, 235, 235) : color(249));
         push();
         rectMode(CENTER);
         fill(fundo);
-        stroke(!pode ? 246 : (sobreAc && perigo ? color(255, 205, 205) : 238));
+        stroke(!pode ? 246 : (sobreAc ? (perigo ? color(255, 205, 205) : color(0, 200, 0)) : 238));
         strokeWeight(0.75);
         rect(ac.x, ac.y, ac.w, ac.h, 6 * g);
         pop();
@@ -9476,36 +10469,36 @@ var cartazDoPrimeiroClique = null;
 
 function cliqueNaListaDeCartazes() {
     var geo = geometriaDosCartazes();
+    // A fila das acções, por cima da lista (desde a noite de 20/Dez). O segundo
+    // clique de um duplo clique não cria, não duplica, não muda o nome, não
+    // apaga, como quando a fila estava no fundo da lista: aí criar mexia na
+    // lista, e o segundo clique caía no botão que tinha passado para debaixo do
+    // ponteiro (um duplo clique em Duplicate dava uma cópia e mais um cartaz
+    // vazio). No toque, cada toque conta (o segundo não é repetido).
+    for (var a = 0; a < geo.accoes.length; a++) {
+        var ac = geo.accoes[a];
+        if (!dentroDe(ac)) continue;
+        if (cliqueRepetido || !accaoDisponivel(ac.id, geo)) return;
+        // As três últimas agem no cartaz inteiro, com todas as versões.
+        if (ac.id === 'mais') novoCartaz(false);
+        else if (ac.id === 'duplicar') novoCartaz(true);
+        else if (ac.id === 'renomear') renomearCartaz(letraDaTela(currentChar));
+        else apagarCartaz(letraDaTela(currentChar));
+        return;
+    }
     if (mouseY <= geo.topo || mouseY >= geo.fundo) return;
     if (!cliqueRepetido) cartazDoPrimeiroClique = null;
     var k = cartazSobOPonteiro();
     if (k) {
         if (!cliqueRepetido) cartazDoPrimeiroClique = k;
         escolherCartaz(k);
-        return;
-    }
-    // O segundo clique de um duplo clique não cria, não duplica, não apaga.
-    // Criar mexe na lista, e o segundo clique caía no botão que tinha passado
-    // para debaixo do ponteiro — um duplo clique em Duplicate dava uma cópia
-    // e mais um cartaz vazio.
-    if (cliqueRepetido) return;
-    if (tocaNaLista(geo.novo, geo) && dentroDe(geo.novo)) { novoCartaz(false); return; }
-    for (var a = 0; a < geo.accoes.length; a++) {
-        var ac = geo.accoes[a];
-        if (!tocaNaLista(ac, geo) || !dentroDe(ac)) continue;
-        if (!accaoDisponivel(ac.id, geo)) return;
-        // As três agem no cartaz inteiro, com todas as versões.
-        if (ac.id === 'duplicar') novoCartaz(true);
-        else if (ac.id === 'renomear') renomearCartaz(letraDaTela(currentChar));
-        else apagarCartaz(letraDaTela(currentChar));
-        return;
     }
 }
 
 // Duplo clique num cartaz da lista: abre-o e pede o nome novo.
 function doubleClicked() {
     if (interfaceBloqueada() || showShortcutsModal || !modoCartaz) return;
-    if (mouseX >= sidebarWidth || mouseY <= topBarHeight) return;
+    if (!sobreJanelaDasLetras()) return;
     var k = cartazSobOPonteiro();
     if (!k || k !== cartazDoPrimeiroClique) return;
     cartazDoPrimeiroClique = null;
@@ -9515,113 +10508,22 @@ function doubleClicked() {
 }
 
 function checkTopBarClick() {
-    var tBoxSize = 34 * globalScale;
-    var toolGapX = 45 * globalScale;
-    var toolStartX = 30 * globalScale;
-    var ty = LINHA_FERRAMENTAS * globalScale;
-    var my = LINHA_MODULOS * globalScale;
-    // Com a Preview alphabet aberta, só o Fill / Dot, o Export e o Projects (ver
-    // PREVIEW ALPHABET).
-    var parada = showAlphabetPreview;
-
-    // 1. Clique Linha 2: Ferramentas (a coluna de cada uma: COLUNAS_DOS_BOTOES)
-    for (var i = 0; i < COLUNAS_DOS_BOTOES.length; i++) {
-        var tx = toolStartX + (COLUNAS_DOS_BOTOES[i] * toolGapX);
-        if (mouseX > tx - tBoxSize / 2 && mouseX < tx + tBoxSize / 2 && mouseY > ty - tBoxSize / 2 && mouseY < ty + tBoxSize / 2) {
-            if (parada) return;
-            // Da lupa para o Move / select, a selecção fica (ver selecaoActiva).
-            if (i == 0) { if (selectedModule !== -4) selectedObjects = []; selectedModule = -2; return; }
-            if (i == 1) { selectedModule = -1; selectedObjects = []; return; }
-            if (i == 2) { selectedModule = -3; selectedObjects = []; return; }
-            if (i == 3) { escolherLupa(); zCarregado = null; return; }   // de vez, mesmo com o Z em baixo
-            if (i == 4) { isMirrorModeV = !isMirrorModeV; return; }
-            if (i == 5) { isMirrorModeH = !isMirrorModeH; return; }
-            if (i == 6) { fitToScreen(); return; }
-            if (i == 7) { undo(); return; }
-            if (i == 8) { redo(); return; }
-        }
+    // Desde a noite de 20/Dez, só a barra de navegação: os quatro botões
+    // funcionam também com a Preview alphabet aberta. (A linha dos modos saiu: o
+    // Letterpress / Free está na janela das ferramentas, ver
+    // cliqueNaJanelaDasFerramentas; a grelha e a folha, desde 21/Dez, nos menus
+    // da barra de baixo, ver cliqueNaBarraDeBaixo. As ferramentas e as setas da rotação, que
+    // até 20/Dez eram a linha 2, estão na janela das ferramentas, e os módulos e o
+    // Fill / Dot, desde 18/Dez, na dos módulos.)
+    getBarraDeNavegacao();   // os quatro botões no sítio de agora
+    if (dentroDe(btnHome)) {
+        // No toque só ao levantar, e sem arrasto: um dedo que escorregue por ele
+        // não fecha a sessão sem querer (ver acabarDono).
+        if (toque.ativo) toque.sair = true;
+        else goToSite();
+        return;
     }
-
-    // 1b. Setas de rotação (dentro da caixa do ângulo). As guias, os centros e o
-    // Flip estão na barra por baixo de cada folha.
-    if (dentroDe(btnRodarEsq)) { if (!parada) rodarPelasSetas(-1); return; }
-    if (dentroDe(btnRodarDir)) { if (!parada) rodarPelasSetas(1); return; }
-
-    // 2. Clique Linha 3: Módulos
-    var ordemMods = ordemDosModulos();
-    for (var pos = 0; pos < ordemMods.length; pos++) {
-        var i = ordemMods[pos];
-        var mx = toolStartX + (pos * toolGapX);
-        if (mouseX > mx - tBoxSize / 2 && mouseX < mx + tBoxSize / 2 && mouseY > my - tBoxSize / 2 && mouseY < my + tBoxSize / 2) {
-            if (parada) return;
-            selectedModule = i; currentRotation = 0; selectedObjects = []; return;
-        }
-    }
-
-    // --- 3. CLIQUE LINHA 1: MODOS DE TRABALHO (SEGMENTED CONTROLS) ---
-    var ly = LINHA_MODOS * globalScale;
-    var styleBtnW = (3 * toolGapX) + tBoxSize;
-    var styleBtnH = 34 * globalScale;
-
-    var cxs = [
-        toolStartX + (1.5 * toolGapX),
-        toolStartX + (5.5 * toolGapX),
-        toolStartX + (9.5 * toolGapX)
-    ];
-    // A folha: F1 · F2 · F3 ‖ ao alto · deitada ‖ papel A, um controlo só (drawControloDaFolha).
-    var folhaW = (4 * toolGapX) + tBoxSize;
-    var cxFolha = toolStartX + (14 * toolGapX);
-
-    if (mouseY > ly - styleBtnH / 2 && mouseY < ly + styleBtnH / 2) {
-        // Modo [LETTERPRESS | FREE]
-        if (mouseX > cxs[0] - styleBtnW / 2 && mouseX < cxs[0] + styleBtnW / 2) {
-            if (!parada) definirModo(mouseX >= cxs[0]);   // metade direita = livre
-            return;
-        }
-        // Tema [FILL | DOTTED]
-        if (mouseX > cxs[1] - styleBtnW / 2 && mouseX < cxs[1] + styleBtnW / 2) {
-            setVisualTheme(mouseX < cxs[1] ? 'fill' : 'dotted'); return;
-        }
-        // Grelha [«GRID» ‖ LINE | DOT ‖ OLHO]; a palavra não faz nada (drawControloDaGrelha).
-        if (mouseX > cxs[2] - styleBtnW / 2 && mouseX < cxs[2] + styleBtnW / 2) {
-            var parteG = parada ? 0 : parteDaGrelha(cxs[2], styleBtnW);
-            if (parteG === 1) currentGridStyle = 'lines';
-            if (parteG === 2) currentGridStyle = 'dots';
-            if (parteG === 3) showSmallGrid = !showSmallGrid;
-            return;
-        }
-        // Folha [F1 | F2 | F3 ‖ AO ALTO | DEITADA ‖ PAPEL A]
-        var seg = (!parada && mouseX > cxFolha - folhaW / 2 && mouseX < cxFolha + folhaW / 2)
-                ? segmentoDaFolha(cxFolha, folhaW) : -1;
-        if (seg === 5) { showPapelA = !showPapelA; return; }
-        if (seg >= 0 && seg < 3) {
-            var novoIdx = seg;
-            var idxAnterior = currentArtboardIdx;
-            // Só conta quando a folha mudou mesmo: carregar no formato que já
-            // estava escolhido, ou recusar o aviso, não é uma troca. E só no
-            // alfabeto: no cartaz o formato é do cartaz aberto, e a coluna é
-            // sobre a folha em que se desenha o alfabeto.
-            if (aplicarMudancaDeFolha(function () { currentArtboardIdx = novoIdx; },
-                                      function () { currentArtboardIdx = idxAnterior; })
-                && novoIdx !== idxAnterior && sessao && !modoCartaz) {
-                acoes.trocasDeFormato++;
-            }
-            return;
-        }
-        if (seg === 3 || seg === 4) {
-            var novaOrient = (seg === 4);
-            var orientAnterior = isLandscape;
-            if (aplicarMudancaDeFolha(function () { isLandscape = novaOrient; },
-                                      function () { isLandscape = orientAnterior; })
-                && novaOrient !== orientAnterior && sessao && !modoCartaz) {
-                acoes.trocasDeOrientacao++;
-            }
-            return;
-        }
-    }
-
-    // 4. Botões da Direita (Exportações)
-    var rightMargin = width - (35 * globalScale);
+    if (dentroDe(btnAtalhos)) { abrirManual(); return; }
     if (dentroDe(btnProjectos)) {
         fecharMenu();
         // Num toque, só quando o dedo levanta: a página dos projectos não se
@@ -9639,32 +10541,18 @@ function checkTopBarClick() {
     }
 }
 
+// Um clique (ou um toque, ao levantar) na lista da janela das letras: numa
+// letra, abre-a; com o Shift (ou o toque longo), fixa-a como referência.
 function checkSidebarClick() {
-    var charCols = 3;
-    var charGapX = 45 * globalScale;
-    var charStartX = 30 * globalScale;
-    var charGapY = 45 * globalScale;
-    var cSize = 34 * globalScale;
-    var bottomPanelH = ALTURA_RODAPE_LATERAL * globalScale;
-
-    // A mesma matemática de segurança
-    var minSafeHeight = topBarHeight + bottomPanelH + (50 * globalScale);
-    var effectiveBottom = max(height, minSafeHeight);
-
-    // O thumbnail desenha-se a partir do centro: +18 põe o topo dele 9 abaixo
-    // do controlo de modo, que é o mesmo intervalo usado entre os botões do
-    // rodapé. Com menos, subia por cima do controlo.
-    var charStartY = getCharTop() + 18 * globalScale - alphabetScrollY;
     if (modoCartaz) { cliqueNaListaDeCartazes(); return; }   // não há letras: há cartazes
+    var j = getJanelaDasLetras(), cSize = j.caixa;
 
     for (var i = 0; i < characters.length; i++) {
-        var col = i % charCols;
-        var row = floor(i / charCols);
-        var x = charStartX + (col * charGapX);
-        var y = charStartY + (row * charGapY);
+        var x = j.colunas[i % 3];
+        var y = j.inicioY + Math.floor(i / 3) * j.passo;
 
-        // Verificamos o clique respeitando a base virtual (effectiveBottom)
-        if (mouseY > getCharTop() && mouseY < effectiveBottom - bottomPanelH) {
+        // Só na parte da lista que se vê.
+        if (mouseY > j.recorte.y0 && mouseY < j.recorte.y1) {
             if (mouseX > x - cSize / 2 && mouseX < x + cSize / 2 && mouseY > y - cSize / 2 && mouseY < y + cSize / 2) {
                 // Shift fixa a letra como referência em vez de saltar para ela;
                 // repetir no mesmo thumbnail solta-a.
@@ -9685,88 +10573,446 @@ function checkSidebarClick() {
 // O que ocupa o lugar do artboard antes de haver tela. Escrito como um convite
 // e não como um erro: não falta nada, só ainda não foi escolhido por onde
 // começar — e é essa escolha que dá sentido ao `primeiroCaractere`.
-function desenharConviteAEscolher() {
+// Só aparece quando se vê inteiro (pedido do Ângelo, 23/Dez, à noite, com o Guide
+// aberto numa janela baixa, por cima de metade da primeira linha: «este choose
+// character to begin pode desaparecer quando fica assim meio cortado»): sai com o
+// Guide aberto, que fica no lugar dele, e quando as duas linhas não cabem entre a
+// barra de navegação e a de baixo (abaixo de 164 px de altura, à escala 1) ou
+// entre as janelas dos lados, a 10 delas (ver lugarDoConviteAEscolher).
+function textosDoConviteAEscolher() {
+    // Depois de recarregar dentro do cartaz, a tela por escolher é um cartaz.
+    // A lista está na janela das letras, à direita desde 20/Dez (até aí, à esquerda).
+    return modoCartaz ? ['Choose a poster to begin', 'Pick one from the list on the right, or add a new poster']
+                      : ['Choose a character to begin', 'Pick one from the list on the right, or switch to Poster'];
+}
+// Onde fica o convite (o meio, `cx` e `cy`, e a largura da linha mais comprida)
+// e se cabe inteiro (`cabe`).
+function lugarDoConviteAEscolher() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, textos = textosDoConviteAEscolher();
+    var cx = recuoDaVista + availableW / 2;   // entre as janelas dos dois lados
+    var cy = topBarHeight + availableH / 2;   // entre a barra de navegação e a de baixo (desde 21/Dez)
     push();
-    var cx = sidebarWidth + (width - sidebarWidth) / 2;
-    var cy = topBarHeight + (height - topBarHeight) / 2;
+    textStyle(BOLD); textSize(16 * g);
+    var w = textWidth(textos[0]);
+    textStyle(NORMAL); textSize(11.5 * g);
+    w = Math.max(w, textWidth(textos[1]));
+    pop();
+    var cabe = !showShortcutsModal &&
+               cy - 22 * g >= topBarHeight - 0.01 && cy + 20 * g <= topoDaBarraDeBaixo() + 0.01 &&
+               cx - w / 2 >= direitaDasJanelasDaEsquerda() + M - 0.01 && cx + w / 2 <= esquerdaDaColunaDaDireita() - M + 0.01;
+    return { cx: cx, cy: cy, w: w, cabe: cabe };
+}
+function desenharConviteAEscolher() {
+    var l = lugarDoConviteAEscolher(), textos = textosDoConviteAEscolher();
+    if (!l.cabe) return;
+    push();
     textAlign(CENTER, CENTER);
     noStroke();
     fill(150);
     textStyle(BOLD);
     textSize(16 * globalScale);
-    // Depois de recarregar dentro do cartaz, a tela por escolher é um cartaz.
-    text(modoCartaz ? 'Choose a poster to begin' : 'Choose a character to begin', cx, cy - 12 * globalScale);
+    text(textos[0], l.cx, l.cy - 12 * globalScale);
     textStyle(NORMAL);
     textSize(11.5 * globalScale);
     fill(175);
-    text(modoCartaz ? 'Pick one from the list on the left, or add a new artboard'
-                    : 'Pick one from the list on the left, or switch to Poster', cx, cy + 12 * globalScale);
+    text(textos[1], l.cx, l.cy + 12 * globalScale);
     pop();
 }
 
-function drawUI() {
-    var activeTooltip = null;
-    var tooltipX = 0;
-    var tooltipY = 0;
+// ===========================================================================
+// A JANELA DOS MÓDULOS (pedido do Ângelo, 18/Dez)
+// ===========================================================================
+// «Da mesma forma que temos do nosso lado direito as janelas das Layers…, do
+// lado esquerdo do ecrã… uma espécie de janela flutuante, neste caso só com os
+// módulos.» Os módulos saíram da terceira linha da barra de cima para uma
+// janela que flutua à esquerda, por baixo da barra de cima, como a caixa das
+// camadas à direita. Três colunas, pela ordem da paleta (01 02 03 na primeira
+// linha, 04 05 06 na segunda…), e por cima delas o Fill / Dot, que muda o
+// aspecto dos módulos e até aqui estava na primeira linha da barra de cima.
+// As medidas são as da ferramenta: caixas de 34, com 11 entre elas e até à
+// borda da janela; o Fill / Dot com a largura das três colunas (como o
+// Alphabet / Poster da janela das letras, à mesma altura); cantos de 6; o fundo e
+// o contorno da caixa das camadas. Desde 20/Dez fica encostada à borda esquerda,
+// a 13 dela (MARGEM_DA_JANELA; pedido do Ângelo: «a janela dos módulos vai ficar
+// encostada ao extremo do ecrã»; até aí ficava à direita da janela das letras,
+// que passou para a direita). Desde a noite de 20/Dez é a última da coluna da
+// esquerda, por baixo da das ferramentas e da do modo, a 13 da de cima (pedido
+// dele: «fica a janela das ferramentas, depois a janela dos módulos, e o
+// letterpress e o free mode fica para já entre os módulos e as ferramentas»; de
+// manhã era a primeira, 13 abaixo da barra de cima, com a das ferramentas por
+// baixo). Mais tarde nessa noite passou para o meio da coluna, com a do modo por
+// baixo dela (pedido dele: «Vamos pôr o letterpress e o free mode no fundo.
+// Portanto, vamos trocar de posição com o fill e o dot»), e numa janela baixa
+// passa para o lado direito da das ferramentas (ver O QUE CABE). Tem a altura da
+// grelha inteira; se a grelha não couber até 10 da do modo (ou do fundo, com a
+// do modo ao lado), rola por baixo do Fill / Dot, com a roda do rato ou com um
+// dedo, e uma barra fina à direita diz que há mais, como na lista das camadas. A
+// miniatura da letra, no canto de baixo, só aparece se couber por baixo da do
+// modo com a grelha inteira (ver getReguaBounds).
+// É interface, como a caixa das camadas: nada se pinta, apaga ou escolhe por
+// baixo dela (handleInteraction), o fantasma do módulo não lhe passa por cima
+// (drawCustomCursor), a Mão, o Espaço e o botão do meio não deslocam a
+// prancheta a partir dela, o botão direito não abre menu e a dica da peça não a
+// tapa (está nas caixasDasNotasDoCanto); a roda rola a grelha e mais nada
+// (mouseWheel); e um toque nela decide-se ao levantar, como na lista das
+// letras (zona 'modulos' do zonaDoToque: um dedo a arrastar rola a grelha).
+// Com a Preview alphabet aberta fica à vista: os módulos a cinzento e sem
+// efeito, e o Fill / Dot a mudar a vista, como na barra de cima; a vista
+// começa à direita dela (getAlfabetoBounds). O Guide aberto tapa-a, como tapa
+// as barras.
+var COLUNAS_DOS_MODULOS = 3;
+// (A MARGEM_DOS_MODULOS, entre as caixas e a borda da janela, está junto da
+// MARGEM_DA_JANELA desde a noite de 20/Dez.)
+// Quanto a grelha subiu, numa janela baixa, em píxeis à escala 1 (só nesta
+// página: ao recarregar volta ao princípio).
+var rolagemDosModulos = 0;
 
-    // --- 1. BARRA SUPERIOR ---
-    push(); fill(249); noStroke(); rectMode(CORNER); rect(0, 0, width, topBarHeight);
-    stroke(238); strokeWeight(0.75); line(0, topBarHeight, width, topBarHeight); pop();
+// Até onde a janela pode descer: 10 acima do fundo (desde 21/Dez, com o
+// Letterpress / Free na janela das ferramentas; desde mais tarde na noite de
+// 20/Dez, 10 acima da janela do modo, que ficava por baixo dela, e com a do modo
+// ao lado, 10 acima do fundo. De início, nessa noite, sempre 13 acima
+// do fundo; de manhã, 13 acima da janela das ferramentas, que estava por baixo
+// dela; antes, 13 acima do fundo, ou da faixa da Preview word aberta, e 8 acima
+// da barra de toque, se a barra lhe ficasse por baixo.) A faixa e a barra de
+// toque começam à direita das janelas da esquerda (ver getPreviewBounds e
+// barraDeToque): nunca lhes ficam por baixo. A barra de baixo (desde 21/Dez)
+// também não: fica entre as janelas dos dois lados.
+function fundoDaJanelaDosModulos() {
+    return alturaParaAsJanelas() - MARGEM_DA_JANELA * globalScale;
+}
+// A borda de baixo da janela com a grelha inteira, na coluna, que não depende
+// do que há à volta: a miniatura da letra só aparece se couber 10 abaixo dela
+// (ver getReguaBounds; até 21/Dez, 10 abaixo da janela do modo, que ficava 10
+// abaixo desta).
+function fundoNaturalDosModulos() {
+    var g = globalScale, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g;
+    var linhas = Math.max(1, Math.ceil(ordemDosModulos().length / COLUNAS_DOS_MODULOS));
+    return topoDaJanelaDosModulos() + m + caixa + m + (linhas * PASSO_DAS_JANELAS - MARGEM_DOS_MODULOS) * g + m;
+}
 
-    var tBoxSize = 34 * globalScale;
-    var toolGapX = 45 * globalScale;
-    var toolStartX = 30 * globalScale;
-    var ty = LINHA_FERRAMENTAS * globalScale;
-    var my = LINHA_MODULOS * globalScale;
-    // Com a Preview alphabet aberta, as ferramentas, os módulos e os controlos da
-    // folha ficam a cinzento, sem escolha à vista, realce nem dica (ver PREVIEW
-    // ALPHABET e o checkTopBarClick); fechada, voltam como estavam.
-    var parada = showAlphabetPreview;
+// A geometria da janela, uma só conta para o desenho, os cliques, a roda e o
+// toque: a caixa (x0…x1, y0…y1), o Fill / Dot (`tema`, pelo centro), a parte em
+// que a grelha se vê (`recorte`) e o centro de cada caixa, pela ordem da paleta
+// (`celulas`, já com a rolagem).
+function getJanelaDosModulos() {
+    var g = globalScale, caixa = CAIXA_DAS_JANELAS * g, passo = PASSO_DAS_JANELAS * g, m = MARGEM_DOS_MODULOS * g;
+    var ordem = ordemDosModulos(), n = ordem.length;
+    var linhas = Math.max(1, Math.ceil(n / COLUNAS_DOS_MODULOS));
+    var largura = (COLUNAS_DOS_MODULOS - 1) * passo + caixa;   // 110: as três colunas (124 com as caixas de 34)
+    // Encostada à borda esquerda, por baixo da das ferramentas (desde mais tarde
+    // na noite de 20/Dez; até aí, por baixo da do modo); numa janela baixa, ao
+    // lado direito da das ferramentas, a 10 dela e da borda de cima (ver O QUE
+    // CABE).
+    var aoLado = arranjoDaEsquerda() === 'lado';
+    var x0 = (aoLado ? 2 * MARGEM_DA_JANELA + LARGURA_DAS_JANELAS : MARGEM_DA_JANELA) * g;
+    var y0 = topoDaJanelaDosModulos();
+    var x1 = x0 + m + largura + m;
+    var tema = { x: x0 + m + largura / 2, y: y0 + m + caixa / 2, w: largura, h: caixa };
+    var topoDaGrelha = y0 + m + caixa + m;
+    var alturaDaGrelha = linhas * passo - (passo - caixa);
+    // A grelha inteira, se couber; senão, a parte que cabe (nunca menos de uma linha).
+    var vista = Math.max(caixa, Math.min(alturaDaGrelha, fundoDaJanelaDosModulos() - m - topoDaGrelha));
+    var maxRolagem = Math.max(0, (alturaDaGrelha - vista) / g);
+    rolagemDosModulos = Math.max(0, Math.min(maxRolagem, rolagemDosModulos));
+    var desvio = rolagemDosModulos * g, celulas = [];
+    for (var pos = 0; pos < n; pos++) {
+        var col = pos % COLUNAS_DOS_MODULOS, lin = Math.floor(pos / COLUNAS_DOS_MODULOS);
+        celulas.push({ i: ordem[pos], x: x0 + m + caixa / 2 + col * passo, y: topoDaGrelha + caixa / 2 + lin * passo - desvio });
+    }
+    return { x0: x0, y0: y0, x1: x1, y1: topoDaGrelha + vista + m, caixa: caixa, tema: tema,
+             // A meio do vão até ao Fill / Dot e do vão até à borda de baixo: o
+             // contorno das caixas da primeira e da última linha não fica cortado.
+             recorte: { y0: topoDaGrelha - m / 2, y1: topoDaGrelha + vista + m / 2 },
+             grelha: { y0: topoDaGrelha, altura: alturaDaGrelha, vista: vista, desvio: desvio, maxRolagem: maxRolagem },
+             celulas: celulas };
+}
 
-    // --- LINHA 2: FERRAMENTAS ---
-    // Pela ordem das colunas (COLUNAS_DOS_BOTOES): as quatro ferramentas, as
-    // simetrias, o Fit, e o Undo e o Redo, que ficam a seguir à rotação (pedido
-    // do Ângelo, 30/Nov).
-    var toolsList = [
-        { img: toolIcons.mover, active: selectedModule == -2, color: [0, 200, 0], tip: "Move / Select" },
-        { img: toolIcons.limpar, active: selectedModule == -1, color: [255, 50, 50], tip: "Eraser" },
-        { img: toolIcons.moverTela, active: selectedModule == -3, color: [200, 150, 0], tip: "Pan Camera" },
-        { img: toolIcons.lupa, active: selectedModule == -4, color: [200, 150, 0], tip: "Zoom", lupa: true },
-        { img: toolIcons.espelhoV, active: isMirrorModeV, color: [0, 200, 100], tip: "Vertical Symmetry" },
-        { img: toolIcons.espelhoH, active: isMirrorModeH, color: [0, 200, 100], tip: "Horizontal Symmetry" },
-        { img: toolIcons.enquadrar, active: false, color: [100, 100, 100], tip: "Fit to Screen" },
-        { img: toolIcons.voltar, active: false, color: [100, 100, 100], tip: "Undo" },
-        { img: toolIcons.avancar, active: false, color: [100, 100, 100], tip: "Redo" }
-    ];
+// O ponto está sobre a janela? Com o Guide aberto, não: ele tapa-a; nem numa
+// janela estreita, sem ela (ver janelasQueSaem).
+function sobreJanelaDosModulosEm(x, y) {
+    if (showShortcutsModal || janelasQueSaem() >= 1) return false;
+    var j = getJanelaDosModulos();
+    return x > j.x0 && x < j.x1 && y > j.y0 && y < j.y1;
+}
+function sobreJanelaDosModulos() { return sobreJanelaDosModulosEm(mouseX, mouseY); }
 
+// O que há na janela num ponto: { tipo: 'tema', tema } no Fill / Dot ('fill' na
+// metade esquerda, 'dotted' na direita), { tipo: 'modulo', i } numa caixa à
+// vista, ou null (as margens, e as caixas roladas para fora).
+function alvoNaJanelaDosModulosEm(x, y, j) {
+    if (j === undefined) j = getJanelaDosModulos();
+    var t = j.tema, meio = j.caixa / 2;
+    if (x > t.x - t.w / 2 && x < t.x + t.w / 2 && y > t.y - t.h / 2 && y < t.y + t.h / 2)
+        return { tipo: 'tema', tema: x < t.x ? 'fill' : 'dotted' };
+    if (y < j.recorte.y0 || y > j.recorte.y1) return null;
+    for (var k = 0; k < j.celulas.length; k++) {
+        var c = j.celulas[k];
+        if (x > c.x - meio && x < c.x + meio && y > c.y - meio && y < c.y + meio) return { tipo: 'modulo', i: c.i };
+    }
+    return null;
+}
+
+// Um clique (ou um toque, ao levantar) na janela. No Fill / Dot muda o aspecto
+// dos módulos (também com a Preview alphabet aberta); numa caixa escolhe o
+// módulo, sem rotação e sem selecção, como na barra de cima. Devolve true
+// quando o clique foi dela: fica nela, e nem ele nem um arrasto que parta dela
+// pintam, apagam, escolhem ou deslocam a prancheta.
+function cliqueNaJanelaDosModulos() {
+    if (!sobreJanelaDosModulos()) return false;
+    suppressDrawUntilRelease = true;
+    arrastoComecouNaTela = false;
+    var a = alvoNaJanelaDosModulosEm(mouseX, mouseY);
+    if (!a) return true;
+    if (a.tipo === 'tema') { fazerNaPilula(a.tema === 'fill' ? 'temaFill' : 'temaDot'); return true; }
+    if (showAlphabetPreview) return true;   // com a Preview alphabet, os módulos ficam parados
+    selectedModule = a.i; currentRotation = 0; selectedObjects = [];
+    return true;
+}
+
+// A roda do rato (ou um dedo a arrastar) por cima da janela rola a grelha, se
+// ela não couber toda; `dy` em píxeis do ecrã.
+function rolarModulos(dy) {
+    var j = getJanelaDosModulos();
+    if (!(j.grelha.maxRolagem > 0) || !dy) return false;
+    var antes = rolagemDosModulos;
+    rolagemDosModulos = Math.max(0, Math.min(j.grelha.maxRolagem, rolagemDosModulos + dy / globalScale));
+    return rolagemDosModulos !== antes;
+}
+
+// Desenha a janela. Devolve a dica do módulo debaixo do ponteiro (o número
+// dele; x: a borda direita da janela; y: o centro da caixa), ou null.
+// `parada`: com a Preview alphabet aberta, os módulos a cinzento, sem escolha à
+// vista, realce nem dica.
+function desenharJanelaDosModulos(parada) {
+    if (janelasQueSaem() >= 1) return null;   // saiu, numa janela estreita (ver janelasQueSaem)
+    var j = getJanelaDosModulos(), g = globalScale, c = j.caixa, dica = null;
+    var sobre = (!parada && pairaLivre() && sobreJanelaDosModulos()) ? alvoNaJanelaDosModulosEm(mouseX, mouseY, j) : null;
+    push();
+    rectMode(CORNERS);
+    fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(j.x0, j.y0, j.x1, j.y1, CANTO_DAS_JANELAS * g);
+    // O Fill / Dot, por cima dos módulos: uma pílula (ver ESCOLHAS_DE_DUAS), que
+    // muda a vista também com a Preview alphabet aberta.
+    desenharPilulaDaJanela(pilulaDeDuasEscolhas(j.tema, 'tema'), false);
+    rectMode(CENTER);
+    // A grelha, só na parte que se vê.
+    drawingContext.save();
+    drawingContext.beginPath();
+    drawingContext.rect(j.x0, j.recorte.y0, j.x1 - j.x0, j.recorte.y1 - j.recorte.y0);
+    drawingContext.clip();
+    imageMode(CENTER);
+    // Com zoom alto, a imagem do módulo tem mais de mil píxeis e aqui fica com
+    // 24: a suavização normal deixava os arcos em escada.
+    var qualidadeAntes = drawingContext.imageSmoothingQuality;
+    drawingContext.imageSmoothingQuality = 'high';
+    for (var k = 0; k < j.celulas.length; k++) {
+        var cel = j.celulas[k], i = cel.i;
+        if (cel.y + c / 2 < j.recorte.y0 || cel.y - c / 2 > j.recorte.y1) continue;
+        var isH = !!sobre && sobre.tipo === 'modulo' && sobre.i === i;
+        var escolhido = !parada && selectedModule == i;
+        if (isH) dica = { texto: etiquetaDoModulo(i), x: j.x1, y: cel.y };
+        fill(escolhido ? [215, 245, 210] : 249);
+        stroke(escolhido || isH ? [0, 200, 0] : 238);
+        strokeWeight(0.75); rect(cel.x, cel.y, c, c, 6 * g);
+        var dims = getModuleDims(i), maxD = max(dims.len, dims.wid);
+        // A folga à volta do ícone escala com a caixa: fixa em 10 px, num
+        // telemóvel deixava os módulos da paleta com 2 px. A transparência vai
+        // no canvas, e não no tint: ele fazia uma cópia de cada módulo, com a
+        // resolução toda, a cada frame.
+        drawingContext.globalAlpha = parada ? ALPHA_PARADO / 255 : 1;
+        if (modules[i]) image(modules[i], cel.x, cel.y, (dims.len / maxD) * (c - 10 * g), (dims.wid / maxD) * (c - 10 * g));
+        drawingContext.globalAlpha = 1;
+    }
+    drawingContext.imageSmoothingQuality = qualidadeAntes;
+    drawingContext.restore();
+    // Com a grelha a rolar, uma barra fina na margem direita diz onde se está e
+    // que há mais, como na caixa das camadas.
+    var gr = j.grelha;
+    if (gr.maxRolagem > 0) {
+        var yb0 = gr.y0 + gr.vista * (gr.desvio / gr.altura), yb1 = yb0 + gr.vista * (gr.vista / gr.altura);
+        rectMode(CORNERS); noStroke(); fill(210);
+        rect(j.x1 - 3.25 * g, yb0, j.x1 - 1.25 * g, yb1, 1 * g);
+    }
+    pop();
+    return dica;
+}
+
+// ===========================================================================
+// A JANELA DAS FERRAMENTAS (pedido do Ângelo, 20/Dez)
+// ===========================================================================
+// «Também em colunas de 3 que fiquemos com uma janela de ferramentas… o Move, o
+// Eraser, o Pan Camera, a lupa, depois os Vertical Symmetries, depois vamos ter
+// o Fit to Screen, depois temos o Undo e o Redo, e em baixo de tudo temos a parte
+// da rotação. Portanto, vamos ter 3 colunas e 4 linhas.» A linha das
+// ferramentas saiu da barra de cima (que ficou só com a dos modos) para uma
+// janela à esquerda, 13 abaixo da dos módulos, com as medidas dela: a mesma
+// largura, caixas de 34 a 45 umas das outras e a 11 da borda, o mesmo fundo, o
+// mesmo contorno e os mesmos cantos. Nas três primeiras linhas, os nove botões
+// pela ordem de sempre (FERRAMENTAS): Move / Select, Eraser e Pan Camera; a lupa
+// e as duas simetrias; o Fit, o Undo e o Redo. Na quarta, a caixa da rotação, com
+// a largura das três colunas e as setas nas pontas. A dica de cada botão fica à
+// direita da janela, na altura dele, como a dos módulos (na barra de cima ficava
+// por baixo do botão).
+// Desde a noite de 20/Dez fica no topo da coluna da esquerda, a 13 das bordas de
+// cima e da esquerda, com a dos módulos por baixo (pedido do Ângelo: «quero que a
+// caixa de ferramentas passe para a parte de cima»; de manhã ficava logo abaixo
+// da dos módulos). Numa janela baixa, a dos módulos passa para o lado dela; num
+// ecrã mais baixo do que 230 px, o ecrã corta as duas (ver O QUE CABE).
+// Desde 21/Dez tem uma quinta linha, com o Letterpress / Free da largura das
+// três colunas, como o Fill / Dot e o Alphabet / Poster (pedido do Ângelo, ao
+// aceitar a arrumação nova: o modo é a maneira de trabalhar das ferramentas,
+// como os modos de desenho no fundo da barra do Illustrator). Até aí estava
+// numa janela dele, por baixo da dos módulos, que numa janela baixa saltava para
+// o lado e numa janela estreita era a primeira a sair. A dica de cada metade
+// fica à direita da janela, como as dos botões. Mais tarde nesse dia passou para
+// a primeira linha, por cima dos botões (pedido do Ângelo: «prefiro que passem
+// para o topo da janela para manter a coerência com as restantes opções», como o
+// Fill / Dot no topo da dos módulos e o Alphabet / Poster no da das letras), e
+// ficou uma pílula como as outras (ver ESCOLHAS_DE_DUAS).
+// É interface, como a dos módulos (está nas caixasDasNotasDoCanto e no
+// sobreJanelasEm): nada se pinta, apaga ou escolhe por baixo dela, nem com um
+// arrasto que comece nela, a roda não faz nada, e um toque é um clique (zona
+// 'outra' do zonaDoToque), como quando os botões estavam na barra de cima. Com a
+// Preview alphabet aberta, os botões e o Letterpress / Free ficam a cinzento e
+// sem efeito; o Guide aberto tapa-a.
+var FERRAMENTAS = [
+    { icone: 'mover', cor: [0, 200, 0], dica: 'Move / Select' },
+    { icone: 'limpar', cor: [255, 50, 50], dica: 'Eraser' },
+    { icone: 'moverTela', cor: [200, 150, 0], dica: 'Pan Camera' },
+    { icone: 'lupa', cor: [200, 150, 0], dica: 'Zoom', lupa: true },
+    { icone: 'espelhoV', cor: [0, 200, 100], dica: 'Vertical Symmetry' },
+    { icone: 'espelhoH', cor: [0, 200, 100], dica: 'Horizontal Symmetry' },
+    { icone: 'enquadrar', cor: [100, 100, 100], dica: 'Fit to Screen' },
+    { icone: 'voltar', cor: [100, 100, 100], dica: 'Undo' },
+    { icone: 'avancar', cor: [100, 100, 100], dica: 'Redo' }
+];
+
+// A ferramenta (ou a simetria) que o botão k mostra escolhida.
+function ferramentaActiva(k) {
+    return [selectedModule == -2, selectedModule == -1, selectedModule == -3, selectedModule == -4,
+            isMirrorModeV, isMirrorModeH, false, false, false][k];
+}
+
+// O que o botão k faz (até 20/Dez, no checkTopBarClick). Da lupa para o Move /
+// Select, a selecção fica (ver selecaoActiva).
+function usarFerramenta(k) {
+    if (k == 0) { if (selectedModule !== -4) selectedObjects = []; selectedModule = -2; }
+    else if (k == 1) { selectedModule = -1; selectedObjects = []; }
+    else if (k == 2) { selectedModule = -3; selectedObjects = []; }
+    else if (k == 3) { escolherLupa(); zCarregado = null; }   // de vez, mesmo com o Z em baixo
+    else if (k == 4) isMirrorModeV = !isMirrorModeV;
+    else if (k == 5) isMirrorModeH = !isMirrorModeH;
+    else if (k == 6) fitToScreen();
+    else if (k == 7) undo();
+    else if (k == 8) redo();
+}
+
+// A altura da janela: cinco linhas de 30, a 40 umas das outras (o Letterpress /
+// Free, os nove botões em três e a rotação), e 10 em cima e em baixo (210, à
+// escala 1; até 21/Dez, quatro linhas: 170, e 191 com as caixas de 34).
+function alturaDaJanelaDasFerramentas() {
+    return (2 * MARGEM_DOS_MODULOS + 4 * PASSO_DAS_JANELAS + CAIXA_DAS_JANELAS) * globalScale;
+}
+
+// A geometria da janela, uma só conta para o desenho e os cliques: a caixa
+// (x0…x1, y0…y1), o Letterpress / Free (`modo`, pelo centro, na primeira linha),
+// o centro de cada botão (`botoes`, com o número dele) e a caixa da rotação
+// (`rotacao`, pelo centro, na última). Põe as zonas das duas setas no
+// btnRodarEsq e no btnRodarDir: encostadas às pontas da caixa, com o número ao
+// centro e 5 de folga de cada lado da seta.
+function getJanelaDasFerramentas() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g, passo = PASSO_DAS_JANELAS * g;
+    var h = alturaDaJanelaDasFerramentas(), x0 = M, x1 = x0 + LARGURA_DAS_JANELAS * g;
+    var y0 = M;   // no topo da coluna da esquerda (desde a noite de 20/Dez)
+    // Na primeira linha, o Letterpress / Free (desde 21/Dez, mais tarde; ver A
+    // JANELA DAS FERRAMENTAS); por baixo, os botões e a rotação.
+    var modo = { x: (x0 + x1) / 2, y: y0 + m + caixa / 2, w: 2 * passo + caixa, h: caixa };
+    var botoes = [];
+    for (var k = 0; k < FERRAMENTAS.length; k++)
+        botoes.push({ k: k, x: x0 + m + caixa / 2 + (k % 3) * passo, y: modo.y + passo + Math.floor(k / 3) * passo });
+    var rot = { x: modo.x, y: modo.y + 4 * passo, w: modo.w, h: caixa };
+    var setaTam = (ICONE_DAS_JANELAS - 2) * g, setaMargem = 12 * g;   // 16 (18 nas caixas de 34)
+    btnRodarEsq.x = rot.x - rot.w / 2 + setaMargem + setaTam / 2;
+    btnRodarDir.x = rot.x + rot.w / 2 - setaMargem - setaTam / 2;
+    btnRodarEsq.y = btnRodarDir.y = rot.y;
+    btnRodarEsq.w = btnRodarDir.w = setaTam + 10 * g;
+    btnRodarEsq.h = btnRodarDir.h = caixa;
+    return { x0: x0, y0: y0, x1: x1, y1: y0 + h, caixa: caixa, botoes: botoes, rotacao: rot, modo: modo, setaTam: setaTam };
+}
+
+// O ponteiro (x, y) está no Letterpress / Free da janela `j`?
+function noControloDoModo(j, x, y) {
+    var c = j.modo;
+    return x > c.x - c.w / 2 && x < c.x + c.w / 2 && y > c.y - c.h / 2 && y < c.y + c.h / 2;
+}
+
+// O ponto está sobre a janela? Com o Guide aberto, não: ele tapa-a.
+function sobreJanelaDasFerramentasEm(x, y) {
+    if (showShortcutsModal) return false;
+    var j = getJanelaDasFerramentas();
+    return x > j.x0 && x < j.x1 && y > j.y0 && y < j.y1;
+}
+function sobreJanelaDasFerramentas() { return sobreJanelaDasFerramentasEm(mouseX, mouseY); }
+
+// Um clique (ou um toque) na janela: um botão faz o que fazia na barra de cima,
+// as setas rodam e o Letterpress / Free escolhe o modo. Devolve true quando o
+// clique foi dela: fica nela, e nem ele nem um arrasto que parta dela pintam,
+// apagam, escolhem ou deslocam a prancheta. Com a Preview alphabet aberta, não
+// faz nada.
+function cliqueNaJanelaDasFerramentas() {
+    if (!sobreJanelaDasFerramentas()) return false;
+    suppressDrawUntilRelease = true;
+    arrastoComecouNaTela = false;
+    if (showAlphabetPreview) return true;
+    var j = getJanelaDasFerramentas(), meio = j.caixa / 2;
+    if (noControloDoModo(j, mouseX, mouseY)) { fazerNaPilula(mouseX >= j.modo.x ? 'modoLivre' : 'modoLetterpress'); return true; }   // a metade direita é o Free
+    for (var i = 0; i < j.botoes.length; i++) {
+        var b = j.botoes[i];
+        if (mouseX > b.x - meio && mouseX < b.x + meio && mouseY > b.y - meio && mouseY < b.y + meio) {
+            usarFerramenta(b.k);
+            return true;
+        }
+    }
+    if (dentroDe(btnRodarEsq)) { rodarPelasSetas(-1); return true; }
+    if (dentroDe(btnRodarDir)) { rodarPelasSetas(1); return true; }
+    return true;
+}
+
+// Desenha a janela. Devolve a dica do que está debaixo do ponteiro ({ texto, y }:
+// o drawUI põe-na à direita da janela, na altura dele), ou null. `parada`: com a
+// Preview alphabet aberta, os botões a cinzento, sem escolha à vista, realce nem
+// dica.
+function desenharJanelaDasFerramentas(parada) {
+    var j = getJanelaDasFerramentas(), g = globalScale, c = j.caixa, dica = null;
+    var livre = !parada && pairaLivre() && sobreJanelaDasFerramentas();
+    push();
+    rectMode(CORNERS);
+    fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(j.x0, j.y0, j.x1, j.y1, CANTO_DAS_JANELAS * g);
     rectMode(CENTER); imageMode(CENTER);
-    for (var i = 0; i < toolsList.length; i++) {
-        var tx = toolStartX + (COLUNAS_DOS_BOTOES[i] * toolGapX);
-        var t = toolsList[i], activa = t.active && !parada;
-        var isH = !parada && (mouseX > tx - tBoxSize / 2 && mouseX < tx + tBoxSize / 2 && mouseY > ty - tBoxSize / 2 && mouseY < ty + tBoxSize / 2);
-        if (isH) { activeTooltip = t.tip; tooltipX = tx; tooltipY = ty + tBoxSize / 2 + 15 * globalScale; }
-        fill(activa ? color(t.color[0], t.color[1], t.color[2], 30) : (isH ? 235 : 249));
-        stroke(activa ? color(t.color[0], t.color[1], t.color[2]) : 238);
-        strokeWeight(0.75); rect(tx, ty, tBoxSize, tBoxSize, 6 * globalScale);
-        if (t.lupa && !iconeCarregado(t.img)) {
+    for (var i = 0; i < j.botoes.length; i++) {
+        var b = j.botoes[i], t = FERRAMENTAS[b.k], img = toolIcons[t.icone];
+        var activa = ferramentaActiva(b.k) && !parada;
+        var isH = livre && mouseX > b.x - c / 2 && mouseX < b.x + c / 2 && mouseY > b.y - c / 2 && mouseY < b.y + c / 2;
+        if (isH) dica = { texto: t.dica, y: b.y };
+        fill(activa ? color(t.cor[0], t.cor[1], t.cor[2], 30) : 249);
+        stroke(activa ? color(t.cor[0], t.cor[1], t.cor[2]) : (isH ? [0, 200, 0] : 238));
+        strokeWeight(0.75); rect(b.x, b.y, c, c, 6 * g);
+        if (t.lupa && !iconeCarregado(img)) {
             // O lupa.svg não chegou: a mesma forma, desenhada.
-            push(); noFill(); stroke(parada ? CINZENTO_PARADO : (isH ? 40 : 80)); strokeWeight(1.3 * globalScale);
-            circle(tx - 1.5 * globalScale, ty - 1.5 * globalScale, 12.5 * globalScale);
-            line(tx + 3 * globalScale, ty + 3 * globalScale, tx + 7.5 * globalScale, ty + 7.5 * globalScale); pop();
-        } else if (t.img) {
+            push(); noFill(); stroke(parada ? CINZENTO_PARADO : (isH ? 40 : 80)); strokeWeight(1.3 * g);
+            circle(b.x - 1.5 * g, b.y - 1.5 * g, 12.5 * g);
+            line(b.x + 3 * g, b.y + 3 * g, b.x + 7.5 * g, b.y + 7.5 * g); pop();
+        } else if (img) {
             // Os ícones são pretos, e só a transparência os esbate (ver desenharIconeDaPasta).
             if (parada) tint(255, ALPHA_PARADO);
-            else tint(activa ? color(t.color[0], t.color[1], t.color[2]) : (isH ? 40 : 80));
-            image(t.img, tx, ty, 20 * globalScale, 20 * globalScale); noTint();
+            else tint(activa ? color(t.cor[0], t.cor[1], t.cor[2]) : (isH ? 40 : 80));
+            image(img, b.x, b.y, ICONE_DAS_JANELAS * g, ICONE_DAS_JANELAS * g); noTint();
         }
     }
 
-    // --- A CAIXA DA ROTAÇÃO (LINHA 2), logo a seguir ao Fit ---
-    var rotBoxW = ((COLUNAS_DA_ROTACAO - 1) * toolGapX) + tBoxSize;
-    var rotBoxCX = toolStartX + (COLUNA_DA_ROTACAO * toolGapX);
-    fill(249); stroke(238); strokeWeight(0.75); rect(rotBoxCX, ty, rotBoxW, tBoxSize, 6 * globalScale);
-
-    noStroke();
+    // --- A CAIXA DA ROTAÇÃO, na última linha ---
+    var r = j.rotacao;
     // O indicador mostra o ângulo do que está prestes a ser afetado:
     // com um módulo escolhido, a rotação com que vai ser colocado;
     // com a ferramenta Mover (ou a lupa), a rotação já aplicada à seleção.
@@ -9777,322 +11023,584 @@ function drawUI() {
         // Lido da própria peça (tal como o punho), para nunca divergirem
         anguloRot = ((((selectedObjects[0].rot % 4) + 4) % 4)) * 90;
     }
-
-    // Setas de rodar, encostadas às pontas da caixa; o número fica ao centro.
-    // As zonas de clique ficam guardadas para o checkTopBarClick as reutilizar.
-    var setaTam = 18 * globalScale;
-    var setaMargem = 12 * globalScale;
-    btnRodarEsq.x = rotBoxCX - rotBoxW / 2 + setaMargem + setaTam / 2;
-    btnRodarDir.x = rotBoxCX + rotBoxW / 2 - setaMargem - setaTam / 2;
-    btnRodarEsq.y = btnRodarDir.y = ty;
-    // O destaque do hover fica quadrado: a altura desenhada é tBoxSize-6, ou
-    // seja 5 de folga acima e abaixo da seta. A largura acompanha, com os
-    // mesmos 5 de cada lado, em vez dos 4 que tinha.
-    btnRodarEsq.w = btnRodarDir.w = setaTam + 10 * globalScale;
-    btnRodarEsq.h = btnRodarDir.h = tBoxSize;
-
     var podeRodar = (anguloRot !== null) && !parada;
-    var sobreEsq = podeRodar && !showShortcutsModal && dentroDe(btnRodarEsq);
-    var sobreDir = podeRodar && !showShortcutsModal && dentroDe(btnRodarDir);
-
-    // Fundo de destaque ao passar o rato, como nos restantes botões da barra
-    if (sobreEsq || sobreDir) {
-        push();
-        noStroke(); fill(235); rectMode(CENTER);
-        var alvo = sobreEsq ? btnRodarEsq : btnRodarDir;
-        rect(alvo.x, alvo.y, alvo.w, alvo.h - 6 * globalScale, 5 * globalScale);
-        pop();
-    }
-
+    var sobreEsq = podeRodar && livre && dentroDe(btnRodarEsq);
+    var sobreDir = podeRodar && livre && dentroDe(btnRodarDir);
+    // Ao passar por uma das setas, o contorno verde na caixa das duas, como numa
+    // pílula; a dica diz qual é.
+    fill(249); stroke(sobreEsq || sobreDir ? [0, 200, 0] : 238); strokeWeight(0.75); rect(r.x, r.y, r.w, r.h, 6 * g);
+    noStroke();
     if (toolIcons.rodarEsq) {
         if (parada) tint(255, ALPHA_PARADO);
         else tint(!podeRodar ? 205 : (sobreEsq ? color(0, 150, 0) : color(0, 200, 0)));
-        image(toolIcons.rodarEsq, btnRodarEsq.x, ty, setaTam, setaTam);
+        image(toolIcons.rodarEsq, btnRodarEsq.x, r.y, j.setaTam, j.setaTam);
         noTint();
     }
     if (toolIcons.rodarDir) {
         if (parada) tint(255, ALPHA_PARADO);
         else tint(!podeRodar ? 205 : (sobreDir ? color(0, 150, 0) : color(0, 200, 0)));
-        image(toolIcons.rodarDir, btnRodarDir.x, ty, setaTam, setaTam);
+        image(toolIcons.rodarDir, btnRodarDir.x, r.y, j.setaTam, j.setaTam);
         noTint();
     }
-
-    fill(podeRodar ? [0, 200, 0] : (parada ? CINZENTO_PARADO : 150)); textAlign(CENTER, CENTER); textSize(11 * globalScale); textStyle(BOLD);
-    text(podeRodar ? anguloRot + "º" : "--", rotBoxCX, ty);
+    fill(podeRodar ? [0, 200, 0] : (parada ? CINZENTO_PARADO : 150)); textAlign(CENTER, CENTER); textSize(11 * g); textStyle(BOLD);
+    text(podeRodar ? anguloRot + "º" : "--", r.x, r.y);
     textStyle(NORMAL);
+    if (sobreEsq) dica = { texto: 'Rotate left', y: r.y };
+    if (sobreDir) dica = { texto: 'Rotate right', y: r.y };
 
-    if (sobreEsq) { activeTooltip = "Rotate left"; tooltipX = btnRodarEsq.x; tooltipY = ty + tBoxSize / 2 + 15 * globalScale; }
-    if (sobreDir) { activeTooltip = "Rotate right"; tooltipX = btnRodarDir.x; tooltipY = ty + tBoxSize / 2 + 15 * globalScale; }
-
-    // (O Flip, que vinha aqui, a seguir à rotação, está desde 30/Nov na barra
-    // por baixo de cada folha: ver geometriaDosRodapes.)
-
-    // --- LINHA 3: MÓDULOS ---
-    // Com zoom alto, a imagem do módulo tem mais de mil píxeis e aqui fica com
-    // 30: a suavização normal deixava os arcos em escada.
-    var qualidadeAntes = drawingContext.imageSmoothingQuality;
-    drawingContext.imageSmoothingQuality = 'high';
-    var ordemMods = ordemDosModulos();
-    for (var pos = 0; pos < ordemMods.length; pos++) {
-        var i = ordemMods[pos];
-        var mx = toolStartX + (pos * toolGapX);
-        var isH = !parada && (mouseX > mx - tBoxSize / 2 && mouseX < mx + tBoxSize / 2 && mouseY > my - tBoxSize / 2 && mouseY < my + tBoxSize / 2);
-        var escolhido = !parada && selectedModule == i;
-        if (isH) { activeTooltip = etiquetaDoModulo(i); tooltipX = mx; tooltipY = my + tBoxSize / 2 + 15 * globalScale; }
-        fill(escolhido ? [215, 245, 210] : (isH ? 235 : 249));
-        stroke(escolhido ? [0, 200, 0] : 238);
-        strokeWeight(0.75); rect(mx, my, tBoxSize, tBoxSize, 6 * globalScale);
-        var dims = getModuleDims(i); var maxD = max(dims.len, dims.wid);
-        // A folga à volta do ícone escala com a caixa: fixa em 10 px, num
-        // telemóvel deixava os módulos da paleta com 2 px. A transparência vai
-        // no canvas, e não no tint: ele fazia uma cópia de cada módulo, com a
-        // resolução toda, a cada frame.
-        drawingContext.globalAlpha = parada ? ALPHA_PARADO / 255 : 1;
-        if (modules[i]) image(modules[i], mx, my, (dims.len / maxD) * (tBoxSize - 10 * globalScale), (dims.wid / maxD) * (tBoxSize - 10 * globalScale));
-        drawingContext.globalAlpha = 1;
-    }
-    drawingContext.imageSmoothingQuality = qualidadeAntes;
-
-    // --- LINHA 1: MODOS DE TRABALHO (SEGMENTED CONTROLS) ---
-    var ly = LINHA_MODOS * globalScale;
-    var styleBtnW = (3 * toolGapX) + tBoxSize;
-    var styleBtnH = 34 * globalScale;
-
-    var cx0 = toolStartX + (1.5 * toolGapX);
-    var cx1 = toolStartX + (5.5 * toolGapX);
-    var cx2 = toolStartX + (9.5 * toolGapX);
-    // A folha (formato, orientação e papel A) ocupa cinco colunas, a começar onde
-    // começava o F1/F2/F3.
-    var folhaW = (4 * toolGapX) + tBoxSize;
-    var cxFolha = toolStartX + (14 * toolGapX);
-
-    drawSegmentedControl(cx0, ly, styleBtnW, styleBtnH, ["Letterpress", "Free"], isOverlapMode ? 1 : 0, parada);
-    drawSegmentedControl(cx1, ly, styleBtnW, styleBtnH, ["Fill", "Dot"], currentVisualTheme === 'fill' ? 0 : 1);
-    drawControloDaGrelha(cx2, ly, styleBtnW, styleBtnH, parada);
-    drawControloDaFolha(cxFolha, ly, folhaW, styleBtnH, parada);
-
-    if (mouseY > ly - styleBtnH / 2 && mouseY < ly + styleBtnH / 2 && !showShortcutsModal && !parada) {
-        if (mouseX > cx0 - styleBtnW / 2 && mouseX < cx0 + styleBtnW / 2) {
-            activeTooltip = mouseX < cx0 ? "Letterpress mode — modules cannot overlap" : "Free mode — modules can overlap";
-            tooltipX = mouseX < cx0 ? cx0 - styleBtnW / 4 : cx0 + styleBtnW / 4;
-            tooltipY = ly + styleBtnH / 2 + 15 * globalScale;
-        }
-        if (mouseX > cx2 - styleBtnW / 2 && mouseX < cx2 + styleBtnW / 2 && parteDaGrelha(cx2, styleBtnW) === 3) {
-            // O que o clique vai fazer, como no olho das guias (dicaDasGuias).
-            var limitesG = limitesDaGrelha(cx2, styleBtnW);
-            activeTooltip = showSmallGrid ? "Hide grid" : "Show grid";
-            tooltipX = (limitesG[3] + limitesG[4]) / 2;
-            tooltipY = ly + styleBtnH / 2 + 15 * globalScale;
-        }
-        if (mouseX > cxFolha - folhaW / 2 && mouseX < cxFolha + folhaW / 2) {
-            var seg = segmentoDaFolha(cxFolha, folhaW);
-            var segW = folhaW / SEGMENTOS_DA_FOLHA;
-            // No cartaz, a folha muda só o cartaz aberto — convém dizê-lo.
-            var soEste = modoCartaz ? ' — this poster only' : '';
-            var papelDaDica = papelA();
-            activeTooltip = seg === 5
-                ? "Paper size: " + papelDaDica.nome + " (" + papelDaDica.mm[0] + " × " + papelDaDica.mm[1] + " mm)"
-                : ["Frame 1 (690 × 990 px / ≈ 25 × 35 cm)", "Frame 2 (990 × 1380 px / ≈ 35 × 50 cm)",
-                   "Frame 3 (1380 × 1980 px / ≈ 50 × 70 cm)", "Portrait", "Landscape"][seg] + soEste;
-            tooltipX = cxFolha - folhaW / 2 + (seg + 0.5) * segW;
-            tooltipY = ly + styleBtnH / 2 + 15 * globalScale;
-        }
-    }
-
-    // --- 4. BOTÕES DA DIREITA (DESENHO) ---
-    var rightMargin = width - (35 * globalScale);
-    // --- CANTO DIREITO: exportar e importar (o Clear saiu a 1/Dez) ---
-    // Alinhados à direita do ecrã. Mas nunca mais perto do que 11 do conteúdo
-    // à esquerda — o mesmo intervalo que separa dois módulos entre si. Quando
-    // deixa de haver espaço, param de encolher a distância e encostam a esse
-    // mínimo em vez de colarem aos módulos.
-    var larguraMenu = LARGURA_BOTAO_MENU * globalScale;
-    var fimDaPaleta = toolStartX + (modules.length - 1) * toolGapX + tBoxSize / 2;
-    var fimDasFerramentas = fimDaLinhaDasFerramentas() * globalScale;   // o Redo, desde 30/Nov
-    var fimDosModos = cxFolha + folhaW / 2;
-    var limiteEsquerdo = max(fimDaPaleta, fimDasFerramentas, fimDosModos) + 11 * globalScale;
-
-    // A 13 da borda direita, como a coluna das notas por baixo (desde 1/Dez;
-    // era a 18).
-    var esquerdaBotoes = max(width - MARGEM_DA_JANELA * globalScale - larguraMenu, limiteEsquerdo);
-    var bordaDir = esquerdaBotoes + larguraMenu;
-
-    // Empilhados nas duas primeiras linhas da barra, com a mesma forma. O
-    // Projects (7/Dez) não leva a seta de menu, porque não abre menu: leva no
-    // mesmo sítio os quatro quadrados da página dos projectos, que é o que
-    // abre. O nome do projecto aberto vai por baixo, na terceira linha. Até aí
-    // era o Import, que passou para essa página (um ficheiro entra sempre como
-    // mais um projecto); na consulta, que não tem projectos, continua a ser ele.
-    // Até à noite de 1/Dez havia um terceiro, o Clear, na primeira linha. Saiu
-    // com a nova forma de apagar (pedido do Ângelo: as versões, as camadas, os
-    // cartazes e os projectos têm cada um o seu lixo).
-    btnExport.w = larguraMenu; btnExport.h = tBoxSize;
-    btnExport.x = bordaDir - larguraMenu / 2; btnExport.y = LINHA_MODOS * globalScale;
-    btnProjectos.w = larguraMenu; btnProjectos.h = tBoxSize;
-    btnProjectos.x = bordaDir - larguraMenu / 2; btnProjectos.y = LINHA_FERRAMENTAS * globalScale;
-
-    desenharBotaoMenu(btnExport, 'Export', menuDeQuem === 'export', false, 'seta');
-    if (MODO_CONSULTA) desenharBotaoMenu(btnProjectos, 'Import', false, false, 'importar');
-    else desenharBotaoMenu(btnProjectos, 'Projects', false, false, 'projectos');
-    var dicaDoNome = desenharNomeDoProjecto();
-    if (dicaDoNome) { activeTooltip = dicaDoNome.texto; tooltipX = dicaDoNome.x; tooltipY = dicaDoNome.y; }
-
-    // --- BARRA LATERAL (ALFABETO EM SCROLL) ---
-    fill(249); noStroke(); rectMode(CORNER); rect(0, topBarHeight, sidebarWidth, height - topBarHeight);
-    var charGapY = 45 * globalScale; var cSize = 34 * globalScale; var bottomPanelH = ALTURA_RODAPE_LATERAL * globalScale;
-    var minSafeHeight = topBarHeight + bottomPanelH + (50 * globalScale);
-    var effectiveBottom = max(height, minSafeHeight);
-
-    // CONTROLO DE MODO — cartaz ou alfabeto.
-    // O push/pop não é decorativo: aqui o rectMode vem em CORNER do fundo da
-    // barra, e o controlo desenha a contar com CENTER.
-    var sm = getSeletorModo();
-    push();
-    rectMode(CENTER); textAlign(CENTER, CENTER);
-    drawSegmentedControl(sm.x, sm.y, sm.w, sm.h, ['Alphabet', 'Poster'], modoCartaz ? 1 : 0);
+    // --- O LETTERPRESS / FREE, na primeira linha (desde 21/Dez, mais tarde: uma
+    // pílula, ver ESCOLHAS_DE_DUAS; de manhã, na quinta linha; até aí, na janela
+    // do modo) ---
+    var md = j.modo;
+    desenharPilulaDaJanela(pilulaDeDuasEscolhas(md, 'modo'), parada);
+    if (livre && noControloDoModo(j, mouseX, mouseY))
+        dica = { texto: mouseX < md.x ? 'Letterpress mode — modules cannot overlap' : 'Free mode — modules can overlap', y: md.y };
     pop();
+    return dica;
+}
 
-    var charTop = getCharTop();
-    var availableHForChars = effectiveBottom - charTop - bottomPanelH;
-    var charRows = Math.ceil(characters.length / 3);
-    // A lista rola até revelar os botões que fecham o alfabeto: a Preview word
-    // e a Preview alphabet (desde 6/Dez), duas linhas a mais. O Delete entire
-    // alphabet, que era a terceira, saiu a 7/Dez (pedido do Ângelo: apaga-se o
-    // projecto, na página dos projectos).
-    var maxScroll = max(0, (charRows * charGapY + 2 * charGapY + 20 * globalScale) - availableHForChars);
-    alphabetScrollY = constrain(alphabetScrollY, 0, maxScroll);
-    var charStartY = charTop + 18 * globalScale - alphabetScrollY;
+// (A janela do modo, com o Letterpress / Free, que de 20/Dez à noite a 21/Dez
+// ficava por baixo da dos módulos e numa janela baixa saltava para o lado, deu
+// lugar a uma linha da janela das ferramentas, a primeira desde mais tarde nesse
+// dia: ver A JANELA DAS FERRAMENTAS.)
 
-    // Em modo cartaz não há letras para escolher: a lista inteira desaparece,
-    // e o lugar dela passa a ser dos cartazes.
-    if (modoCartaz) { btnPreview.visivel = false; btnPreviewAlfabeto.visivel = false; }
+// ===========================================================================
+// A JANELA DAS LETRAS (pedido do Ângelo, 18/Dez)
+// ===========================================================================
+// «Esta alternância entre o alfabeto e o poster e os thumbnails de todas as
+// letras, mais o preview word e o preview alphabet, passassem também para esta
+// lógica das janelas flutuantes… assim depois conseguimos com que o slider de
+// alfabeto e poster fique alinhado com o slider do fill e do dot.» A barra
+// lateral (um painel de 150 colado à borda esquerda, de cima a baixo) deu lugar
+// a uma janela que flutua sobre a prancheta, como a dos módulos. Em cima, o
+// Alphabet / Poster, à altura do Fill / Dot; por baixo, a lista: as letras e os
+// números em três colunas; no cartaz, a fila das quatro acções (desde a noite
+// de 20/Dez: ver A FILA DAS ACÇÕES DOS CARTAZES) e os cartazes. A janela tem as medidas da dos módulos (a mesma largura, 11 até às
+// caixas, o mesmo fundo, o mesmo contorno e os mesmos cantos); por dentro, a
+// lista é a de sempre. Tem a altura do que mostra (no cartaz encolhe); o que não
+// couber rola por baixo das Preview (nos cartazes, da fila das acções), com a
+// roda ou com um dedo, e uma barra fina à direita diz que há mais.
+// Desde 20/Dez fica à direita, no topo da coluna da direita, a 13 das bordas da
+// direita e de cima (desde a noite de 20/Dez: «O alfabeto e o poster eu quero que
+// fiquem encostados ao início da janela»; de manhã, 13 abaixo da barra de cima),
+// e com a cor ligada na folha aberta tem a caixa das camadas
+// por baixo, a 13 (pedido do Ângelo: «quero que a janela dos thumbnails das
+// letras e dos cartazes que passe para o lado direito… clicando no modo cor…
+// as camadas das layers apareciam por baixo… da janela do alphabet»). Até aí
+// ficava à esquerda, com a dos módulos ao lado, e descia até 13 acima do Guide.
+// Desce até onde a caixa das camadas a deixar (ver planoDasLetras); as dicas
+// das letras ficam à esquerda dela.
+// Nas letras, a Preview word e a Preview alphabet ficam fixas, e só as
+// miniaturas rolam (pedido do Ângelo, 18/Dez à noite: «queria que estes dois
+// ficassem fixos no ecrã… só podemos fazer scroll entre os thumbnails das
+// letras»; até aí eram as últimas coisas da lista, e num ecrã baixo ficavam
+// escondidas por baixo dela): no fundo da janela até mais tarde na noite de
+// 20/Dez, e desde então logo por baixo do Alphabet / Poster, como a fila das
+// acções dos cartazes (pedido dele: «na mesma lógica do cartaz, vamos passar o
+// preview word e o preview alphabet para debaixo do… slider alfabeto e
+// poster»). Desde a tarde de 21/Dez são um botão só, Preview, com as duas no menu
+// dele (ver pilulaDaPreview).
+// O Guide e o pragmatipo.pt, que eram o rodapé da barra, ficaram soltos no canto
+// de baixo à esquerda de 18 a 20/Dez; desde então são dois botões da barra de
+// navegação (ver A BARRA DE NAVEGAÇÃO). Na página dos projectos continuam no
+// canto de baixo.
+// À volta das janelas a prancheta vai até às bordas: nas margens, entre as
+// janelas e por baixo delas, um clique é na prancheta. Nelas é interface,
+// como na dos módulos: estão nas caixasDasNotasDoCanto (a Mão não começa nelas,
+// a dica da peça não as tapa, o botão direito não abre menu), nada se pinta nem
+// apaga por baixo delas, nem com um arrasto que comece nelas (handleInteraction e
+// mousePressed), o cursor é a seta, a roda rola a lista e mais nada, e um toque
+// na lista decide-se ao levantar (zona 'lista' do zonaDoToque). As folhas
+// centram-se entre as janelas dos dois lados (ver recuoDaVista, no
+// calculateLayout).
+// 130, à escala 1: a das janelas (146 até à noite de 20/Dez, depois do corte de luz).
+var LARGURA_DAS_JANELAS = 2 * MARGEM_DOS_MODULOS + 2 * PASSO_DAS_JANELAS + CAIXA_DAS_JANELAS;
+// A da barra de navegação, só com os botões: o padding de cada lado, e 40 de um
+// botão ao seguinte (170, à escala 1; 191 até à mesma altura).
+var LARGURA_DA_NAVEGACAO = 2 * MARGEM_DOS_MODULOS + (BOTOES_DA_NAVEGACAO - 1) * PASSO_DAS_JANELAS + CAIXA_DAS_JANELAS;
 
-    push(); drawingContext.save(); drawingContext.beginPath(); drawingContext.rect(0, charTop, sidebarWidth, availableHForChars); drawingContext.clip();
-    if (modoCartaz) {
-        var dicaCartaz = desenharListaDeCartazes();
-        if (dicaCartaz) {
-            // Encostada à barra lateral, por inteiro fora dela.
-            push(); textSize(10 * globalScale);
-            var larguraDica = textWidth(dicaCartaz.texto) + 16 * globalScale;
-            pop();
-            activeTooltip = dicaCartaz.texto;
-            tooltipX = sidebarWidth + 8 * globalScale + larguraDica / 2;
-            tooltipY = dicaCartaz.y;
+// --- O QUE CABE (pedido do Ângelo, 18/Dez à noite: «quando eles não cabem,
+// começam a desaparecer… e depois… pode desaparecer tudo também»; na noite de
+// 20/Dez: «em vez dela desaparecer, ela passava para o lado esquerdo da janela
+// do alfabeto e do poster»; e, mais tarde nessa noite, do lado esquerdo:
+// «quando o fill e o dot já não couberem mais, o letterpress mode passa para a
+// direita… Porque estás a pôr estas duas janelas a desaparecerem demasiado
+// cedo»; depois: «quando… o fill e o dot passam para o lado direito das
+// ferramentas, quero que também o letterpress passe logo para o lado direito do
+// fill e do dot… se calhar não era mal pensado desaparecer tudo ao mesmo
+// tempo»; e, por fim: «não quero que eles desapareçam a partir de agora…
+// quando a janela chegar à altura mínima possível… eles ficam simplesmente
+// cortados… acaba por imitar o comportamento que acontece no Illustrator ou no
+// InDesign») ---
+// Numa janela baixa, a grelha dos módulos, a lista das letras e a das camadas
+// rolam até ao mínimo de cada janela. À esquerda, a miniatura da letra é a
+// primeira a sair (ver getReguaBounds). A coluna da esquerda tem, de cima para
+// baixo, a janela das ferramentas inteira (210, à escala 1, com o Letterpress /
+// Free na última linha) e a dos módulos (no mínimo, o Fill / Dot e uma linha:
+// 90), a 10 uma da outra. Quando as duas já não cabem entre a borda de cima e o
+// fundo (abaixo de 330 px de altura), a dos módulos passa para o lado direito da
+// das ferramentas, a 10 dela e da borda de cima, e desce até 10 do fundo (ver
+// arranjoDaEsquerda). À direita, a caixa das camadas fica por baixo da janela
+// das letras enquanto lá couber com uma linha (a cabeça, uma camada e o
+// Overprint: 84) com a janela das letras no mínimo (o Alphabet / Poster, o Preview
+// e uma linha de letras: 130); abaixo de 244 px passa para o lado
+// esquerdo da janela das letras, a 10 dela e da borda de cima (ver
+// planoDasLetras). As janelas nunca saem: num ecrã mais baixo do que 230 px (as
+// margens de cima e de baixo e a janela das ferramentas inteira), ficam como
+// aos 230, e o ecrã corta-as por baixo, como os painéis do
+// Illustrator e do InDesign (ver alturaParaAsJanelas). Pela largura, sim, saem
+// janelas (ver O QUE SAI NUMA JANELA ESTREITA).
+// (De 21/Dez de manhã a essa tarde, com as duas linhas da folha na janela das
+// letras: 246 no mínimo, as camadas ao lado dela abaixo de 360 px, e o ecrã a
+// cortar as janelas abaixo de 266. A seguir, até as duas Preview ficarem numa linha
+// só, 168 no mínimo, e as camadas ao lado dela abaixo de 282.)
+// (Até 21/Dez, quando o Letterpress / Free tinha uma janela dele, por baixo da
+// dos módulos, e a folha estava no cabeçalho de cada folha: a do modo passava
+// para o lado direito da das ferramentas abaixo de 350 px de altura, e abaixo
+// de 290 as três ficavam lado a lado, no topo; a janela das letras tinha 168 no
+// mínimo, a caixa das camadas passava para o lado dela abaixo de 282, e o ecrã
+// cortava as janelas abaixo de 190.)
+// (Até à noite de 20/Dez as janelas da esquerda saíam todas abaixo de 350, e a
+// caixa das camadas saía abaixo de 282; com as medidas de antes do corte de luz
+// dessa noite, 400, 206 e 303; até essa noite as janelas começavam 13 abaixo da
+// barra de cima, e a da direita saía abaixo de 275, as camadas abaixo de 372.
+// Mais tarde nessa noite, com a do modo entre a das ferramentas e a dos módulos,
+// a dos módulos passava para o lado da das ferramentas abaixo de 350, e as três
+// saíam abaixo de 250; depois, abaixo de 290, a do modo ia para baixo da dos
+// módulos, ao lado da das ferramentas, e a coluna da direita saía abaixo de 188,
+// um pouco depois das da esquerda; a seguir, as dos dois lados saíam juntas,
+// abaixo de 190.) O mínimo é o mesmo nas letras e nos cartazes (onde a janela leva
+// a fila das acções no lugar do Preview): mudar de modo não faz aparecer nem
+// desaparecer nada. Nenhuma destas
+// contas depende da faixa da Preview word nem da barra de toque, que as usam
+// (ver getPreviewBounds e barraDeToque). São só contas, sem perguntar às
+// janelas: o direitaDasJanelasDaEsquerda e o esquerdaDaColunaDaDireita, que
+// passam por aqui, são chamados de dentro delas.
+// (De 18 a 20/Dez, com as janelas todas à esquerda, saíam primeiro o Guide e o
+// pragmatipo.pt, no canto de baixo, e depois as duas janelas, abaixo de 320.)
+// A altura com que as janelas dos dois lados fazem as contas: a do ecrã, mas
+// nunca menos do que as margens de cima e de baixo e a mais alta das duas do
+// topo: a janela das letras no mínimo (130, à escala 1) ou a das ferramentas
+// inteira (210): 230. Num ecrã mais baixo, as janelas ficam como aos 230, e o
+// ecrã corta-as por baixo. (Até 21/Dez, 190: a das ferramentas, com 170, era a
+// mais alta; de 21/Dez de manhã a essa tarde, 266, com a das letras a 246.)
+function alturaParaAsJanelas() {
+    var M = MARGEM_DA_JANELA * globalScale;
+    return Math.max(height, M + Math.max(alturaDaJanelaDasFerramentas(), alturaMinimaDasLetras()) + M);
+}
+// A janela dos módulos no mínimo dela: o Fill / Dot e uma linha (90, à escala 1).
+function minimoDosModulos() {
+    var g = globalScale, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g;
+    return m + caixa + m + caixa + m;
+}
+// Como estão as janelas da esquerda (ver O QUE CABE): 'coluna' (as duas numa
+// coluna: a das ferramentas e, por baixo, a dos módulos) ou 'lado' (a dos módulos
+// ao lado direito da das ferramentas, no topo; num ecrã mais baixo do que 230 px,
+// cortadas por baixo). (Até 21/Dez havia também a janela do modo, e três
+// arranjos: 'coluna', 'modo' e 'tres'.)
+function arranjoDaEsquerda() {
+    var M = MARGEM_DA_JANELA * globalScale, fundo = alturaParaAsJanelas() - M + 1e-6;
+    var porBaixo = M + alturaDaJanelaDasFerramentas() + M;   // a borda de cima da janela por baixo da das ferramentas
+    return porBaixo + minimoDosModulos() <= fundo ? 'coluna' : 'lado';
+}
+// Onde começa a janela dos módulos: 10 abaixo da das ferramentas (230, à escala
+// 1; 190 até 21/Dez, com a das ferramentas mais baixa, 250 até mais tarde na
+// noite de 20/Dez, com a do modo pelo meio, e 286 com as medidas de antes) ou,
+// ao lado dela, 10 abaixo da borda de cima. Só contas, sem perguntar às janelas.
+function topoDaJanelaDosModulos() {
+    var M = MARGEM_DA_JANELA * globalScale;
+    return arranjoDaEsquerda() === 'lado' ? M : M + alturaDaJanelaDasFerramentas() + M;
+}
+// O mínimo da janela das letras: o Alphabet / Poster, o Preview e uma linha de
+// letras (130, à escala 1; 168 até à tarde de 21/Dez, com dois botões da Preview,
+// um por baixo do outro; de manhã nesse dia, 246, com as duas linhas da folha por
+// baixo do Alphabet / Poster).
+function alturaMinimaDasLetras() {
+    var g = globalScale, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g;
+    return (m + caixa + m) + (caixa + m) + caixa + m;
+}
+// --- O QUE SAI NUMA JANELA ESTREITA (pedido do Ângelo, noite de 20/Dez: «Em
+// termos de width, aí sim é que eu acho que as coisas podem desaparecer…
+// o letterpress e o free podem ser o primeiro a desaparecer, depois
+// desaparecem os módulos e as layers, e a janela das ferramentas e o alfabeto
+// e o poster ficam») ---
+// As janelas dos dois lados deixam ao meio, a 10 delas, o lugar da barra de
+// navegação com os quatro botões (170, à escala 1), que fica a meio do ecrã (ver
+// getBarraDeNavegacao). Quando não deixam, saem a janela dos módulos e a caixa
+// das camadas, juntas; a das ferramentas e a das letras ficam sempre. (Até
+// 21/Dez saía primeiro a janela do modo, com o Letterpress / Free; desde então
+// ele está na janela das ferramentas, que fica.) Só conta o que fica lado a lado:
+// com as duas janelas da esquerda numa coluna e a caixa das camadas por baixo da
+// janela das letras (num ecrã com 244 px de altura ou mais) não sai nada, e
+// abaixo de 470 px de largura a interface encolhe toda (ver calculateLayout).
+// Com a dos módulos ao lado da das ferramentas (abaixo de 330 px de altura), ou
+// com a caixa das camadas ao lado da janela das letras (abaixo de 244), as duas
+// saem abaixo de 750 px de largura. O lugar da caixa das camadas ao lado da
+// janela das letras conta sempre, com a cor ligada ou não: ligar a cor, ou abrir
+// outra letra, não faz sair nada, e o que sai só muda com o tamanho da janela.
+// São só contas, como as do O QUE CABE: o getBarraDeNavegacao passa por aqui.
+// Devolve 0 (tudo à vista) ou 1 (sem a janela dos módulos e a caixa das
+// camadas; até 21/Dez, 1 era sem a janela do modo, e 2 também sem estas).
+function janelasQueSaem() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, coluna = M + LARGURA_DAS_JANELAS * g;
+    var meio = width / 2, meia = LARGURA_DA_NAVEGACAO * g / 2 + M;
+    var esq = coluna * colunasDaEsquerda(arranjoDaEsquerda(), 0), dir = coluna * (camadasCabemPorBaixo() ? 1 : 2);
+    return (meio - meia >= esq - 1e-6 && meio + meia <= width - dir + 1e-6) ? 0 : 1;
+}
+// Quantas colunas fazem as janelas da esquerda no arranjo dado, sem as que saem
+// (`saem`, como no janelasQueSaem).
+function colunasDaEsquerda(arranjo, saem) {
+    return (arranjo === 'lado' && !saem) ? 2 : 1;
+}
+
+// A borda direita das janelas da esquerda (a das ferramentas e a dos módulos,
+// sem ela numa janela estreita; com ela ao lado da das ferramentas, a dela): o que fica à direita delas (a
+// Preview alphabet, a faixa da Preview word, a folha trazida para a vista, a
+// Print list aberta, o aviso da simetria, as dicas das ferramentas) começa aí.
+function direitaDasJanelasDaEsquerda() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, W = LARGURA_DAS_JANELAS * g;
+    return colunasDaEsquerda(arranjoDaEsquerda(), janelasQueSaem()) * (M + W);
+}
+// A borda esquerda da coluna da direita (a janela das letras e, por baixo dela,
+// a caixa das camadas e as notas; com a caixa das camadas à esquerda da janela
+// das letras, a dela): o que fica à esquerda dela (a Preview alphabet, a faixa da Preview word, a Print list
+// aberta, a barra de toque, as dicas das letras) pára aí.
+function esquerdaDaColunaDaDireita() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, W = LARGURA_DAS_JANELAS * g;
+    return width - (M + W) - (camadasAoLadoDasLetras() ? M + W : 0);
+}
+// A caixa das camadas à vista, ao lado esquerdo da janela das letras (ver planoDasLetras).
+function camadasAoLadoDasLetras() {
+    var p = planoDasLetras();
+    return !!(p.camadas && p.camadas.aoLado) && camadasAVista();
+}
+
+// A altura da janela das letras com a lista inteira, a do modo em que se está
+// (ou a do `cartaz` pedido): o Alphabet / Poster, o Preview nas letras ou a fila
+// das acções nos cartazes, e a lista, como no getJanelaDasLetras.
+function alturaNaturalDasLetras(cartaz) {
+    if (cartaz === undefined) cartaz = modoCartaz;
+    var g = globalScale, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g, passo = PASSO_DAS_JANELAS * g;
+    var n = cartaz ? listaDeCartazes().length : Math.ceil(characters.length / 3);
+    return (m + caixa + m) + (caixa + m) + (n * passo - m) + m;
+}
+
+// (De 21/Dez de manhã a essa tarde, a folha — F1 · F2 · F3, e ao alto · deitada
+// ‖ papel A — estava em duas pílulas de 30, a 8 uma da outra, na janela das
+// letras, por baixo do Alphabet / Poster, com as dicas à esquerda da janela: o
+// alturaDasLinhasDaFolha, o pilulasDaFolha e o cliqueNaFolhaDasLetras. Desde
+// então está no menu do Frame: ver OS MENUS DA BARRA DE BAIXO. Da noite de
+// 20/Dez a 21/Dez estava no cabeçalho de cada folha, ao lado do nome, e até aí na
+// barra de cima.)
+
+// A altura da caixa das camadas sem as linhas: a cabeça (com o lixo e o «+») e o
+// Overprint, com as margens (60, à escala 1).
+function alturaFixaDasCamadas() {
+    return (2 * MARGEM_DAS_CAMADAS + 2 * ALTURA_DAS_PILULAS_DAS_CAMADAS + 2 * VAO_DAS_CAMADAS) * globalScale;
+}
+// A caixa das camadas cabe por baixo da janela das letras, com uma linha, e a
+// janela das letras no mínimo dela (num ecrã com 244 px de altura ou mais, à
+// escala 1)? Senão fica ao lado esquerdo dela (ver planoDasLetras). Só contas.
+function camadasCabemPorBaixo() {
+    var M = MARGEM_DA_JANELA * globalScale, espaco = alturaParaAsJanelas() - 3 * M;
+    return espaco - alturaMinimaDasLetras() >= alturaFixaDasCamadas() + PASSO_DAS_CAMADAS * globalScale - 1e-6;
+}
+
+// O topo da coluna da direita: a janela das letras e, com a cor ligada na folha
+// aberta, a caixa das camadas. Uma só conta para as duas, sem a Print list nem
+// as notas, que dependem dela (ver planoDaColuna).
+// A caixa das camadas fica 10 abaixo da janela das letras enquanto lá couber
+// com uma linha (a cabeça, uma camada e o Overprint) e a janela das letras no
+// mínimo dela. Daí para cima as duas crescem juntas com a altura do ecrã, cada
+// uma na proporção do que lhe falta para ficar inteira (a das letras com a
+// lista toda, a caixa com as 9 camadas que uma folha pode ter), e ficam
+// inteiras à mesma altura (876 px no alfabeto, à escala 1); acima dela, a caixa
+// tem o resto (pedido do Ângelo, noite de 20/Dez: «tem que haver aqui uma
+// fluidez entre as duas para elas irem aumentando de forma a podermos ir vendo
+// mais camadas, mas também… mais letras»; até aí a janela das letras crescia
+// primeiro até ao fim, e a caixa só passava de uma linha depois disso). A conta
+// depende da altura do ecrã e do que a janela das letras mostra, nunca do
+// número de camadas: acrescentar ou apagar uma camada, ou abrir outra letra, não
+// muda a janela das letras nem a cabeça da caixa (com o lixo e o «+»). Com
+// poucas camadas, o lugar da caixa que elas não usam fica livre. A caixa cresce
+// para baixo, uma linha por camada, até ao fim do lugar dela; daí em diante a
+// lista rola, e a cabeça e o Overprint não se mexem (pedido dele, mais cedo
+// nessa noite: «eu faço o delete de uma layer ou adiciono… o botão do lixo ou o
+// botão do mais sai de sítio… O que deveria acontecer era começava a surgir um
+// scroll. E a barra superior e o overprint não se mexiam do sítio»; até aí a
+// janela das letras encolhia para a caixa ter as camadas todas, e a caixa subia
+// a cada camada nova). Sem lugar por baixo, a caixa passa para o lado esquerdo
+// da janela das letras, a 10 dela e da borda de cima, e desce até 10 do fundo
+// (até aí saía), e a janela das letras fica com a altura toda.
+// `limite` é até onde a janela das letras pode descer, e `y1` onde acaba, no
+// modo em que se está; `camadas` traz a caixa (y0, y1, as linhas que se vêem,
+// a borda direita `dir` e `aoLado`). Com o Guide aberto, ou a Preview
+// alphabet, a caixa não se vê, mas o lugar dela fica: a janela das letras não
+// muda de tamanho por baixo deles. Num ecrã mais baixo do que 190 px, as contas
+// são as dos 190, e o ecrã corta a coluna (ver alturaParaAsJanelas).
+function planoDasLetras() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, W = LARGURA_DAS_JANELAS * g;
+    var topo = M, fundo = alturaParaAsJanelas() - M, limite = fundo, camadas = null;   // desde a noite de 20/Dez, à margem da borda de cima
+    var natural = alturaNaturalDasLetras();
+    // Numa janela estreita a caixa sai (ver janelasQueSaem), e a janela das
+    // letras fica com a altura toda, como sem a cor.
+    if (!telaPorEscolher && corLigadaNaFolha(currentChar) && janelasQueSaem() < 1) {
+        var fixo = alturaFixaDasCamadas();
+        var passoC = PASSO_DAS_CAMADAS * g, minimo = fixo + passoC, maximo = fixo + MAX_CAMADAS * passoC;
+        var y0 = topo, dir = width - M - W - M, aoLado = true;
+        var espaco = fundo - topo - M;   // o da janela das letras e o da caixa, por baixo dela
+        if (camadasCabemPorBaixo()) {
+            // Cada uma cresce na proporção do que lhe falta. (Nos cartazes, a
+            // janela das letras pode ser mais baixa do que o mínimo: fica
+            // inteira, e a caixa tem o resto.)
+            var minLetras = Math.min(alturaMinimaDasLetras(), natural);
+            var falta = (natural - minLetras) + (maximo - minimo);
+            var t = Math.max(0, Math.min(1, (espaco - minLetras - minimo) / falta));
+            limite = topo + Math.round(minLetras + (natural - minLetras) * t);
+            y0 = limite + M; dir = width - M; aoLado = false;
         }
+        var vistas = Math.min(camadasDe(currentChar).length, Math.floor((fundo - y0 - fixo) / passoC + 1e-6));
+        if (vistas >= 1) camadas = { y0: y0, y1: y0 + fixo + vistas * passoC, vistas: vistas, dir: dir, aoLado: aoLado };
+        else limite = fundo;
     }
-    textSize(12 * globalScale); textStyle(NORMAL); rectMode(CENTER);
-    // A casa realçada é a da letra aberta, seja qual for a versão dela; a
-    // miniatura de cada casa é a da versão LIGADA da letra.
-    var letraAberta = letraDaTela(currentChar);
-    for (var i = 0; !modoCartaz && i < characters.length; i++) {
-        var col = i % 3; var row = floor(i / 3); var x = toolStartX + (col * toolGapX); var y = charStartY + (row * charGapY);
-        if (y > charTop - cSize && y < effectiveBottom - bottomPanelH + cSize) {
-            var isH = pairaLivre() && (mouseX > x - cSize / 2 && mouseX < x + cSize / 2 && mouseY > y - cSize / 2 && mouseY < y + cSize / 2 && mouseY > topBarHeight && mouseY < effectiveBottom - bottomPanelH);
-            if (characters[i] === letraAberta && !telaPorEscolher) { fill(220); stroke([0, 200, 0]); strokeWeight(0.75); } else if (characters[i] === letraReferencia) { fill(isH ? 235 : 249); stroke(120); strokeWeight(0.75); } else if (isH) { fill(235); stroke(238); strokeWeight(0.75); } else { fill(249); stroke(238); strokeWeight(0.75); }
+    var y1 = topo + Math.min(natural, limite - topo);
+    return { y0: topo, y1: y1, limite: limite, camadas: camadas };
+}
+
+// A geometria da janela, uma só conta para o desenho, os cliques, a roda e o
+// toque: a caixa (x0…x1, y0…y1), o Alphabet / Poster (`seletor`, pelo centro),
+// os centros das três colunas e o da lista (`colunas`, `centro`), a parte em que
+// a lista se vê (`recorte`) e o centro da primeira linha, já com a rolagem
+// (`inicioY`). Cada lista rola por si (alphabetScrollY e cartazScrollY, em
+// píxeis do ecrã: voltar ao alfabeto encontra-o onde estava), travada aqui nos
+// limites. `cartaz`: a lista dos cartazes ou a das letras (por omissão, a do
+// modo em que se está).
+function getJanelaDasLetras(cartaz) {
+    if (cartaz === undefined) cartaz = modoCartaz;
+    var g = globalScale, caixa = CAIXA_DAS_JANELAS * g, passo = PASSO_DAS_JANELAS * g, m = MARGEM_DOS_MODULOS * g;
+    var largura = 2 * passo + caixa;   // 110: as três colunas (124 com as caixas de 34)
+    // À direita, a 13 da borda (desde 20/Dez; até aí, à esquerda) e da de cima
+    // (desde a noite de 20/Dez; até aí, 13 abaixo da barra de cima).
+    var x1 = width - MARGEM_DA_JANELA * g, y0 = MARGEM_DA_JANELA * g;
+    var x0 = x1 - (m + largura + m);
+    // Por baixo do Alphabet / Poster, uma linha fixa (de 21/Dez de manhã a essa
+    // tarde, depois das duas da folha): nas letras, o botão Preview (`preview`: ver
+    // pilulaDaPreview; desde mais tarde na noite de 20/Dez, «na mesma lógica do
+    // cartaz», com dois botões, um por baixo do outro, até à tarde de 21/Dez; até
+    // aí no fundo da janela, por baixo da lista); nos cartazes, a fila das acções
+    // (desde a noite de 20/Dez: ver A FILA DAS ACÇÕES DOS CARTAZES). `yFixas`: a
+    // borda de cima dela.
+    var yFixas = y0 + m + caixa + m;
+    var topo = yFixas + caixa + m;     // a borda de cima da primeira linha da lista, sem rolar
+    // A altura da lista, da borda de cima da primeira caixa à de baixo da última:
+    // nas letras, uma linha por cada três; nos cartazes, um por linha (até à
+    // noite de 20/Dez, com o + New poster e as três acções nas duas últimas
+    // linhas da lista).
+    var n = cartaz ? listaDeCartazes().length : Math.ceil(characters.length / 3);
+    var altura = n * passo - m;
+    // A lista inteira, se couber; senão, a parte que cabe (nunca menos de uma linha).
+    var limite = planoDasLetras().limite;
+    var vista = Math.max(caixa, Math.min(altura, limite - m - topo));
+    var maxRolagem = Math.max(0, altura - vista);
+    if (cartaz) cartazScrollY = constrain(cartazScrollY, 0, maxRolagem);
+    else alphabetScrollY = constrain(alphabetScrollY, 0, maxRolagem);
+    var desvio = cartaz ? cartazScrollY : alphabetScrollY, c0 = x0 + m + caixa / 2;
+    return { x0: x0, y0: y0, x1: x1, y1: topo + vista + m, caixa: caixa, passo: passo, largura: largura,
+             seletor: { x: x0 + m + largura / 2, y: y0 + m + caixa / 2, w: largura, h: caixa },
+             preview: cartaz ? null : { x: x0 + m, y: yFixas, w: largura, h: caixa },
+             colunas: [c0, c0 + passo, c0 + 2 * passo], centro: c0 + passo,
+             // A meio do vão até ao Preview ou à fila das acções, por cima, e do
+             // vão até à borda de baixo, como na janela dos módulos.
+             recorte: { y0: topo - m / 2, y1: topo + vista + m / 2 },
+             // Nos cartazes, a fila das acções (o centro `y` e a borda de cima
+             // `y0`); e onde começa a parte da janela em que um toque se decide
+             // ao levantar e um dedo rola a lista (ver sobreListaDasLetrasEm):
+             // já no Preview e na fila das acções, como quando eram as últimas
+             // coisas da lista.
+             accoes: cartaz ? { y0: yFixas, y: yFixas + caixa / 2 } : null,
+             zonaDaLista: yFixas - m / 2,
+             lista: { y0: topo, altura: altura, vista: vista, desvio: desvio, maxRolagem: maxRolagem },
+             inicioY: topo + caixa / 2 - desvio };
+}
+
+// O ponto está sobre a janela? E sobre a lista (com, por cima dela, o Preview nas
+// letras e a fila das acções nos cartazes: um dedo que parta deles também rola a
+// lista, e um toque neles decide-se ao levantar, como quando eram as últimas
+// coisas da lista)? Com o Guide aberto, não: ele tapa-a.
+function sobreJanelaDasLetrasEm(x, y) {
+    if (showShortcutsModal) return false;
+    var j = getJanelaDasLetras();
+    return x > j.x0 && x < j.x1 && y > j.y0 && y < j.y1;
+}
+function sobreJanelaDasLetras() { return sobreJanelaDasLetrasEm(mouseX, mouseY); }
+function sobreListaDasLetrasEm(x, y) {
+    if (showShortcutsModal) return false;
+    var j = getJanelaDasLetras();
+    return x > j.x0 && x < j.x1 && y > j.zonaDaLista && y < j.y1;
+}
+
+// As janelas que flutuam ao lado das folhas: a das letras, à direita, e a dos
+// módulos e a das ferramentas, à esquerda (até 20/Dez, sobreJanelasDaEsquerdaEm:
+// estavam todas à esquerda, com o Guide e o pragmatipo.pt por baixo). E a caixa
+// da miniatura da letra, no canto de baixo à esquerda (revisão da noite de
+// 20/Dez: desde que saiu da barra lateral, um clique nela pousava ou apagava
+// peças na folha por baixo dela, e o fantasma do módulo aparecia por cima). E a
+// barra de baixo (desde 21/Dez), que fica por cima das folhas como as janelas,
+// e o menu aberto, por cima dela ou ao lado da janela das letras (desde 21/Dez à
+// tarde).
+function sobreJanelasEm(x, y) {
+    return sobreJanelaDasLetrasEm(x, y) || sobreJanelaDosModulosEm(x, y) || sobreJanelaDasFerramentasEm(x, y) ||
+           sobreBarraDeBaixoEm(x, y) || sobreMenuDaBarraEm(x, y) || sobreReguaEm(x, y);
+}
+function sobreReguaEm(x, y) {
+    var r = getReguaBounds();
+    if (!r.visivel) return false;
+    var c = r.caixa;
+    return x > c.x0 && x < c.x1 && y > c.y0 && y < c.y1;
+}
+
+// A roda do rato (ou um dedo a arrastar) por cima da janela rola a lista do
+// modo em que se está, se ela não couber toda; `dy` em píxeis do ecrã.
+function rolarLetras(dy) {
+    if (modoCartaz) cartazScrollY += dy; else alphabetScrollY += dy;
+    getJanelaDasLetras();   // trava-a nos limites
+}
+
+// Desenha a janela: o fundo, o Alphabet / Poster, a lista (só na parte que se
+// vê) e a barra de rolar. Devolve a dica do que está debaixo do ponteiro ({
+// texto, y }: o drawUI põe-na à esquerda da janela, na altura da linha; à
+// direita até 20/Dez, quando a janela estava à esquerda), ou null. (De 21/Dez
+// de manhã a essa tarde, também as duas linhas da folha, a cinzento e sem
+// efeito com a Preview alphabet aberta: desde então estão no menu do Frame.)
+function desenharJanelaDasLetras() {
+    var j = getJanelaDasLetras(), g = globalScale, c = j.caixa, dica = null;
+    push();
+    rectMode(CORNERS);
+    fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(j.x0, j.y0, j.x1, j.y1, CANTO_DAS_JANELAS * g);
+    pop();
+    // O Alphabet / Poster, por cima da lista, à altura do Fill / Dot: uma pílula
+    // (ver ESCOLHAS_DE_DUAS), como era o controlo, sem ficar a cinzento com a
+    // Preview alphabet aberta (fecha-a).
+    desenharPilulaDaJanela(pilulaDeDuasEscolhas(j.seletor, 'seletor'), false);
+
+    push();
+    drawingContext.save(); drawingContext.beginPath();
+    drawingContext.rect(j.x0, j.recorte.y0, j.x1 - j.x0, j.recorte.y1 - j.recorte.y0);
+    drawingContext.clip();
+    if (modoCartaz) {
+        dica = desenharListaDeCartazes();
+    } else {
+        // Sem realce nem dica fora da parte à vista da lista, nem com o dedo a
+        // rolá-la, nem depois de ele levantar (ficavam onde o dedo saiu).
+        var livre = !showShortcutsModal && pairaLivre() && mouseX > j.x0 && mouseX < j.x1 &&
+                    mouseY > j.recorte.y0 && mouseY < j.recorte.y1;
+        textSize(12 * g); textStyle(NORMAL); rectMode(CENTER); textAlign(CENTER, CENTER);
+        // A casa realçada é a da letra aberta, seja qual for a versão dela; a
+        // miniatura de cada casa é a da versão LIGADA da letra.
+        var letraAberta = letraDaTela(currentChar);
+        for (var i = 0; i < characters.length; i++) {
+            var x = j.colunas[i % 3], y = j.inicioY + Math.floor(i / 3) * j.passo;
+            if (y + c / 2 < j.recorte.y0 || y - c / 2 > j.recorte.y1) continue;
+            var isH = livre && mouseX > x - c / 2 && mouseX < x + c / 2 && mouseY > y - c / 2 && mouseY < y + c / 2;
+            // A aberta, com o fundo cinzento e o contorno verde; a de referência, com o
+            // contorno escuro; e a que está debaixo do ponteiro, com o verde.
+            var eAberta = characters[i] === letraAberta && !telaPorEscolher;
+            fill(eAberta ? 220 : 249); strokeWeight(0.75);
+            stroke(eAberta || isH ? [0, 200, 0] : (characters[i] === letraReferencia ? 120 : 238));
             // A paira, anuncia o gesto; com o Shift já em baixo, anuncia o que
             // vai acontecer. Estando escondida até se carregar no Shift, a letra
             // de referência não se descobria sem ler o manual.
             if (isH) {   // a paira ainda não há evento de clique
-                if (keyIsDown(SHIFT)) {
-                    activeTooltip = (characters[i] === letraReferencia)
-                        ? 'Unpin reference letter' : 'Pin as reference letter';
-                } else if (dicaDeToque()) {
-                    activeTooltip = (characters[i] === letraReferencia)
-                        ? 'Hold to unpin reference' : 'Hold to use as reference';
-                } else {
-                    activeTooltip = (characters[i] === letraReferencia)
-                        ? 'Shift-click to unpin reference' : 'Shift-click to use as reference';
-                }
-                tooltipX = sidebarWidth + 90 * globalScale; tooltipY = y;
+                var ref = (characters[i] === letraReferencia);
+                if (keyIsDown(SHIFT)) dica = { texto: ref ? 'Unpin reference letter' : 'Pin as reference letter', y: y };
+                else if (dicaDeToque()) dica = { texto: ref ? 'Hold to unpin reference' : 'Hold to use as reference', y: y };
+                else dica = { texto: ref ? 'Shift-click to unpin reference' : 'Shift-click to use as reference', y: y };
             }
-            rect(x, y, cSize, cSize, 4 * globalScale);
+            rect(x, y, c, c, 4 * g);
             var ligadaDaCasa = telaLigada(characters[i]);
             // Vazia pelo mesmo leitor que desenha (a aberta lê-se do tabuleiro):
             // ligar a versão em que se está mostrava a casa vazia.
-            if (objectosDaTela(ligadaDaCasa, true).length === 0) { noStroke(); fill((characters[i] === letraAberta && !telaPorEscolher) ? 0 : (isH ? 80 : 150)); text(characters[i], x, y); } else { drawThumbnail(ligadaDaCasa, x - cSize / 2 + 2 * globalScale, y - cSize / 2 + 2 * globalScale, cSize - 4 * globalScale); }
+            if (objectosDaTela(ligadaDaCasa, true).length === 0) { noStroke(); fill(eAberta ? 0 : (isH ? 80 : 150)); text(characters[i], x, y); } else { drawThumbnail(ligadaDaCasa, x - c / 2 + 2 * g, y - c / 2 + 2 * g, c - 4 * g); }
         }
     }
-    // BOTÃO DA PALAVRA: última coisa da lista, logo abaixo do 789. Como vive
-    // dentro do recorte, rola com o alfabeto e só responde enquanto se vê.
-    btnPreview.w = (2 * toolGapX) + cSize; btnPreview.h = 30 * globalScale;
-    btnPreview.x = toolStartX + toolGapX;
-    btnPreview.y = charStartY + charRows * charGapY;
-    // Responde com pelo menos metade à vista (ver naParteAVista).
-    btnPreview.yMin = charTop; btnPreview.yMax = effectiveBottom - bottomPanelH;
-    btnPreview.visivel = !modoCartaz && btnPreview.y > btnPreview.yMin && btnPreview.y < btnPreview.yMax;
-
-    var sobrePreview = !showShortcutsModal && btnPreview.visivel && naParteAVista(btnPreview) && pairaLivre();
-    push(); rectMode(CENTER);
-    if (!modoCartaz) {
-    fill(showWordPreview ? [220, 255, 220] : (sobrePreview ? 235 : 249));
-    stroke(showWordPreview ? [0, 150, 0] : 238); strokeWeight(0.75);
-    rect(btnPreview.x, btnPreview.y, btnPreview.w, btnPreview.h, 6 * globalScale);
-    noStroke(); fill(showWordPreview ? [0, 150, 0] : (sobrePreview ? 80 : 150));
-    textAlign(CENTER, CENTER); textSize(9.5 * globalScale); textStyle(BOLD);
-    text('Preview word', btnPreview.x, btnPreview.y);
-    }
-    textStyle(NORMAL); pop();
-    if (sobrePreview) {
-        activeTooltip = "See your letters together";
-        tooltipX = sidebarWidth + 80 * globalScale; tooltipY = btnPreview.y;
-    }
-    // PREVIEW ALPHABET (desde 6/Dez): logo abaixo da Preview word, com a mesma
-    // forma, e verde enquanto a vista está aberta (ver PREVIEW ALPHABET).
-    btnPreviewAlfabeto.w = btnPreview.w; btnPreviewAlfabeto.h = 30 * globalScale;
-    btnPreviewAlfabeto.x = btnPreview.x;
-    btnPreviewAlfabeto.y = btnPreview.y + btnPreview.h / 2 + 8 * globalScale + btnPreviewAlfabeto.h / 2;
-    btnPreviewAlfabeto.yMin = charTop; btnPreviewAlfabeto.yMax = effectiveBottom - bottomPanelH;
-    btnPreviewAlfabeto.visivel = !modoCartaz && btnPreviewAlfabeto.y > btnPreviewAlfabeto.yMin && btnPreviewAlfabeto.y < btnPreviewAlfabeto.yMax;
-    var sobrePreviewAlfabeto = !showShortcutsModal && btnPreviewAlfabeto.visivel && naParteAVista(btnPreviewAlfabeto) && pairaLivre();
-    if (!modoCartaz) {
-        push(); rectMode(CENTER);
-        fill(showAlphabetPreview ? [220, 255, 220] : (sobrePreviewAlfabeto ? 235 : 249));
-        stroke(showAlphabetPreview ? [0, 150, 0] : 238); strokeWeight(0.75);
-        rect(btnPreviewAlfabeto.x, btnPreviewAlfabeto.y, btnPreviewAlfabeto.w, btnPreviewAlfabeto.h, 6 * globalScale);
-        noStroke(); fill(showAlphabetPreview ? [0, 150, 0] : (sobrePreviewAlfabeto ? 80 : 150));
-        textAlign(CENTER, CENTER); textSize(9.5 * globalScale); textStyle(BOLD);
-        text('Preview alphabet', btnPreviewAlfabeto.x, btnPreviewAlfabeto.y);
-        textStyle(NORMAL); pop();
-    }
-    if (sobrePreviewAlfabeto) {
-        activeTooltip = "See the whole alphabet at once";
-        push(); textSize(10 * globalScale);
-        tooltipX = sidebarWidth + 8 * globalScale + (textWidth(activeTooltip) + 16 * globalScale) / 2;
-        pop();
-        tooltipY = btnPreviewAlfabeto.y;
-    }
-
-    drawingContext.restore(); pop();
-
-    // --- RODAPÉ FIXO DE CONFIGURAÇÕES ---
-    fill(249); noStroke(); rectMode(CORNER); rect(0, effectiveBottom - bottomPanelH, sidebarWidth, bottomPanelH);
-    stroke(238); strokeWeight(0.75); line(0, effectiveBottom - bottomPanelH, sidebarWidth, effectiveBottom - bottomPanelH);
-
-    // Dois botões de texto da largura da lista, um sobre o outro: o guia em
-    // cima e o regresso ao site em baixo. Com a forma do Preview word.
-    var btnH = 34 * globalScale;
-    var btnW = (2 * toolGapX) + cSize;
-    btnAtalhos.w = btnW; btnAtalhos.h = btnH; btnAtalhos.x = toolStartX + toolGapX; btnAtalhos.y = effectiveBottom - 68 * globalScale;
-    btnHome.w = btnW; btnHome.h = btnH; btnHome.x = toolStartX + toolGapX; btnHome.y = effectiveBottom - 25 * globalScale;
-
-    var isAtH = !showShortcutsModal && dentroDe(btnAtalhos);
-    var isHomeH = !showShortcutsModal && dentroDe(btnHome);
-    push();
-    rectMode(CENTER); textAlign(CENTER, CENTER); textSize(9.5 * globalScale); textStyle(BOLD); strokeWeight(0.75);
-    fill(showShortcutsModal ? [220, 255, 220] : (isAtH ? 235 : 249)); stroke(showShortcutsModal ? [0, 150, 0] : 238);
-    rect(btnAtalhos.x, btnAtalhos.y, btnAtalhos.w, btnAtalhos.h, 6 * globalScale);
-    noStroke(); fill(showShortcutsModal ? [0, 150, 0] : (isAtH ? 80 : 150));
-    text('Guide', btnAtalhos.x, btnAtalhos.y);
-    fill(isHomeH ? 235 : 249); stroke(238);
-    rect(btnHome.x, btnHome.y, btnHome.w, btnHome.h, 6 * globalScale);
-    noStroke(); fill(isHomeH ? 80 : 150);
-    text('pragmatipo.pt', btnHome.x, btnHome.y);
+    drawingContext.restore();
     pop();
+    // Nos cartazes, a fila das acções, fixa por cima da lista (fora do recorte).
+    if (modoCartaz) dica = desenharAccoesDosCartazes() || dica;
+    // O botão Preview (ver pilulaDaPreview), fixo, por baixo do Alphabet / Poster e
+    // por cima da parte que rola (desde mais tarde na noite de 20/Dez; de 18/Dez à
+    // noite até aí, no fundo da janela). Só no alfabeto, e também com a Preview
+    // alphabet aberta, que se fecha no menu dele.
+    var pv = pilulaDaPreview(j);
+    if (pv) desenharPilulaDaJanela(pv, false);
+    // Com a lista a rolar, uma barra fina na margem direita diz onde se está e
+    // que há mais, como na janela dos módulos e na caixa das camadas.
+    var li = j.lista;
+    if (li.maxRolagem > 0) {
+        var yb0 = li.y0 + li.vista * (li.desvio / li.altura), yb1 = yb0 + li.vista * (li.vista / li.altura);
+        push(); rectMode(CORNERS); noStroke(); fill(210);
+        rect(j.x1 - 3.25 * g, yb0, j.x1 - 1.25 * g, yb1, 1 * g);
+        pop();
+    }
+    return dica;
+}
 
-    if (isAtH) { activeTooltip = "Guide & keyboard shortcuts"; tooltipX = sidebarWidth + 85 * globalScale; tooltipY = btnAtalhos.y; }
-    if (isHomeH) { activeTooltip = "Back to pragmatipo.pt"; tooltipX = sidebarWidth + 75 * globalScale; tooltipY = btnHome.y; }
+function drawUI() {
+    var activeTooltip = null;
+    var tooltipX = 0;
+    var tooltipY = 0;
+    // Com a Preview alphabet aberta, os módulos, as ferramentas e o Letterpress /
+    // Free (nas janelas deles) ficam a cinzento, sem escolha à vista, realce nem
+    // dica (ver PREVIEW ALPHABET); fechada, voltam como estavam. Os botões da
+    // barra de baixo, a cinzento e sem efeito, com a escolha à vista (desde
+    // 21/Dez, como estavam na barra de cima); o menu aberto dela fecha-se.
+    var parada = showAlphabetPreview;
 
-    stroke(238); strokeWeight(0.75); line(sidebarWidth, topBarHeight, sidebarWidth, effectiveBottom);
+    // (Até à noite de 20/Dez, primeiro a barra de cima, uma janela no canto de
+    // cima à esquerda com a linha dos modos: o Letterpress / Free, a grelha e a
+    // folha. Ver EM CIMA, DESDE A NOITE DE 20/DEZ.)
+
+    // --- 1. A BARRA DE NAVEGAÇÃO, em cima, ao meio (desde a noite de 20/Dez; de
+    // manhã, no canto de cima à direita; até aí, o Export e o Projects na ponta
+    // direita da barra de cima). A dica de cada botão fica por baixo dele.
+    var dicaDaNavegacao = desenharBarraDeNavegacao();
+    if (dicaDaNavegacao) { activeTooltip = dicaDaNavegacao.texto; tooltipX = dicaDaNavegacao.x; tooltipY = dicaDaNavegacao.y; }
+
+    // --- 2. A JANELA DAS LETRAS, à direita (desde 20/Dez; ver A JANELA DAS
+    // LETRAS). As dicas ficam à esquerda dela, na altura da linha (à direita até
+    // 20/Dez, quando ela estava à esquerda).
+    var dicaDaLista = desenharJanelaDasLetras();
+    if (dicaDaLista && menuDaBarra !== 'preview') {   // o menu da Preview abre-se no sítio delas
+        activeTooltip = dicaDaLista.texto;
+        tooltipX = esquerdaDaColunaDaDireita() - 8 * globalScale - larguraDaCaixaDeDica(dicaDaLista.texto) / 2;
+        tooltipY = dicaDaLista.y;
+    }
+
+    // --- 3. AS JANELAS DA ESQUERDA: a DAS FERRAMENTAS (desde 20/Dez), em cima,
+    // com o Letterpress / Free na primeira linha (desde 21/Dez; de 20 a 21/Dez numa
+    // janela dele, por baixo da dos módulos); e a DOS MÓDULOS (desde 18/Dez), com o
+    // Fill / Dot e os módulos em três colunas, por baixo dela. Numa janela baixa, a
+    // dos módulos passa para o lado (ver O QUE CABE). As dicas ficam à direita
+    // delas, na altura do módulo, do botão ou do controlo.
+    var dicaDoModulo = desenharJanelaDosModulos(parada);
+    if (dicaDoModulo) {
+        activeTooltip = dicaDoModulo.texto;
+        tooltipX = dicaDoModulo.x + 8 * globalScale + larguraDaCaixaDeDica(dicaDoModulo.texto) / 2;
+        tooltipY = dicaDoModulo.y;
+    }
+    var dicaDaFerramenta = desenharJanelaDasFerramentas(parada);
+    if (dicaDaFerramenta) {
+        activeTooltip = dicaDaFerramenta.texto;
+        tooltipX = direitaDasJanelasDaEsquerda() + 8 * globalScale + larguraDaCaixaDeDica(dicaDaFerramenta.texto) / 2;
+        tooltipY = dicaDaFerramenta.y;
+    }
+
+    // --- 4. A BARRA DE BAIXO, ao meio (desde 21/Dez; até aí, a grelha, as guias e
+    // os centros estavam na barra por baixo de cada folha). A dica de cada parte
+    // fica por cima dela.
+    var dicaDeBaixo = desenharBarraDeBaixo(parada);
+    if (dicaDeBaixo) { activeTooltip = dicaDeBaixo.texto; tooltipX = dicaDeBaixo.x; tooltipY = dicaDeBaixo.y; }
 
     if (activeTooltip && !showShortcutsModal && pairaLivre()) {   // no toque, o ponteiro fica onde o dedo saiu
         desenharCaixaDeDica(activeTooltip, tooltipX, tooltipY);
@@ -10118,287 +11626,260 @@ function larguraDaCaixaDeDica(texto) {
     return tw;
 }
 
-// --- CONTEÚDO DO MANUAL (modal) ---
-// h = secção, li = tópico, key = linha de atalho
+// --- CONTEÚDO DO MANUAL (o Guide) ---
+// cat = categoria (uma linha do índice), h = secção, li = frase, sc = atalho,
+// btn = botão. `menu` (numa secção): é o título de um menu, e as secções que se
+// seguem são as opções dele (fica maior: ver drawShortcutsModal). `zona` (numa
+// categoria): a zona do ecrã de que ela fala, que fica com o contorno verde
+// enquanto está aberta ('ferramentas', 'modulos', 'letras', 'navegacao',
+// 'barraDeBaixo', ou uma lista delas; ver desenharZonaDoGuide).
+// Os textos são os da página «Guide do Pragmatipo, versão 2», que o Ângelo reviu
+// por comentários a 23/Dez/2026 (versão da página: 1798053348-d895), tal como lá
+// estão: as categorias são as zonas do ecrã, pela ordem em que lá estão, e as
+// frases de uma lista acabam em ponto e vírgula, a última em ponto. Só «Your
+// data» ficou como estava. Para mudar um texto, muda-se primeiro a página.
 var MANUAL = [
+    { t: 'cat', s: 'The screen' },
+
+    { t: 'h', s: 'Where things are' },
+    { t: 'li', s: 'In the top bar, you can go back to the main website, go to your projects and to this Guide, and export the current project;' },
+    { t: 'li', s: 'On the left of the screen, you can find the toolbox and the module palette;' },
+    { t: 'li', s: 'In the middle of the screen, you can find the frames and their associated buttons;' },
+    { t: 'li', s: 'In the right panel, you can switch between poster mode and alphabet mode;' },
+    { t: 'li', s: 'When Colour mode is on, the layer panel appears on the right of the screen;' },
+    { t: 'li', s: 'In the bottom bar, you can find the Frame, Grid and Guides options.' },
+
     { t: 'cat', s: 'Touch & pen', tactil: true },
 
     { t: 'h', s: 'Drawing', tactil: true },
-    { t: 'li', s: 'Pick a module at the top, then touch the artboard: the module follows your finger or pen in light grey, and is placed when you lift. One placement per touch', tactil: true },
-    { t: 'li', s: 'Red means it does not fit there. To place nothing, slide off onto the side list or one of the bars before lifting', tactil: true },
-    { t: 'li', s: 'The eraser, Move / select and the Hand work as with the mouse: the eraser erases as you drag', tactil: true },
+    { t: 'li', s: 'To place a module, choose one and touch the frame. While you press, you can move it to where you want it to stay. When you lift your finger or pen, the module is placed;', tactil: true },
+    { t: 'li', s: 'The module turns red where it does not fit;', tactil: true },
+    { t: 'li', s: 'With your finger or pen, if you do not want to place the selected module, slide out of the frame before you lift it;', tactil: true },
+    { t: 'li', s: 'With a mouse, the module is placed as soon as you click.', tactil: true },
 
     { t: 'h', s: 'Two fingers', tactil: true },
-    { t: 'li', s: 'Pinch to zoom in and out, and drag with two fingers to move the artboard', tactil: true },
-    { t: 'li', s: 'A second finger turns the touch into a zoom: the module being dragged is not placed', tactil: true },
-    { t: 'li', s: 'With a pen, a hand resting on the screen is ignored: it does not zoom, and the pen carries on', tactil: true },
+    { t: 'li', s: 'You can use two fingers to zoom in and zoom out, or to move the frame.', tactil: true },
 
-    { t: 'h', s: 'Lists', tactil: true },
-    { t: 'li', s: 'Drag the side list, or this guide, with one finger to scroll it. A tap opens; a drag only scrolls', tactil: true },
-    { t: 'li', s: 'Hold a letter in the side list to pin it as the reference letter, drawn faded underneath. Hold it again to unpin it — on a computer this is Shift-click', tactil: true },
-    { t: 'li', s: 'In Poster mode, rename a poster with the middle button below the list — double-clicking is for the mouse', tactil: true },
-    { t: 'li', s: 'Tap another version of a letter to work on it, and tap its switch to use it. Dragging over it does nothing; two fingers still zoom', tactil: true },
+    { t: 'h', s: 'Touch and hold', tactil: true },
+    { t: 'li', s: 'If you want to use a reference letter, you can pin it by holding its thumbnail. When you do not want it anymore, hold it again;', tactil: true },
+    { t: 'li', s: 'Hold a layer, and then drag it to change the order of the layers;', tactil: true },
+    { t: 'li', s: 'Hold the white square of a layer to drag it to another layer, and move the selected modules there.', tactil: true },
 
-    { t: 'h', s: 'The bar at the bottom', tactil: true },
-    { t: 'li', s: 'Stands in for the keyboard: Select all, Shift, Copy, Cut, Paste, Paste in place, Duplicate, Delete, Group and Ungroup. The ones that do not apply yet are greyed out', tactil: true },
-    { t: 'li', s: 'Shift stands in for holding the Shift key on the artboard, and stays on (green) until you tap it again. While it is on, with Move / select, tapping a module adds it to the selection or takes it out, and a box adds to the selection instead of replacing it. It does not act on the side list: to pin a reference letter, hold it there', tactil: true },
-    { t: 'li', s: 'Paste puts the copy next to the original; Paste in place puts it exactly where it was copied from, even on another artboard. Neither ever lands exactly on top of an identical module', tactil: true },
+    { t: 'h', s: 'Frames', tactil: true },
+    { t: 'li', s: 'Tap a frame to work on it. Its associated buttons appear above and below it;', tactil: true },
+    { t: 'li', s: 'If you have more than one frame, the associated buttons only appear on the frame you are working on.', tactil: true },
 
-    { t: 'cat', s: 'Working modes' },
+    { t: 'h', s: 'Shortcut bar', tactil: true },
+    { t: 'li', s: 'You can find this above the bottom bar, and it replaces some keyboard shortcuts.', tactil: true },
 
-    { t: 'h', s: 'Letterpress mode' },
-    { t: 'li', s: 'The first control of the top bar' },
-    { t: 'li', s: 'Simulates handling the movable-type version of the system: modules cannot overlap' },
-    { t: 'li', s: 'Lists the modules each artboard needs for printing — see Print list' },
+    { t: 'cat', s: 'Top bar', zona: 'navegacao' },
 
-    { t: 'h', s: 'Free mode' },
-    { t: 'li', s: 'Simulates handling the stencil version of the system: modules can overlap' },
+    { t: 'h', s: 'Back to pragmatipo.pt', ic: 'casa' },
+    { t: 'li', s: 'If you go back to the website, your projects stay saved in this browser.' },
 
-    { t: 'h', s: 'Flip' },
-    { t: 'li', s: 'In the tools row, right after the rotation arrows' },
-    { t: 'li', s: 'Available in letterpress mode only. Mirrors the letters, preparing them for printing with movable type' },
-    { t: 'li', s: 'Each module is swapped for its mirrored counterpart' },
-    { t: 'sc', k: 'H', s: 'Flip the entire composition' },
-
-    { t: 'cat', s: 'Tools' },
-
-    { t: 'h', s: 'The module palette' },
-    { t: 'li', s: 'The row of shapes across the top. Pick one, then click on the artboard to place it' },
-    { t: 'li', s: 'There are 22 of them. Hovering one shows its number' },
-    { t: 'li', s: 'Hovering a module on the artboard shows its number beside it, except while you are drawing with a module from the palette' },
-    { t: 'li', s: 'A module can be rotated before it is placed, and again afterwards' },
-
-    { t: 'h', s: 'Move / select', ic: 'mover' },
-    { t: 'li', s: 'Move or select modules on the artboard' },
-    { t: 'li', s: 'Select them one at a time, or several at once by dragging' },
-    { t: 'li', s: 'Shift-click adds a module to the selection, and removes it again if it is already in' },
-    { t: 'li', s: 'Drag the handle above the selection to rotate it' },
-    { t: 'li', s: 'A paste never lands exactly on top of an identical module: Paste moves the copy to the nearest free spot, and Paste in place does nothing if the same modules are already there' },
-    { t: 'sc', k: 'V', s: 'Move / select tool' },
-    { t: 'sc', k: TECLA_ALT + ' + Drag', s: 'Drag away a copy, leaving the original in place' },
-    { t: 'sc', k: TECLA_CMD + ' + A', s: 'Select every module' },
-    { t: 'sc', k: TECLA_CMD + ' + C', s: 'Copy the selection' },
-    { t: 'sc', k: TECLA_CMD + ' + X', s: 'Cut the selection' },
-    { t: 'sc', k: TECLA_CMD + ' + V', s: 'Paste, centred on the pointer' },
-    { t: 'sc', k: TECLA_CMD + ' + Shift + V', s: 'Paste in place (great across letters)' },
-    { t: 'sc', k: TECLA_CMD + ' + D', s: 'Duplicate the selection in place' },
-    { t: 'sc', k: 'Arrow keys', s: 'Nudge the selection one cell' },
-
-    { t: 'h', s: 'Groups' },
-    { t: 'li', s: 'Keep several modules together, so they are selected, moved and rotated as one' },
-    { t: 'li', s: 'Clicking any module of a group selects the whole group. So does a selection box that catches part of it' },
-    { t: 'li', s: 'With Move / select, hovering over a module of a group highlights the whole group, which is what a click selects. Hold ' + TECLA_CMD + ' to highlight just that module' },
-    { t: 'li', s: TECLA_CMD + '-click selects a single module inside a group' },
-    { t: 'li', s: 'Holding ' + TECLA_CMD + ' as you start a selection box selects only the modules it catches, not their whole groups' },
-    { t: 'li', s: 'Shift-click adds a whole group to the selection, or takes it out (with ' + TECLA_CMD + ' too, just that module)' },
-    { t: 'li', s: 'Groups can sit inside other groups: ungrouping takes them apart one level at a time' },
-    { t: 'sc', k: TECLA_CMD + ' + G', s: 'Group the selection' },
-    { t: 'sc', k: TECLA_CMD + ' + Shift + G', s: 'Ungroup, one level at a time' },
-
-    { t: 'h', s: 'Right-click menu' },
-    // O Control+clique só é clique direito no Mac: no PC, o Ctrl+clique escolhe
-    // uma peça dentro de um grupo, e a frase não serviria de nada.
-    { t: 'li', s: 'Right-click the artboard to open it' + (EM_MAC ? '. Control-click opens it too' : '') },
-    { t: 'li', s: 'Cut, Copy, Paste, Paste in place, Duplicate, Delete, Group, Ungroup and Select all do the same as their keyboard shortcuts. The ones that do not apply are greyed out' },
-    { t: 'li', s: 'Right-clicking a module that is not selected selects it first, with its group. Right-clicking an empty spot keeps the selection' },
-    { t: 'li', s: 'Paste centres the copy where you right-clicked' },
-    { t: 'li', s: 'Centre horizontally on artboard and Centre vertically on artboard move the selection to the middle of the artboard, one direction at a time' },
-    { t: 'li', s: 'They are kept apart because a letter almost always only wants the horizontal one: the vertical one moves it off its baseline' },
-    { t: 'li', s: 'When the exact middle falls halfway across a cell, the selection stops half a cell to the left, or above' },
-
-    { t: 'h', s: 'Eraser', ic: 'limpar' },
-    { t: 'li', s: 'Delete one or more modules on the artboard' },
-    { t: 'li', s: 'Delete them one at a time, or several at once by dragging' },
-    { t: 'sc', k: 'Delete / Backspace', s: 'Delete module or selection' },
-
-    { t: 'h', s: 'Pan camera', ic: 'moverTela' },
-    { t: 'li', s: 'Drag the artboard around' },
-    { t: 'sc', k: 'Space + Drag', s: 'Pan the artboard' },
-    { t: 'sc', k: 'C', s: 'Centre the coordinates (0,0)' },
-
-    { t: 'h', s: 'Vertical & horizontal symmetry', ic: ['espelhoV', 'espelhoH'] },
-    { t: 'li', s: 'Speeds up drawing symmetrical letters \u2014 vertically, horizontally or on both axes \u2014 by mirroring every module automatically' },
-    { t: 'li', s: 'Moving or rotating a module moves its mirrored copy too' },
-    { t: 'li', s: 'Mirrored, 19 becomes 20 and 21 becomes 22 \u2014 and the other way round' },
-    { t: 'li', s: 'On an artboard with an odd number of cells across, the last column on the right has no mirror, so modules cannot be placed there while vertical symmetry is on. It is marked No mirror. The same goes for the bottom row and horizontal symmetry' },
-
-    { t: 'h', s: 'Rotation' },
-    { t: 'li', s: 'Shows the current rotation of the module' },
-    { t: 'sc', k: 'R', s: 'Rotate the selected module' },
-
-    { t: 'h', s: 'Undo', ic: 'voltar' },
-    { t: 'li', s: 'Step back through the last 15 actions' },
-    { t: 'sc', k: TECLA_CMD + ' + Z', s: 'Undo' },
-
-    { t: 'h', s: 'Redo', ic: 'avancar' },
-    { t: 'li', s: 'Step forward through the last 15 actions' },
-    { t: 'sc', k: TECLA_CMD + ' + Shift + Z', s: 'Redo' },
-
-    { t: 'cat', s: 'View & guides' },
-
-    { t: 'h', s: 'Toggle grid', ic: 'grelhaMenor' },
-    { t: 'li', s: 'Show or hide the grid' },
-    { t: 'sc', k: 'G', s: 'Toggle grids on / off' },
-
-    { t: 'h', s: 'Vertical centre', ic: 'centroV' },
-    { t: 'li', s: 'Show or hide a vertical guide line' },
-
-    { t: 'h', s: 'Horizontal centre', ic: 'centroH' },
-    { t: 'li', s: 'Show or hide a horizontal guide line' },
-
-    { t: 'h', s: 'Typographic guides', ic: 'guias' },
-    { t: 'li', s: 'Shows the guide lines and selects the tool that arranges them. The button stays lit while they are on screen' },
-    { t: 'li', s: 'The lines can only be dragged while this tool is selected. Pick any other tool and they stay on screen but out of reach, so none of them can be nudged by accident while you draw' },
-    { t: 'li', s: 'Click it again to hide them. To drag them after picking another tool, hide them and show them again' },
-    { t: 'li', s: 'Their position carries across every artboard, and is remembered between visits' },
-    { t: 'li', s: 'Their order cannot be changed \u2014 except for the ascender and cap height, which may sometimes be swapped' },
-    { t: 'li', s: 'They belong to the alphabet, so they are unavailable while a poster is open' },
-
-    { t: 'h', s: 'Fit to screen', ic: 'enquadrar' },
-    { t: 'li', s: 'Fit everything you have drawn into the visible area' },
-    { t: 'sc', k: 'F', s: 'Fit the drawing to the window' },
-
-    { t: 'h', s: 'Slider' },
-    { t: 'li', s: 'Zoom in and out' },
-
-    { t: 'h', s: 'Reference letter' },
-    { t: 'li', s: 'Shift-click any letter in the side list to pin it — hovering a letter reminds you of the gesture. It is then drawn faded underneath whichever letter you are working on, so you can match stems and widths without jumping between artboards' },
-    { t: 'li', s: 'Shift-click it again to unpin. The pinned letter is outlined in grey in the list, and stays pinned while you go through the alphabet' },
-
-    { t: 'h', s: 'Reference ruler' },
-    { t: 'li', s: 'The small box in the bottom-right corner shows the letter you are drawing at a reduced size' },
-    { t: 'li', s: 'It is there to show how the drawing holds up small. It appears on its own once the artboard has modules' },
-
-    { t: 'h', s: 'Module count' },
-    { t: 'li', s: 'Above the reference ruler, it counts the modules on the artboard you are on' },
-
-    { t: 'h', s: 'Print list' },
-    { t: 'li', s: 'Letterpress mode only. The box above the module count lists the modules on the artboard you are on, so you know which movable type to gather for printing' },
-    { t: 'li', s: 'When a letter has more than one version, it lists the version in use, named above the box — which may not be the one you are on' },
-    { t: 'li', s: 'Click it to open the list (for example 07 × 2, 11 × 1) and again to close it. The numbers are the ones in the palette' },
-    { t: 'li', s: 'They all step aside on short windows, so they never cover the toolbar' },
-
-    { t: 'cat', s: 'Canvas & display' },
-
-    { t: 'h', s: 'Fill / Dot' },
-    { t: 'li', s: 'Fill: shows the modules fully filled in' },
-    { t: 'li', s: 'Dot: shows the modules closer to the physical letterpress type' },
-
-    { t: 'h', s: 'Line grid / Dot grid' },
-    { t: 'li', s: 'Line grid: a grid closer to the stencil version of the system' },
-    { t: 'li', s: 'Dot grid: a grid closer to the letterpress version of the system' },
-
-    { t: 'h', s: 'Frames: F1 / F2 / F3' },
-    { t: 'li', s: 'F1: close to 25 \u00d7 35 cm \u2014 23 \u00d7 33 cells' },
-    { t: 'li', s: 'F2: close to 35 \u00d7 50 cm \u2014 33 \u00d7 46 cells' },
-    { t: 'li', s: 'F3: close to 50 \u00d7 70 cm \u2014 46 \u00d7 66 cells' },
-    { t: 'li', s: 'Modules always sit inside the sheet. Changing frame or orientation deletes whatever would fall outside the new sheet, so it asks first and tells you which letters would lose modules' },
-    { t: 'li', s: 'With a poster open, the frame and orientation belong to that poster alone: the alphabet and the other posters keep their own' },
-    { t: 'li', s: 'Each frame is slightly larger than the A sheet that goes on the press: A4 for F1, A3 for F2, A2 for F3 \u2014 see Paper size' },
-
-    { t: 'h', s: 'Portrait / Landscape' },
-    { t: 'li', s: 'The two solid sheet icons after F1 / F2 / F3, in the same control' },
-    { t: 'li', s: 'Portrait: the solid upright sheet — vertical artboard' },
-    { t: 'li', s: 'Landscape: the sheet lying down — horizontal artboard' },
-
-    { t: 'h', s: 'Paper size' },
-    { t: 'li', s: 'The dashed sheet icon at the end of the same control, after Portrait / Landscape' },
-    { t: 'li', s: 'Shows the A sheet that goes on the press, at actual scale and centred on the frame: A4 in F1, A3 in F2, A2 in F3' },
-    { t: 'li', s: 'Whatever stays inside the dashed line fits on that sheet' },
-    { t: 'li', s: 'Works on letters and posters alike. It is on from the start: click it to hide the sheet, and again to bring it back' },
-
-    { t: 'h', s: 'Alphabet / Poster' },
-    { t: 'li', s: 'Sits above the thumbnail list and chooses what you are drawing on' },
-    { t: 'li', s: 'Alphabet: the 36 artboards of the side list, one per character; each can have up to 9 versions (see Letter versions)' },
-    { t: 'li', s: 'Poster: artboards of their own, for composing with the modules without the result having to be a character. The side list shows the posters instead of the letters; every tool works the same' },
-    { t: 'li', s: 'The posters are kept apart from the alphabet — switching back and forth never mixes them — and are saved and restored along with it' },
-    { t: 'li', s: 'The alphabet-wide exports and Clear alphabet are not listed while a poster is open, since they do not apply to it' },
-
-    { t: 'h', s: 'Poster artboards' },
-    { t: 'li', s: 'Click a poster in the side list to open it. Each one shows its whole sheet in miniature' },
-    { t: 'li', s: '+ New artboard adds a poster in the frame of the one that is open, and opens it' },
-    { t: 'li', s: 'The three buttons below act on the open poster: duplicate it, rename it, delete it. Double-clicking a poster in the list also renames it' },
-    { t: 'li', s: 'Each poster has its own frame and orientation, chosen with F1 / F2 / F3 and Portrait / Landscape while it is open' },
-    { t: 'li', s: 'Deleting asks first and cannot be undone. The last poster cannot be deleted — Clear poster empties it instead' },
-
-    { t: 'h', s: 'Letter versions' },
-    { t: 'li', s: 'In Alphabet mode each letter can have up to 9 versions, side by side on the canvas. Above each one: its name on the left (A.1, A.2…) with the switch inside it, and three buttons on the right — + (new empty version), Duplicate and Delete' },
-    { t: 'li', s: 'You work on one version at a time, outlined in green: click another one to work on it. Tools, symmetry, guides and undo act on that version only' },
-    { t: 'li', s: 'The switch next to the name chooses the version in use: it is the one shown in the side list, in Preview word, in the Print list and in the alphabet exports. There is always exactly one' },
-    { t: 'li', s: '+ and Duplicate add the new version right after that one, and open it. It gets the next number, and the others keep theirs: with A.1, A.2 and A.3, duplicating A.2 gives A.1, A.2, A.4, A.3. Duplicate copies the modules, not the undo history' },
-    { t: 'li', s: 'Delete removes that version, after asking; the other versions keep their numbers. It is greyed out while the letter has only one version. Delete version, under Clear, does the same for the open one' },
-    { t: 'li', s: 'A version keeps its number for good, and a number is never used twice: with A.1, A.2 and A.3, deleting A.2 leaves A.1 and A.3, and the next new version is A.4. The limit is 9 versions at a time, so numbers can go past 9. The same goes for posters (Poster 1.3)' },
-
-    { t: 'h', s: '36 side thumbnails' },
-    { t: 'li', s: '26 of them correspond to the letters of the Latin alphabet; the remaining 10 to the digits' },
-    { t: 'li', s: 'The tool opens with no canvas at all: choosing where to start is the first thing you do, every visit' },
-    { t: 'li', s: 'Each thumbnail shows the version of the letter that is in use (see Letter versions)' },
-
-    { t: 'h', s: 'Preview word' },
-    { t: 'li', s: 'Sits at the end of the thumbnail list. Opens a strip at the bottom of the screen where the letters you have drawn are set side by side' },
-    { t: 'li', s: 'Type any letters in the box to see them together; the ones you have not drawn yet are skipped' },
-    { t: 'li', s: 'The strip is not a dialog: the whole tool stays live above it, so editing a letter reshapes the word as you go. The letter you are editing is highlighted in the composition' },
-    { t: 'li', s: 'Each letter appears in the version in use; editing a version that is not in use does not change the word' },
-    { t: 'sc', k: 'Arrow keys', s: 'Adjust the spacing between letters (pointer over the strip)' },
-    { t: 'sc', k: 'Esc', s: 'Close the strip' },
-
-    { t: 'cat', s: 'Projects & export' },
-
-    { t: 'h', s: 'Export ▾' },
-    { t: 'li', s: 'Top right of the screen. Gathers everything that leaves the tool as a file' },
-    { t: 'li', s: 'Only the entries that apply to what is open are listed: with a poster open, the two alphabet-wide exports are not offered' },
-
-    { t: 'h', s: 'Import project', ic: 'importar' },
-    { t: 'li', s: 'Below the two menus. Import files previously exported from this tool' },
-    { t: 'sc', k: 'Shift + O', s: 'Open project (JSON)' },
-
-    { t: 'h', s: 'Save project', ic: 'guardar' },
-    { t: 'li', s: 'Export a .json file so you can carry on exploring later' },
-    { t: 'sc', k: 'Shift + S', s: 'Save project (JSON)' },
-
-    { t: 'h', s: 'Export letter (SVG)', ic: 'exportarLetra' },
-    { t: 'li', s: 'Export the selected artboard as an SVG file' },
-    { t: 'li', s: 'With a poster open it exports that poster instead, in a file named after it' },
-    { t: 'sc', k: 'Shift + E', s: 'Export current letter (SVG)' },
-
-    { t: 'h', s: 'Export alphabet (SVG)', ic: 'exportarAlfabeto' },
-    { t: 'li', s: 'Export the whole alphabet as a single SVG file' },
-    { t: 'sc', k: 'Shift + A', s: 'Export full alphabet (SVG)' },
-
-    { t: 'h', s: 'Export alphabet (ZIP)', ic: 'exportarZip' },
-    { t: 'li', s: 'Export the whole alphabet as separate SVG files inside a ZIP' },
-    { t: 'sc', k: 'Shift + Z', s: 'Export ZIP file (individual letters)' },
+    { t: 'h', s: 'Projects', ic: 'projectos' },
+    { t: 'li', s: 'It opens a page where you can manage your projects, for example to add, import or rename them;' },
+    { t: 'li', s: 'You can have up to 20 projects in this browser.' },
+    { t: 'sc', k: 'Shift + O', s: 'See your projects' },
 
     { t: 'h', s: 'Automatic saving' },
-    { t: 'li', s: 'Your alphabet is kept in this browser as you work, so a crash or a tab closed by mistake does not cost you the session' },
-    { t: 'li', s: 'It comes back on its own next time you open the tool, with a short note saying so' },
-    { t: 'li', s: 'It is a safety net, not an archive: it lives in this browser only, and clearing the browser data erases it. To keep work for good, or to move it elsewhere, save the project as JSON' },
+    { t: 'li', s: 'Your projects are saved in this browser as you work. They are only deleted if you clear the browser data.' },
 
-    { t: 'h', s: 'Guide' },
-    { t: 'li', s: 'The Guide button at the bottom of the side bar opens this guide. Esc, or a click outside it, closes it' },
+    { t: 'h', s: 'Export', ic: 'exportar', menu: true },
+    { t: 'li', s: 'It is the button with the name of the open project. You can export your work as SVG, ZIP or JSON.' },
 
-    { t: 'h', s: 'Back to pragmatipo.pt' },
-    { t: 'li', s: 'The pragmatipo.pt button, below Guide, lets you leave the tool and return to the site. Your work stays in this browser; only if it cannot be kept there does it first ask whether you are sure' },
+    { t: 'h', s: 'Export letter / poster (SVG)', ic: 'exportarLetra' },
+    { t: 'li', s: 'It exports the frame you are working on.' },
+    { t: 'sc', k: 'Shift + E', s: 'Export the open letter or poster' },
 
-    { t: 'cat', s: 'Clearing' },
+    { t: 'h', s: 'Export letter / poster frames (SVG)', ic: 'exportarVersoes' },
+    { t: 'li', s: 'It exports all the frames of the open letter or poster in one file. It appears when there is more than one frame.' },
 
-    { t: 'h', s: 'Clear ▾' },
-    { t: 'li', s: 'Top right, above Export' },
+    { t: 'h', s: 'Export alphabet (SVG)', ic: 'exportarAlfabeto' },
+    { t: 'li', s: 'It exports all the letters and numbers in one file, each one in its selected frame;' },
+    { t: 'li', s: 'Only available in alphabet mode.' },
+    { t: 'sc', k: 'Shift + A', s: 'Export the alphabet in one file' },
 
-    { t: 'h', s: 'Clear this artboard', ic: 'limparLetra', perigo: true },
-    { t: 'li', s: 'Delete every module on the selected artboard. Can be undone' },
-    { t: 'li', s: 'With a poster open it clears that poster, and nothing else' },
+    { t: 'h', s: 'Export alphabet (ZIP)', ic: 'exportarZip' },
+    { t: 'li', s: 'It exports all the letters and numbers as separate files, one for each frame;' },
+    { t: 'li', s: 'Only available in alphabet mode.' },
+    { t: 'sc', k: 'Shift + Z', s: 'Export the alphabet in separate files' },
 
-    { t: 'h', s: 'Delete this poster', ic: 'limparAlfabeto', perigo: true },
-    { t: 'li', s: 'Only listed with a poster open, when there is more than one. Removes the poster and its undo history. It asks first, and cannot be undone' },
+    { t: 'h', s: 'Save project (JSON)', ic: 'guardar' },
+    { t: 'li', s: 'It saves the open project as a file, to keep a copy or to continue on another computer.' },
+    { t: 'sc', k: 'Shift + S', s: 'Save the open project as a file' },
 
-    { t: 'h', s: 'Delete version', ic: 'limparAlfabeto', perigo: true },
-    { t: 'li', s: 'Only listed in Alphabet mode, when the open letter has more than one version. Removes the open version and its undo history, and the other versions keep their numbers. It asks first, and cannot be undone' },
+    { t: 'cat', s: 'Toolbox', zona: 'ferramentas' },
 
-    { t: 'h', s: 'Clear entire alphabet', ic: 'limparAlfabeto', perigo: true },
-    { t: 'li', s: 'Delete every module on every artboard. It asks first, and afterwards each letter can only be recovered one at a time' },
-    { t: 'li', s: 'Letter versions are emptied, not removed' },
-    { t: 'li', s: 'Not offered while a poster is open' },
+    { t: 'h', s: 'Letterpress / Free' },
+    { t: 'li', s: 'Letterpress mode imitates the behaviour of the movable Pragmatipo, so the modules cannot overlap;' },
+    { t: 'li', s: 'Free mode imitates the behaviour of the Pragmatipo stencil, so the modules can overlap.' },
+
+    { t: 'h', s: 'Move / Select', ic: 'mover' },
+    { t: 'li', s: 'With this tool, you can use your mouse to click or drag to select modules;' },
+    { t: 'li', s: 'You can Shift-click to select several modules, or to unselect them;' },
+    { t: 'li', s: 'You can move the selection with your mouse or with the arrow keys, and you can rotate it by moving the green circle;' },
+    { t: 'li', s: 'You can delete the selected modules with Delete or Backspace.' },
+    { t: 'sc', k: 'V', s: 'Move / Select' },
+    { t: 'sc', k: TECLA_ALT + ' + Drag', s: 'Drag a copy of the selection' },
+    { t: 'sc', k: TECLA_CMD + ' + A', s: 'Select all' },
+    { t: 'sc', k: TECLA_CMD + ' + C', s: 'Copy' },
+    { t: 'sc', k: TECLA_CMD + ' + X', s: 'Cut' },
+    { t: 'sc', k: 'Delete / Backspace', s: 'Delete the selected modules' },
+    { t: 'sc', k: TECLA_CMD + ' + V', s: 'Paste' },
+    { t: 'sc', k: TECLA_CMD + ' + Shift + V', s: 'Paste in place' },
+    { t: 'sc', k: TECLA_CMD + ' + D', s: 'Duplicate' },
+    { t: 'sc', k: 'Arrow keys', s: 'Move the selection one cell' },
+
+    { t: 'h', s: 'Groups' },
+    { t: 'li', s: 'Group modules to move and rotate them together;' },
+    { t: 'li', s: 'Click a module of a group to select the whole group. If you want to edit a module inside a group, you can do it by holding ' + TECLA_CMD + ' while you click.' },
+    { t: 'sc', k: TECLA_CMD + ' + G', s: 'Group' },
+    { t: 'sc', k: TECLA_CMD + ' + Shift + G', s: 'Ungroup' },
+
+    { t: 'h', s: 'Right-click menu' },
+    // O Control e clique só é clique direito no Mac: no PC, o Ctrl e clique escolhe
+    // uma peça dentro de um grupo.
+    { t: 'li', s: 'Right-click in the frame' + (EM_MAC ? ', or hold Control and click' : '') + ', to:' },
+    { t: 'li', s: 'Cut, copy, paste, paste in place, duplicate or delete;' },
+    { t: 'li', s: 'Select all, group or ungroup;' },
+    { t: 'li', s: 'Centre the selection on the frame, horizontally or vertically.' },
+
+    { t: 'h', s: 'Eraser', ic: 'limpar' },
+    { t: 'li', s: 'With the eraser, you can:' },
+    { t: 'li', s: 'Click on a module to delete it;' },
+    { t: 'li', s: 'Start on a module and keep dragging to delete all the modules you pass over;' },
+    { t: 'li', s: 'Drag from an empty space to draw a selection, and delete the modules inside it.' },
+
+    { t: 'h', s: 'Pan Camera', ic: 'moverTela' },
+    { t: 'li', s: 'Drag to move the frame around the screen.' },
+    { t: 'sc', k: 'Space + Drag', s: 'Move the workspace while you have another tool selected' },
+    { t: 'sc', k: 'C', s: 'Centre the frame' },
+
+    { t: 'h', s: 'Zoom', ic: 'lupa' },
+    { t: 'li', s: 'Drag to the right to zoom in, or to the left to zoom out;' },
+    { t: 'li', s: 'While you use another tool, you can hold Z to zoom in or zoom out.' },
+    { t: 'sc', k: 'Z', s: 'Zoom' },
+    { t: 'sc', k: TECLA_ALT + ' + Click', s: 'Zoom out' },
+
+    { t: 'h', s: 'Vertical & Horizontal Symmetry', ic: ['espelhoV', 'espelhoH'] },
+    { t: 'li', s: 'Each module you place is mirrored on the other side of the frame: from left to right with vertical symmetry, and from top to bottom with horizontal symmetry.' },
+
+    { t: 'h', s: 'Fit to Screen', ic: 'enquadrar' },
+    { t: 'li', s: 'It shows the whole drawing as large as possible.' },
+    { t: 'sc', k: 'F', s: 'Fit to Screen' },
+
+    { t: 'h', s: 'Undo & redo', ic: ['voltar', 'avancar'] },
+    { t: 'li', s: 'You can go back up to 100 steps, and forward again.' },
+    { t: 'sc', k: TECLA_CMD + ' + Z', s: 'Undo' },
+    { t: 'sc', k: TECLA_CMD + ' + Shift + Z', s: 'Redo' },
+
+    { t: 'h', s: 'Rotation', ic: ['rodarEsq', 'rodarDir'] },
+    { t: 'li', s: 'You can use the arrows or press R to rotate the selected modules, or the module you are going to place.' },
+    { t: 'sc', k: 'R', s: 'Rotate to the right' },
+
+    { t: 'cat', s: 'Module palette', zona: 'modulos' },
+
+    { t: 'h', s: 'Fill / Dot' },
+    { t: 'li', s: 'You can see the modules in two ways, Fill or Dot;' },
+    { t: 'li', s: 'Dot is closer to the movable modules, because its dots are in the same places as their magnets. This makes it easier to compose with the movable Pragmatipo while it is selected.' },
+
+    { t: 'h', s: 'The 22 modules' },
+    { t: 'li', s: 'Choose a module and click in the frame to place it. Click and drag to place several;' },
+    { t: 'li', s: 'The module turns red where it does not fit;' },
+    { t: 'li', s: 'Move the pointer over a module to see its number.' },
+
+    { t: 'cat', s: 'Frames' },
+
+    { t: 'h', s: 'Up to 9 frames' },
+    { t: 'li', s: 'Each letter and each poster can have up to 9 frames, side by side;' },
+    { t: 'li', s: 'Use the buttons above a frame to add an empty frame, to duplicate it or to delete it. When it is the only frame, the bin clears it;' },
+    { t: 'li', s: 'Use the switch above a frame to choose the selected frame. This is the one that appears in its thumbnail in the right panel.' },
+
+    { t: 'h', s: 'Flip', ic: 'flip' },
+    { t: 'li', s: 'You can use this option to mirror the frame you are using. It helps you compose with the movable Pragmatipo;' },
+    { t: 'li', s: 'Some modules change number when they are mirrored, so use this option before you open the Print list;' },
+    { t: 'li', s: 'It only works in letterpress mode.' },
+    { t: 'sc', k: 'H', s: 'Flip the frame' },
+
+    { t: 'h', s: 'Print list' },
+    { t: 'li', s: 'It lists the modules of the frame and how many of each, so that you can gather the movable modules before you print;' },
+    { t: 'li', s: 'Move the pointer over a row to see those modules outlined in the frame.' },
+
+    { t: 'h', s: 'Small preview' },
+    { t: 'li', s: 'The box in the bottom left corner of the screen shows your drawing at a small size, so that you can check if it still works at different scales;' },
+    { t: 'li', s: 'It only appears when the frame has modules.' },
+
+    { t: 'cat', s: 'Right panel', zona: 'letras' },
+
+    { t: 'h', s: 'Alphabet / Poster' },
+    { t: 'li', s: 'In alphabet mode, each letter and each number has its own working space;' },
+    { t: 'li', s: 'In poster mode, you can explore more freely by making illustrations, letters, icons, etc.;' },
+    { t: 'li', s: 'Both modes are in the same project, so you can work on both and alternate between them at any time.' },
+
+    { t: 'h', s: 'Preview: Word', ic: 'olho' },
+    { t: 'li', s: 'You can type the letters that you have already drawn;' },
+    { t: 'li', s: 'You can keep editing a letter while this preview is open, and see the changes first-hand as you draw it;' },
+    { t: 'li', s: 'Only available in alphabet mode.' },
+    { t: 'sc', k: 'Left / right arrow', s: 'Change the spacing, after you click the word' },
+    { t: 'sc', k: 'Esc', s: 'Close Preview: Word' },
+
+    { t: 'h', s: 'Preview: Alphabet', ic: 'olho' },
+    { t: 'li', s: 'It shows all the letters and numbers at once, at the same scale;' },
+    { t: 'li', s: 'Only available in alphabet mode.' },
+    { t: 'sc', k: 'Esc', s: 'Close Preview: Alphabet' },
+
+    { t: 'h', s: 'Reference letter' },
+    { t: 'li', s: 'Hold Shift and click a letter to pin it. This lets you see it, faded, in the other letters and frames. Do the same to unpin it.' },
+
+    { t: 'h', s: 'Posters' },
+    { t: 'li', s: 'Use the four buttons above the list to add a poster, or to duplicate, rename or delete the open one;' },
+    { t: 'li', s: 'A deleted poster cannot be recovered.' },
+
+    { t: 'cat', s: 'Bottom bar', zona: 'barraDeBaixo' },
+
+    { t: 'h', s: 'Frame: F1 / F2 / F3', ic: 'folha' },
+    { t: 'li', s: 'They are the three frame sizes. F1 has 23 \u00d7 33 cells, F2 has 33 \u00d7 46 cells and F3 has 46 \u00d7 66 cells;' },
+    { t: 'li', s: 'All the letters and numbers must use the same frame size, but in poster mode each poster can use a different one;' },
+    { t: 'li', s: 'When you change to a smaller size, the modules that do not fit are deleted.' },
+
+    { t: 'h', s: 'Frame: Portrait / Landscape' },
+    { t: 'li', s: 'Choose a vertical or a horizontal frame;' },
+    { t: 'li', s: 'The modules that do not fit are deleted.' },
+
+    { t: 'h', s: 'Frame: Printing area', ic: 'folhaTracejada' },
+    { t: 'li', s: 'It shows a dashed line with the paper that goes on the press.' },
+
+    { t: 'h', s: 'Grid' },
+    { t: 'li', s: 'You can see the grid in two ways, Line or Dot;' },
+    { t: 'li', s: 'Grid line is better for drawing with the Pragmatipo stencil, and grid dot is better for drawing or composing with the movable Pragmatipo.' },
+    { t: 'sc', k: 'G', s: 'Show or hide the grid' },
+
+    { t: 'h', s: 'Guides: Type guides' },
+    { t: 'li', s: 'Type guides only appear in alphabet mode. They help you set the baseline, x-height, cap height, ascender height, descender and width of your letters;' },
+    { t: 'li', s: 'The lines always stay in the same order. You cannot reverse them or swap them;' },
+    { t: 'li', s: 'You can hide them or show them.' },
+
+    { t: 'h', s: 'Guides: Centres', ic: ['centroV', 'centroH'] },
+    { t: 'li', s: 'They are fixed lines through the middle of the frame, one vertical and one horizontal, that help you centre the drawing.' },
+
+    { t: 'cat', s: 'Colour & layers' },
+
+    { t: 'h', s: 'Colour' },
+    { t: 'li', s: 'To compose with colour, turn on the Colour switch below the frame. Each frame has its own switch, so you can use colour in just one frame or in all of them;' },
+    { t: 'li', s: 'To change the colour of the modules, change the colour of their layer in the layer panel.' },
+
+    { t: 'h', s: 'Layers' },
+    { t: 'li', s: 'The layer panel only appears when Colour mode is on. If you switch between a frame with colour on and one with colour off, the panel appears and disappears;' },
+    { t: 'li', s: 'You can have up to 9 layers. Click + to add one, drag a layer up or down to change the order, and use the bin at the top to delete the chosen layer with its modules;' },
+    { t: 'li', s: 'The modules you place only go to the selected layer;' },
+    { t: 'li', s: 'Click on the coloured squares to choose one of the 18 colours;' },
+    { t: 'li', s: 'You can click on the white square of a layer to select its modules, and drag it to another layer to move them there;' },
+    { t: 'li', s: 'Click the padlock to lock or unlock a layer.' },
+
+    { t: 'h', s: 'Overprint' },
+    { t: 'li', s: 'It mixes the colours where modules of different layers overlap;' },
+    { t: 'li', s: 'You cannot export anything with this effect.' },
 
     // Só com participante (não na consulta). O código é o que permite pedir
     // que os dados sejam apagados — e só aparecia no agradecimento final.
@@ -10432,13 +11913,158 @@ var MANUAL = [
       mostrar: function () { return !participante.membros && !participante.importadoDe; } }
 ];
 
-// Uma única fonte para as dimensões do modal, para o desenho e a deteção
-// de cliques nunca divergirem.
+// ===========================================================================
+// O GUIDE COMO JANELA (pedido do Ângelo, 23/Dez)
+// ===========================================================================
+// «preciso que comeces a pensar numa nova ui para o modal do guide que vá mais ao
+// encontro das últimas alterações visuais e estruturais feitas»; vista a imagem,
+// «Sim podes avançar». Até aí era um cartão branco ao meio do ecrã, por cima de
+// um véu escuro, com o nome «Pragmatipo» em grande, um ✕ redondo e as categorias
+// num acordeão. Passa a ser mais uma janela:
+// - abre por baixo da barra de navegação e vai até 10 acima da barra de baixo, ao
+//   meio do ecrã, entre as janelas dos lados. Sem véu: o resto continua à vista,
+//   parado (com ele aberto, um clique fora só o fecha, como nos menus);
+// - com as medidas das janelas (10 de padding, cantos de 16, caixas de 30, letra
+//   de 10.5 e de 11) e o fundo delas, mas opaco: é para ler, e a folha via-se
+//   por trás do texto;
+// - à esquerda, o índice: as categorias numa pílula vertical, como o F1 / F2 / F3
+//   do menu Frame, uma de cada vez;
+// - à direita, as secções da categoria escolhida: o título a negrito, com o
+//   ícone à esquerda, na caixa que tem na ferramenta (os ícones numa coluna, e
+//   os títulos todos no mesmo sítio, à direita dela; o de um menu, maior); as frases,
+//   cada uma com o seu ponto; os atalhos em teclas cinzentas (o verde é do que
+//   está ligado e do ponteiro por cima); a secção debaixo do ponteiro fica com o
+//   fundo um pouco mais escuro;
+// - sem título e sem ✕: fecha-se no botão Guide, com o Esc ou com um clique fora;
+// - uma categoria pode dizer a que zona do ecrã pertence (`zona`, no MANUAL): essa
+//   zona fica com o contorno verde enquanto a categoria está escolhida.
+// Os textos são os de sempre: só mudam com a aprovação dele.
+// Nunca passa por cima das outras janelas (pedido do Ângelo, 23/Dez, à noite: «a
+// altura mínima do guide tem que ser igual à altura mínima das outras janelas tem
+// que ser possível fazer scroll nos tópicos principais a largura mínima também se
+// tem que igualar à largura disponível. está a fazer sobreposições»): ver
+// getModalBounds.
+var LARGURA_DO_GUIDE = 560;
+// Abaixo desta largura, o índice passa para cima das secções, a toda a largura,
+// com três linhas à vista. (Até 23/Dez à noite era a largura mínima do Guide, que
+// num ecrã estreito passava por cima das janelas dos lados.)
+var LARGURA_DO_GUIDE_AO_LADO = 420, LINHAS_DO_INDICE_POR_CIMA = 3;
+var CINZA_DA_SECCAO_APONTADA = 243;   // o fundo da secção debaixo do ponteiro (o da janela é 249)
+var LARGURA_DO_INDICE = LARGURA_DAS_JANELAS - 2 * MARGEM_DOS_MODULOS;   // 110: o que cabe dentro de uma janela
+
+// Um bloco do MANUAL aparece? A secção do toque só em aparelhos tácteis, a dos
+// dados só com participante, e o que tiver a sua condição (`mostrar`).
+function blocoDoGuideAVista(b) {
+    if (b.tactil && !ecraTatil) return false;
+    if (b.participante && !participante) return false;
+    if (b.mostrar && !b.mostrar()) return false;
+    return true;
+}
+
+// As categorias que aparecem no índice, pela ordem do MANUAL.
+function categoriasDoGuide() {
+    return MANUAL.filter(function (b) { return b.t === 'cat' && blocoDoGuideAVista(b); });
+}
+
+// A categoria aberta: a escolhida no índice ou, sem escolha (ao abrir) ou se ela
+// deixou de aparecer, a primeira.
+function categoriaAbertaDoGuide(cats) {
+    for (var i = 0; i < cats.length; i++) if (cats[i].s === categoriaDoGuide) return cats[i];
+    return cats[0] || null;
+}
+
+// Uma única fonte para as dimensões do Guide, para o desenho, os cliques e o
+// toque nunca divergirem: a janela (x0…x1, y0…y1), o índice (a pílula, com uma
+// linha de 30 por categoria) e a área das secções, que rola. À direita dela ficam
+// 4 para a barra fina e 10 até ao texto, haja ou não barra, para as linhas não
+// mudarem de sítio quando ela aparece.
+// - De largura, tem o lugar que há ao meio do ecrã, a 10 das janelas dos lados,
+//   como a barra de navegação e a de baixo (no mínimo, os 170 da de navegação,
+//   que cabem sempre: ver janelasQueSaem), até 560. Abaixo de 420, o índice passa
+//   para cima das secções (`porCima`), a toda a largura, com três linhas à vista.
+// - De altura, vai até 10 acima da barra de baixo e encolhe com o ecrã, como as
+//   outras janelas, até ao mínimo delas: num ecrã de 230 px (ver
+//   alturaParaAsJanelas) fica com 90, a altura mínima da janela dos módulos, e
+//   num mais baixo fica como aos 230, cortada pelo ecrã; a barra de baixo, que
+//   já não cabe por baixo dela, sai (ver barraDeBaixoAVista).
+// - O índice, quando não cabe todo, rola com a roda ou com um dedo, e uma barra
+//   fina à direita dele diz que há mais, como nas outras janelas (ver
+//   rolagemDoIndiceDoGuide).
+// (Até 23/Dez à noite não encolhia abaixo de 420 de largura nem da altura do
+// índice, e ficava a meio do ecrã com a largura do intervalo entre as janelas,
+// mesmo quando elas não deixavam o mesmo de cada lado: passava por cima das
+// janelas dos lados e da barra de baixo.)
+// Por cima da página dos projectos (ver abrirGuideNaPagina) fica no mesmo sítio.
 function getModalBounds() {
-    var w = min(640 * globalScale, width * 0.92);
-    var h = min(760 * globalScale, height * 0.88);
-    // headerH aqui para o desenho e a deteção de cliques usarem o mesmo valor
-    return { w: w, h: h, x: width / 2, y: height / 2, headerH: 84 * globalScale };
+    var g = globalScale, M = MARGEM_DA_JANELA * g, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g;
+    var cats = categoriasDoGuide(), meio = width / 2, barra = 4 * g;
+    var y0 = topBarHeight + M, y1 = alturaParaAsJanelas() - alturaDaBarraDeBaixo() - M;
+    // Até onde pode ir de cada lado do meio: a 10 das janelas dos lados (na página
+    // dos projectos, das bordas), como a barra de navegação.
+    var meia = guideNaPagina ? meio - M
+                             : Math.min(meio - (direitaDasJanelasDaEsquerda() + M), esquerdaDaColunaDaDireita() - M - meio);
+    var w = Math.max(LARGURA_DA_NAVEGACAO * g, Math.min(2 * meia, LARGURA_DO_GUIDE * g));
+    var x0 = meio - w / 2, x1 = x0 + w;
+    var total = cats.length * caixa, dentro = y1 - y0 - 2 * m;
+    var porCima = w < LARGURA_DO_GUIDE_AO_LADO * g - 1e-6;
+    var indice = { x: x0 + m, y: y0 + m, linha: caixa, total: total, porCima: porCima };
+    if (porCima) {
+        // Por cima das secções: até três linhas, e menos se as secções ficassem
+        // com menos de duas (uma, no mínimo).
+        indice.w = w - 2 * m;
+        indice.h = Math.min(total, Math.max(caixa, Math.min(LINHAS_DO_INDICE_POR_CIMA * caixa, dentro - m - 2 * caixa)));
+    } else {
+        indice.w = LARGURA_DO_INDICE * g;
+        indice.h = Math.min(total, dentro);
+    }
+    indice.maxRolagem = Math.max(0, total - indice.h);
+    rolagemDoIndiceDoGuide = Math.max(0, Math.min(indice.maxRolagem / g, rolagemDoIndiceDoGuide));
+    indice.rolagem = rolagemDoIndiceDoGuide * g;
+    var area = { x0: porCima ? x0 + m : indice.x + indice.w + m, y0: porCima ? indice.y + indice.h + m : y0 + m,
+                 x1: x1 - m - barra - m, y1: y1 - m };
+    return { x0: x0, y0: y0, x1: x1, y1: y1, w: w, h: y1 - y0, cats: cats, indice: indice, area: area, barra: barra };
+}
+
+// A roda do rato (ou um dedo a arrastar) por cima do índice rola-o, se ele não
+// couber todo; `dy` em píxeis do ecrã, e (x, y) o ponto onde está o ponteiro ou
+// onde o dedo pousou. Devolve se a roda é dele: se não for, é das secções.
+function rolarIndiceDoGuide(dy, x, y) {
+    var ix = getModalBounds().indice;
+    if (!(ix.maxRolagem > 0) || x < ix.x || x > ix.x + ix.w || y < ix.y || y > ix.y + ix.h) return false;
+    rolagemDoIndiceDoGuide = Math.max(0, Math.min(ix.maxRolagem, ix.rolagem + dy)) / globalScale;
+    return true;
+}
+
+// A categoria escolhida fica à vista no índice quando ela muda (um clique numa
+// linha meio cortada mostra-a inteira) ou quando a altura dele muda (a janela do
+// browser mudou de tamanho). Entre uma coisa e outra, a rolagem é de quem rola.
+// Devolve se mexeu na rolagem.
+var chaveDoIndiceDoGuide = '';
+function escolhidaAVistaNoIndice(b, cat) {
+    var ix = b.indice, k = b.cats.indexOf(cat);
+    var chave = (cat ? cat.s : '') + '|' + Math.round(ix.h) + '|' + b.cats.length;
+    if (chave === chaveDoIndiceDoGuide) return false;
+    chaveDoIndiceDoGuide = chave;
+    if (k < 0 || !(ix.maxRolagem > 0)) return false;
+    var cimo = k * ix.linha, antes = rolagemDoIndiceDoGuide;
+    if (cimo < ix.rolagem) rolagemDoIndiceDoGuide = cimo / globalScale;
+    else if (cimo + ix.linha > ix.rolagem + ix.h) rolagemDoIndiceDoGuide = (cimo + ix.linha - ix.h) / globalScale;
+    return rolagemDoIndiceDoGuide !== antes;
+}
+
+// Recorta o que se desenhar a seguir a uma caixa de cantos redondos (entre um
+// drawingContext.save() e um restore()).
+function recortarACaixaRedonda(x, y, w, h, r) {
+    var c = drawingContext;
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+    c.clip();
 }
 
 // Parte uma frase em linhas que caibam na largura dada
@@ -10461,9 +12087,9 @@ function wrapText(str, maxW) {
 
 // O botão do código, no Guide (Your data; pedido do Ângelo, 11/Nov/2026): uma
 // caixa com duas partes, o código e o ícone de copiar. A parte do ícone é como
-// um botão da barra de ferramentas: o copy.svg a 20, cinzento 80 (40 ao
-// passar), num quadrado de 34 de largura, cinzento-claro 249 (235 ao passar).
-// Passar em qualquer parte realça o contorno do botão todo; no ícone, a parte
+// uma caixa das janelas: o copy.svg a 18, cinzento 80 (40 ao passar), num
+// quadrado de 30, cinzento-claro 249 (235 ao passar; até 23/Dez, 20 em 34, e o
+// código a 13). Passar em qualquer parte põe o contorno do botão todo a verde; no ícone, a parte
 // dele fica também cinzenta. Um clique em qualquer das partes copia; ao copiar, um
 // visto verde no lugar do ícone, durante um instante — sem texto novo. O
 // clique é tratado no mousePressed, como os outros botões do Guide
@@ -10472,57 +12098,53 @@ var codigoCopiado = { valor: '', ate: 0 };   // o último código copiado, e at�
 
 function medidasBotaoCodigo(codigo) {
     var g = globalScale;
-    push(); textSize(13 * g); textStyle(BOLD);
+    push(); textSize(11 * g); textStyle(BOLD);
     var wCodigo = textWidth(codigo);
     pop();
-    var pad = 10 * g, celula = 34 * g;
-    return { pad: pad, wCodigo: wCodigo, celula: celula, w: pad * 2 + wCodigo + celula, h: 30 * g };
+    var pad = MARGEM_DOS_MODULOS * g, celula = CAIXA_DAS_JANELAS * g;
+    return { pad: pad, wCodigo: wCodigo, celula: celula, w: pad * 2 + wCodigo + celula, h: CAIXA_DAS_JANELAS * g };
 }
 
 function desenharBotaoCodigo(codigo, x0, yLinha, areaTop, areaH) {
     var g = globalScale, m = medidasBotaoCodigo(codigo);
-    var y0 = yLinha + 7.5 * g - m.h / 2, xDiv = x0 + m.pad * 2 + m.wCodigo, raio = 6 * g;
-    var naLinha = mouseY > y0 && mouseY < y0 + m.h && mouseY > areaTop && mouseY < areaTop + areaH;
+    var y0 = yLinha + 8 * g - m.h / 2, xDiv = x0 + m.pad * 2 + m.wCodigo, raio = CANTO_DAS_CAIXAS * g;
+    var naLinha = pairaLivre() && mouseY > y0 && mouseY < y0 + m.h && mouseY > areaTop && mouseY < areaTop + areaH;
     var sobreCodigo = naLinha && mouseX > x0 && mouseX < xDiv;
     var sobreIcone = naLinha && mouseX >= xDiv && mouseX < x0 + m.w;
     var copiado = codigoCopiado.valor === codigo && millis() < codigoCopiado.ate;
     push();
     rectMode(CORNER); noStroke();
     fill(255); rect(x0, y0, m.w, m.h, raio);
-    // A parte do ícone, como os botões da barra: cinzento-claro, mais escuro
+    // A parte do ícone, como as caixas das janelas: cinzento-claro, mais escuro
     // ao passar, verde-claro depois de copiar.
-    fill(copiado ? color(236, 250, 236) : (sobreIcone ? 235 : 249));
+    fill(copiado ? color(236, 250, 236) : (sobreIcone ? CINZA_AO_PASSAR : 249));
     rect(xDiv, y0, m.celula, m.h, 0, raio, raio, 0);
-    // A divisória e o contorno, por cima. O contorno realça ao passar em
-    // qualquer das partes.
-    stroke(225); strokeWeight(0.75);
+    // A divisória e o contorno, por cima. O contorno fica verde ao passar em
+    // qualquer das partes, como nas pílulas.
+    stroke(238); strokeWeight(0.75);
     line(xDiv, y0, xDiv, y0 + m.h);
     noFill();
-    if (sobreCodigo || sobreIcone) { stroke(0, 150, 0); strokeWeight(1.2); } else { stroke(215); strokeWeight(0.75); }
+    stroke(sobreCodigo || sobreIcone ? color(0, 200, 0) : color(238)); strokeWeight(0.75);
     rect(x0, y0, m.w, m.h, raio);
     // O código.
-    noStroke(); fill(50); textSize(13 * g); textStyle(BOLD); textAlign(LEFT, CENTER);
+    noStroke(); fill(40); textSize(11 * g); textStyle(BOLD); textAlign(LEFT, CENTER);
     text(codigo, x0 + m.pad, y0 + m.h / 2);
     textStyle(NORMAL);
     // O ícone, ou o visto.
-    var cx = xDiv + m.celula / 2, cy = y0 + m.h / 2;
+    var cx = xDiv + m.celula / 2, cy = y0 + m.h / 2, lado = ICONE_DAS_JANELAS * g;
     if (copiado) {
         // O check da Phosphor (escolha do Ângelo, 30/Nov), do tamanho do ícone
         // de copiar; sem o ficheiro, o visto desenhado de antes.
-        if (!desenharIconeDaPasta(toolIcons.visto, cx, cy, 20 * g, color(0, 170, 0))) {
+        if (!desenharIconeDaPasta(toolIcons.visto, cx, cy, lado, color(0, 170, 0))) {
             stroke(0, 170, 0); strokeWeight(1.6 * g); noFill();
             line(cx - 5 * g, cy, cx - 1.5 * g, cy + 3.5 * g);
             line(cx - 1.5 * g, cy + 3.5 * g, cx + 5 * g, cy - 3.5 * g);
         }
-    } else if (toolIcons.copiar && toolIcons.copiar.width > 1) {
-        imageMode(CENTER);
-        tint(sobreIcone ? 40 : 80);
-        image(toolIcons.copiar, cx, cy, 20 * g, 20 * g);
-    } else {
+    } else if (!desenharIconeDaPasta(toolIcons.copiar, cx, cy, lado, color(sobreIcone ? 40 : 80))) {
         // Se o SVG não carregar: duas folhas sobrepostas, à mão.
         stroke(sobreIcone ? 40 : 80); strokeWeight(1.25 * g); noFill(); rectMode(CENTER);
         rect(cx + 2 * g, cy + 2 * g, 10 * g, 11 * g, 1.5 * g);
-        fill(sobreIcone ? 235 : 249); rect(cx - 2 * g, cy - 2 * g, 10 * g, 11 * g, 1.5 * g);
+        fill(sobreIcone ? CINZA_AO_PASSAR : 249); rect(cx - 2 * g, cy - 2 * g, 10 * g, 11 * g, 1.5 * g);
     }
     pop();
     modalBotoes.push({ acao: 'copiar', valor: codigo, x0: x0, x1: x0 + m.w, y0: y0, y1: y0 + m.h });
@@ -10553,192 +12175,219 @@ function copiarCodigo(valor) {
     pelaCaixa();
 }
 
-// Um clique com o Guide aberto: o ✕, um botão do Your data, o cabeçalho de uma
-// categoria, ou fora dele, que o fecha. Também por cima da página dos
-// projectos (ver abrirGuideNaPagina).
+// Um clique com o Guide aberto: uma categoria do índice, um botão do Your data
+// ou, fora da janela, o que o fecha (também no botão Guide, que assim o abre e
+// fecha). Também por cima da página dos projectos (ver abrirGuideNaPagina).
 function cliqueNoGuide() {
     var b = getModalBounds();
     // Por cima da prancheta, o 2.º clique de um duplo clique que o fecha não
-    // pousa nada (ver fechouUmaVista). Na paleta, na barra de cima e na lista,
+    // pousa nada (ver fechouUmaVista). Na barra de navegação e nas janelas,
     // faz o que esse sítio faz, como sempre.
     function fechar() {
         showShortcutsModal = false; suppressDrawUntilRelease = true; cliqueFechouSobreposicao = true;
-        if (mouseX > sidebarWidth && mouseY > topBarHeight) fechouUmaVista(mouseX, mouseY);
+        if (!sobreBarraDeCima() && !sobreJanelasEm(mouseX, mouseY)) fechouUmaVista(mouseX, mouseY);
     }
 
-    // Botão fechar
-    var closeX = b.x + b.w / 2 - 30 * globalScale;
-    var closeY = b.y - b.h / 2 + 30 * globalScale;
-    if (dist(mouseX, mouseY, closeX, closeY) < 18 * globalScale) { fechar(); return; }
+    // Fora da janela: fecha.
+    if (mouseX < b.x0 || mouseX > b.x1 || mouseY < b.y0 || mouseY > b.y1) { fechar(); return; }
+    suppressDrawUntilRelease = true;
 
-    // Clique num cabeçalho de categoria: abre/fecha o acordeão.
-    // Só conta dentro da área de conteúdo (títulos fora dela estão
-    // recortados e não devem responder).
-    var areaTop = (b.y - b.h / 2) + b.headerH;
-    var areaBot = (b.y + b.h / 2) - 14 * globalScale;
+    // Uma categoria do índice: mostra as secções dela, do princípio.
+    for (var ci = 0; ci < guideIndice.length; ci++) {
+        var c = guideIndice[ci];
+        if (mouseX > c.x0 && mouseX < c.x1 && mouseY >= c.y0 && mouseY <= c.y1) {
+            if (categoriaAbertaDoGuide(b.cats) !== c.cat) { categoriaDoGuide = c.cat.s; modalScrollY = 0; }
+            chaveDoIndiceDoGuide = '';   // a linha clicada fica inteira à vista (ver escolhidaAVistaNoIndice)
+            return;
+        }
+    }
+
+    // Um botão das secções. Só conta dentro da área à vista (os que rolaram
+    // para fora dela estão recortados e não devem responder).
+    var a = b.area;
+    if (mouseY < a.y0 || mouseY > a.y1) return;
     for (var bi = 0; bi < modalBotoes.length; bi++) {
         var mb = modalBotoes[bi];
-        if (mouseX > mb.x0 && mouseX < mb.x1 && mouseY > mb.y0 && mouseY < mb.y1 &&
-            mouseY > areaTop && mouseY < areaBot) {
-            suppressDrawUntilRelease = true;
+        if (mouseX > mb.x0 && mouseX < mb.x1 && mouseY > mb.y0 && mouseY < mb.y1) {
             if (mb.acao === 'dividir') pedirParaDividir();
             else if (mb.acao === 'sozinho') continuarSozinho();
             else if (mb.acao === 'copiar') copiarCodigo(mb.valor);
             return;
         }
     }
-    for (var ci = 0; ci < modalCatAreas.length; ci++) {
-        var a = modalCatAreas[ci];
-        var meio = (a.y0 + a.y1) / 2;
-        if (mouseY >= a.y0 && mouseY <= a.y1 && meio > areaTop && meio < areaBot &&
-            mouseX > b.x - b.w / 2 && mouseX < b.x + b.w / 2) {
-            categoriasAbertas[a.nome] = !categoriasAbertas[a.nome];
-            return;
-        }
-    }
-
-    // Clique fora do painel: fecha
-    if (mouseX < b.x - b.w / 2 || mouseX > b.x + b.w / 2 || mouseY < b.y - b.h / 2 || mouseY > b.y + b.h / 2) fechar();
 }
 
+// A zona do ecrã de que a categoria aberta fala, com o contorno verde das
+// janelas ao passar. Desenha-se antes da janela do Guide, que numa janela
+// estreita pode ficar encostada a ela. Na página dos projectos não há zonas.
+function desenharZonaDoGuide(cat) {
+    if (!cat || !cat.zona || guideNaPagina) return;
+    var zonas = typeof cat.zona === 'string' ? [cat.zona] : cat.zona, g = globalScale;
+    push();
+    rectMode(CORNERS); noFill(); stroke(0, 200, 0); strokeWeight(1);
+    zonas.forEach(function (z) {
+        var r = null;
+        if (z === 'ferramentas') r = getJanelaDasFerramentas();
+        else if (z === 'modulos') r = janelasQueSaem() < 1 ? getJanelaDosModulos() : null;
+        else if (z === 'letras') r = getJanelaDasLetras();
+        else if (z === 'navegacao') r = getBarraDeNavegacao();
+        else if (z === 'barraDeBaixo') r = barraDeBaixoAVista() ? getBarraDeBaixo() : null;
+        if (r) rect(r.x0, r.y0, r.x1, r.y1, CANTO_DAS_JANELAS * g);
+    });
+    pop();
+}
+
+// O Guide (ver O GUIDE COMO JANELA). Desenha-se no fim de tudo, com o ponteiro
+// a sério: o resto do frame desenha-se sem ele, para nada reagir por baixo (ver
+// draw).
 function drawShortcutsModal() {
     if (!showShortcutsModal) return;
 
+    var b = getModalBounds(), g = globalScale, m = MARGEM_DOS_MODULOS * g, caixa = CAIXA_DAS_JANELAS * g;
+    var margem = MARGEM_DAS_PILULAS * g, canto = CANTO_DAS_CAIXAS * g;
+    var cat = categoriaAbertaDoGuide(b.cats);
+    if (escolhidaAVistaNoIndice(b, cat)) b = getModalBounds();
+    var paira = pairaLivre();
+
     push();
-    rectMode(CORNER); fill(0, 160); noStroke(); rect(0, 0, width, height);
+    desenharZonaDoGuide(cat);
 
-    var b = getModalBounds();
-    var left = b.x - b.w / 2, top = b.y - b.h / 2;
-    var headerH = b.headerH;
-    var padX = 32 * globalScale;
+    rectMode(CORNERS); fill(249); stroke(238); strokeWeight(0.75);
+    rect(b.x0, b.y0, b.x1, b.y1, CANTO_DAS_JANELAS * g);
 
-    rectMode(CENTER);
-    fill(255); stroke(238); strokeWeight(0.75);
-    rect(b.x, b.y, b.w, b.h, 16 * globalScale);
+    // --- O ÍNDICE: as categorias, numa pílula vertical. A escolhida a verde,
+    // numa parte branca; a apontada a cinzento, com o contorno verde na pílula.
+    // As palavras encolhem por igual se a mais comprida não couber. Quando não
+    // cabe todo (num ecrã baixo, ou por cima das secções: ver getModalBounds),
+    // rola: as linhas recortam-se à pílula, e uma barra fina à direita dela diz
+    // onde se está e que há mais, como nas outras janelas.
+    var ix = b.indice, apontada = false;
+    var sobreOIndice = paira && mouseX > ix.x && mouseX < ix.x + ix.w && mouseY >= ix.y && mouseY < ix.y + ix.h;
+    rectMode(CORNER); fill(249); noStroke();
+    rect(ix.x, ix.y, ix.w, ix.h, canto);
+    textSize(10.5 * g); textStyle(NORMAL);
+    var escalaDoTexto = 1;
+    b.cats.forEach(function (c) { escalaDoTexto = Math.min(escalaDoTexto, (ix.w - 2 * margem) / Math.max(1, textWidth(c.s))); });
+    guideIndice = [];
+    drawingContext.save();
+    recortarACaixaRedonda(ix.x, ix.y, ix.w, ix.h, canto);
+    b.cats.forEach(function (c, k) {
+        var y = ix.y + k * ix.linha - ix.rolagem, escolhida = c === cat;
+        if (y + ix.linha <= ix.y || y >= ix.y + ix.h) return;   // rolou para fora da vista
+        var sobre = sobreOIndice && mouseY >= y && mouseY < y + ix.linha;
+        if (sobre) apontada = true;
+        if (escolhida || sobre) {
+            if (escolhida) { fill(255); stroke(238); strokeWeight(0.75); }
+            else { fill(CINZA_AO_PASSAR); noStroke(); }
+            rect(ix.x + 2 * g, y + 2 * g, ix.w - 4 * g, ix.linha - 4 * g, 4 * g);
+        }
+        if (k > 0) { stroke(238); strokeWeight(0.75); line(ix.x + margem, y, ix.x + ix.w - margem, y); }
+        noStroke(); fill(escolhida ? color(0, 200, 0) : color(120));
+        textAlign(LEFT, CENTER); textSize(10.5 * g * escalaDoTexto);
+        text(c.s, ix.x + margem, y + ix.linha / 2);
+        // Para os cliques, só a parte da linha que está à vista.
+        guideIndice.push({ cat: c, x0: ix.x, x1: ix.x + ix.w, y0: Math.max(y, ix.y), y1: Math.min(y + ix.linha, ix.y + ix.h) });
+    });
+    drawingContext.restore();
+    noFill(); stroke(apontada ? color(0, 200, 0) : color(238)); strokeWeight(0.75);
+    rect(ix.x, ix.y, ix.w, ix.h, canto);
+    if (ix.maxRolagem > 0) {
+        var yi0 = ix.y + ix.h * (ix.rolagem / ix.total), yi1 = yi0 + ix.h * (ix.h / ix.total);
+        rectMode(CORNERS); noStroke(); fill(210);
+        rect(ix.x + ix.w + 1.25 * g, yi0, ix.x + ix.w + 3.25 * g, yi1, 1 * g);
+    }
 
-    // --- CONTEÚDO (recortado à área visível e deslocado pelo scroll) ---
-    var areaTop = top + headerH;
-    var areaH = b.h - headerH - 14 * globalScale;
-    var colW = b.w - padX * 2;
+    // --- AS SECÇÕES da categoria aberta (recortadas à área e deslocadas pela rolagem).
+    var a = b.area, largura = a.x1 - a.x0, altura = a.y1 - a.y0;
+
+    // A secção debaixo do ponteiro fica com o fundo um pouco mais escuro (pedido
+    // do Ângelo, 23/Dez: «gostava que houvesse um hover ou seja que o back ground
+    // ficasse com um cinza ligeiramente mais escuro»; em cada secção do texto).
+    // Uma caixa a 6 do que a secção tem, com o canto das caixas mais esses 6, por
+    // baixo do texto. Os sítios das secções são os do desenho anterior (ver
+    // guideSeccoes): só se sabem depois de as desenhar.
+    var folga = 6 * g;
+    if (paira && cat && guideSeccoes.cat === cat.s && mouseX > a.x0 - folga && mouseX < a.x1 + folga &&
+        mouseY > a.y0 && mouseY < a.y1) {
+        for (var s = 0; s < guideSeccoes.lista.length; s++) {
+            var cimo = a.y0 + guideSeccoes.lista[s].y0 - modalScrollY, fundo = a.y0 + guideSeccoes.lista[s].y1 - modalScrollY;
+            if (mouseY < cimo - m || mouseY >= fundo + m) continue;   // até às linhas que a separam das outras
+            drawingContext.save();
+            drawingContext.beginPath();
+            drawingContext.rect(a.x0 - folga - 1, a.y0 - folga, largura + 2 * folga + 2, altura + 2 * folga);
+            drawingContext.clip();
+            rectMode(CORNERS); noStroke(); fill(CINZA_DA_SECCAO_APONTADA);
+            rect(a.x0 - folga, cimo - folga, a.x1 + folga, fundo + folga, canto + folga);
+            drawingContext.restore();
+            break;
+        }
+    }
 
     drawingContext.save();
     drawingContext.beginPath();
-    drawingContext.rect(left, areaTop, b.w, areaH);
+    drawingContext.rect(a.x0 - 1, a.y0, largura + 2, altura);
     drawingContext.clip();
 
-    noStroke();
-    rectMode(CORNER);
-    imageMode(CORNER);
-    var y = areaTop + 8 * globalScale - modalScrollY;
-
-    // Coluna reservada aos ícones, à esquerda. O texto alinha todo a seguir,
-    // mesmo nas secções sem ícone, para a lista não ficar aos degraus.
-    var iconCol = 34 * globalScale;
-    var textX = left + padX + iconCol;
-    var textW = colW - iconCol;
-
-    // Acordeão: cada categoria é um cabeçalho clicável; o conteúdo só desenha
-    // quando a categoria está aberta. As áreas de clique são registadas em
-    // coordenadas de ecrã para o mousePressed as poder testar.
-    modalCatAreas = [];
     modalBotoes = [];
-    var categoriaAberta = false;
-    var primeiraCat = true;   // o primeiro cabeçalho desenhado (a secção do toque pode não estar)
+    var y = a.y0 - modalScrollY;
+    var naCategoria = false, primeira = true, anterior = '';
+    // Os ícones ficam numa coluna à esquerda, alinhados uns pelos outros, e os
+    // títulos e o texto começam todos à direita dela (pedido do Ângelo, 23/Dez:
+    // «agora temos os ícones desalinhados, por isso se calhar punha os ícones à
+    // esquerda, como tínhamos anteriormente»; nessa manhã, cada um a seguir ao
+    // seu título). A coluna fica sempre lá, também nas categorias sem ícones:
+    // «quero que os pontos que estão a negrito comecem sempre na mesma posição»
+    // (23/Dez, à tarde; nessa tarde, sem ícones o texto começava na borda).
+    var xt = a.x0 + caixa + m;
+    var recuo = 10 * g;        // do ponto de cada frase ao texto dela
+    var fundoDosIcones = -Infinity;   // até onde descem os ícones da secção (dois, um por cima do outro)
+    var seccoes = [];                 // onde começa e acaba cada secção, a contar do cimo do texto (ver guideSeccoes)
 
     for (var i = 0; i < MANUAL.length; i++) {
         var bloco = MANUAL[i];
-        // A secção do toque só aparece em aparelhos tácteis: no computador o
-        // manual fica como estava.
-        if (bloco.tactil && !ecraTatil) continue;
-        if (bloco.participante && !participante) continue;
-        if (bloco.mostrar && !bloco.mostrar()) continue;
+        if (!blocoDoGuideAVista(bloco)) continue;
+        if (bloco.t === 'cat') { naCategoria = bloco === cat; continue; }
+        if (!naCategoria) continue;
 
-        if (bloco.t === 'cat') {
-            var aberta = !!categoriasAbertas[bloco.s];
-            categoriaAberta = aberta;
-
-            y += (primeiraCat ? 4 : 16) * globalScale;
-            primeiraCat = false;
-            var linhaTopo = y;
-            var alturaCab = 42 * globalScale;
-
-            // Realce ao passar o rato (só na área visível)
-            var hoverCab = (mouseX > left + padX && mouseX < left + b.w - padX &&
-                            mouseY > y && mouseY < y + alturaCab &&
-                            mouseY > areaTop && mouseY < areaTop + areaH);
-            if (hoverCab) {
-                push(); rectMode(CORNER); noStroke(); fill(0, 0, 0, 8);
-                rect(left + padX - 6 * globalScale, y, colW + 12 * globalScale, alturaCab, 6 * globalScale);
-                pop();
+        if (bloco.t === 'h') {
+            // Entre duas secções, uma linha fina, a 10 de cada uma.
+            y = max(y, fundoDosIcones);
+            if (seccoes.length) seccoes[seccoes.length - 1].y1 = y + modalScrollY - a.y0;
+            if (!primeira) {
+                y += m;
+                stroke(232); strokeWeight(0.75); line(a.x0, y, a.x1, y);
+                y += m;
             }
-
-            // Seta ▸ (fechada) / ▾ (aberta): o caret-right e o caret-down da
-            // Phosphor (escolha do Ângelo, 30/Nov), a preto como o nome; sem
-            // os ficheiros, os caracteres de antes.
-            push();
-            fill(0); textAlign(LEFT, CENTER); textStyle(BOLD);
-            textSize(13 * globalScale);
-            if (!desenharIconeDaPasta(aberta ? toolIcons.setaBaixo : toolIcons.setaDireita,
-                                      left + padX + 6 * globalScale, y + alturaCab / 2, 14 * globalScale, color(0))) {
-                text(aberta ? '▾' : '▸', left + padX, y + alturaCab / 2);
-            }
-            // Rótulo da categoria
-            textSize(17 * globalScale);
-            text(bloco.s, left + padX + 22 * globalScale, y + alturaCab / 2);
-            textStyle(NORMAL);
-            pop();
-
-            // Regista a zona clicável desta categoria
-            modalCatAreas.push({ nome: bloco.s, y0: linhaTopo, y1: linhaTopo + alturaCab });
-
-            y += alturaCab;
-
-            // Régua fina por baixo do cabeçalho
-            stroke(238); strokeWeight(0.75);
-            line(left + padX, y, left + b.w - padX, y);
-            noStroke();
-            y += 6 * globalScale;
-
-        } else if (!categoriaAberta) {
-            // Categoria fechada: salta o conteúdo sem o desenhar nem contar altura
-            continue;
-
-        } else if (bloco.t === 'h') {
-            y += (i === 0 ? 6 : 18) * globalScale;
-
-            // Ícone(s) da barra de ferramentas, para criar a associação visual.
-            // Quando são dois (simetria V e H), ficam empilhados na vertical.
+            primeira = false;
+            seccoes.push({ y0: y + modalScrollY - a.y0, y1: y + modalScrollY - a.y0 });
             var icones = bloco.ic ? ((typeof bloco.ic === 'string') ? [bloco.ic] : bloco.ic) : [];
-            var empilhados = icones.length > 1;
-
-            if (icones.length) {
-                push();
-                if (bloco.perigo) tint(255, 60, 60); else tint(30);
-                if (empilhados) {
-                    for (var q = 0; q < icones.length && q < 2; q++) {
-                        var im2 = toolIcons[icones[q]];
-                        if (im2) image(im2, left + padX,
-                                       y - 3 * globalScale + q * 22 * globalScale,
-                                       19 * globalScale, 19 * globalScale);
-                    }
-                } else {
-                    var im = toolIcons[icones[0]];
-                    if (im) image(im, left + padX, y - 3 * globalScale, 19 * globalScale, 19 * globalScale);
-                }
-                pop();
+            noStroke(); fill(40); textAlign(LEFT, CENTER); textStyle(BOLD);
+            // O ícone (ou os dois, um por cima do outro) na caixa que tem na
+            // ferramenta, à esquerda do título, para se reconhecer. O título de um
+            // menu (Export), de que as secções seguintes são as opções, é maior
+            // (pedido do Ângelo, 23/Dez, sobre o «Clear ▾» de então: «Precisamos
+            // de destacar mais este clear. Ou identar tudo o que está para baixo,
+            // ou então aumentar ligeiramente aqui a escala») e fica no sítio dos
+            // outros títulos, com o seu ícone, se o tiver.
+            var alturaDoTitulo = icones.length ? caixa : (bloco.menu ? 24 : 20) * g;
+            textSize((bloco.menu ? 13 : 11) * g);
+            text(bloco.s, xt, y + alturaDoTitulo / 2);
+            for (var q = 0; q < icones.length; q++) {
+                var yi = y + q * (caixa + 4 * g);
+                rectMode(CORNER); fill(249); stroke(238); strokeWeight(0.75);
+                rect(a.x0, yi, caixa, caixa, canto);
+                noStroke();
+                desenharIconeDaPasta(toolIcons[icones[q]], a.x0 + caixa / 2, yi + caixa / 2, ICONE_DAS_JANELAS * g,
+                                     bloco.perigo ? color(255, 60, 60) : color(80));
             }
-
-            fill(0); textAlign(LEFT, TOP);
-            textSize(14.5 * globalScale); textStyle(BOLD);
-            text(bloco.s, textX, y);
-            // O texto avança sempre igual: os ícones ficam numa coluna à
-            // esquerda, por isso o segundo ícone empilhado não colide com nada.
-            y += 23 * globalScale;
+            fundoDosIcones = y + max(1, icones.length) * (caixa + 4 * g) - 4 * g - (icones.length ? 0 : caixa);
+            y += alturaDoTitulo;
             textStyle(NORMAL);
 
         } else if (bloco.t === 'li') {
-            textSize(13 * globalScale); textStyle(NORMAL);
+            textSize(11 * g); textStyle(NORMAL);
             var textoLi = typeof bloco.s === 'function' ? bloco.s() : bloco.s;
+            y += 4 * g;
             // Um código dentro de um botão (Your data): o código sai do texto e
             // fica no lugar dele uma palavra de espaços que não partem (\u00A0),
             // da largura do botão; o botão é desenhado por cima. O código é
@@ -10746,103 +12395,72 @@ function drawShortcutsModal() {
             // não tocar nas linhas vizinhas.
             var codigoLi = bloco.copiar ? bloco.copiar() : '';
             if (codigoLi && textoLi.indexOf(codigoLi) === 0) {
-                var nEspacos = ceil((medidasBotaoCodigo(codigoLi).w + 4 * globalScale) / max(1, textWidth('\u00A0')));
+                var nEspacos = ceil((medidasBotaoCodigo(codigoLi).w + 4 * g) / max(1, textWidth('\u00A0')));
                 textoLi = new Array(nEspacos + 1).join('\u00A0') + textoLi.slice(codigoLi.length);
-                y += 8 * globalScale;
+                y += 7 * g;
             } else codigoLi = '';
-            var linhas = wrapText(textoLi, textW - 16 * globalScale);
+            // Cada frase com o seu ponto (pedido do Ângelo, 23/Dez: «faltam os
+            // bullet points»), a cinzento, e o texto recuado.
+            var linhas = wrapText(textoLi, a.x1 - xt - recuo);
             var yPrimeira = y;
-            fill(150); textAlign(LEFT, TOP);
-            text('•', textX, y);
+            noStroke(); textAlign(LEFT, CENTER);
+            fill(150); text('\u2022', xt, y + 8 * g);
             fill(90);
             for (var j = 0; j < linhas.length; j++) {
-                text(linhas[j], textX + 16 * globalScale, y);
-                y += (codigoLi && j === 0 ? 28 : 18) * globalScale;
+                text(linhas[j], xt + recuo, y + 8 * g);
+                y += (codigoLi && j === 0 ? 23 : 16) * g;
             }
-            if (codigoLi) desenharBotaoCodigo(codigoLi, textX + 16 * globalScale, yPrimeira, areaTop, areaH);
-            y += 3 * globalScale;
+            if (codigoLi) desenharBotaoCodigo(codigoLi, xt + recuo, yPrimeira, a.y0, altura);
 
         } else if (bloco.t === 'btn') {
-            y += 10 * globalScale;
-            textSize(13 * globalScale); textStyle(BOLD);
-            var bw = textWidth(bloco.s) + 32 * globalScale, bh = 34 * globalScale;
-            var sobreBtn = mouseX > textX && mouseX < textX + bw && mouseY > y && mouseY < y + bh &&
-                           mouseY > areaTop && mouseY < areaTop + areaH;
-            push(); rectMode(CORNER); fill(sobreBtn ? color(236, 250, 236) : 255);
-            stroke(0, 200, 0); strokeWeight(1);
-            rect(textX, y, bw, bh, 6 * globalScale); pop();
-            noStroke(); fill(0, 170, 0); textAlign(CENTER, CENTER);
-            text(bloco.s, textX + bw / 2, y + bh / 2);
-            textStyle(NORMAL);
-            modalBotoes.push({ acao: bloco.acao, x0: textX, x1: textX + bw, y0: y, y1: y + bh });
-            y += bh + 8 * globalScale;
+            // Um botão, como as caixas das janelas: o contorno verde ao passar.
+            y += m;
+            textSize(11 * g); textStyle(NORMAL);
+            var bw = textWidth(bloco.s) + 2 * m;
+            var sobreBtn = paira && mouseX > xt && mouseX < xt + bw && mouseY > y && mouseY < y + caixa &&
+                           mouseY > a.y0 && mouseY < a.y1;
+            rectMode(CORNER); fill(249); stroke(sobreBtn ? color(0, 200, 0) : color(238)); strokeWeight(0.75);
+            rect(xt, y, bw, caixa, canto);
+            noStroke(); fill(sobreBtn ? 40 : 80); textAlign(CENTER, CENTER);
+            text(bloco.s, xt + bw / 2, y + caixa / 2);
+            modalBotoes.push({ acao: bloco.acao, x0: xt, x1: xt + bw, y0: y, y1: y + caixa });
+            y += caixa;
 
         } else if (bloco.t === 'sc') {
-            // Atalho junto da ferramenta a que pertence, com aspeto de tecla
-            y += 4 * globalScale;
-            textSize(11.5 * globalScale); textStyle(BOLD);
-            var capW = textWidth(bloco.k) + 18 * globalScale;
-            var capH = 20 * globalScale;
-
-            push();
-            rectMode(CORNER);
-            fill(236, 250, 236); stroke(184, 224, 184); strokeWeight(0.75);
-            rect(textX, y, capW, capH, 4 * globalScale);
-            pop();
-
-            noStroke();
-            fill(0, 200, 0); textAlign(CENTER, CENTER);
-            text(bloco.k, textX + capW / 2, y + capH / 2);
-
-            textStyle(NORMAL); textSize(13 * globalScale);
-            fill(90); textAlign(LEFT, CENTER);
-            text(bloco.s, textX + capW + 10 * globalScale, y + capH / 2);
-            y += capH + 7 * globalScale;
+            // Um atalho, junto da ferramenta a que pertence: a tecla numa caixa
+            // e, à direita, o que faz (em mais de uma linha, se não couber).
+            y += (anterior === 'sc' ? 5 : 8) * g;
+            textSize(10.5 * g); textStyle(NORMAL);
+            var capW = textWidth(bloco.k) + 12 * g, capH = 20 * g;
+            rectMode(CORNER); fill(255); stroke(225); strokeWeight(0.75);
+            rect(xt, y, capW, capH, 4 * g);
+            noStroke(); fill(80); textAlign(CENTER, CENTER);
+            text(bloco.k, xt + capW / 2, y + capH / 2);
+            textSize(11 * g); fill(120); textAlign(LEFT, CENTER);
+            var xs = xt + capW + 8 * g, linhasDoAtalho = wrapText(bloco.s, a.x1 - xs);
+            for (var r = 0; r < linhasDoAtalho.length; r++) text(linhasDoAtalho[r], xs, y + capH / 2 + r * 16 * g);
+            y += capH + (linhasDoAtalho.length - 1) * 16 * g;
         }
+        anterior = bloco.t;
     }
 
-    var alturaTotal = (y + modalScrollY) - areaTop + 20 * globalScale;
-    modalMaxScroll = max(0, alturaTotal - areaH);
+    y = max(y, fundoDosIcones);
+    if (seccoes.length) seccoes[seccoes.length - 1].y1 = y + modalScrollY - a.y0;
+    guideSeccoes = { cat: cat ? cat.s : '', lista: seccoes };
+    var alturaTotal = (y + modalScrollY) - a.y0;
+    modalMaxScroll = max(0, alturaTotal - altura);
     modalScrollY = min(modalScrollY, modalMaxScroll);
 
     drawingContext.restore();
 
-    // --- CABEÇALHO (por cima, para o conteúdo passar por baixo) ---
-    noStroke(); rectMode(CORNER);
-    // Cantos de cima arredondados para acompanharem a curva do painel — a
-    // recto, os vértices brancos espreitavam por fora da borda arredondada.
-    fill(255);
-    rect(left + 2, top + 2, b.w - 4, headerH - 2,
-         14 * globalScale, 14 * globalScale, 0, 0);
-    fill(0); textAlign(LEFT, CENTER); textSize(30 * globalScale); textStyle(BOLD);
-    text('Pragmatipo', left + padX, top + headerH / 2 - 11 * globalScale);
-    textStyle(NORMAL); textSize(11 * globalScale); fill(140);
-    text('Guide & keyboard shortcuts', left + padX, top + headerH / 2 + 20 * globalScale);
-    stroke(238); strokeWeight(0.75); line(left + padX, top + headerH, left + b.w - padX, top + headerH);
-    noStroke();
-
-    // --- BARRA DE SCROLL ---
+    // --- A BARRA FINA de quando as secções não cabem, como nas outras janelas.
     if (modalMaxScroll > 0) {
-        var trilhoX = left + b.w - 12 * globalScale;
-        var trilhoH = areaH - 12 * globalScale;
-        var trilhoY = areaTop + 6 * globalScale;
-        fill(238); rectMode(CENTER);
-        rect(trilhoX, trilhoY + trilhoH / 2, 4 * globalScale, trilhoH, 2 * globalScale);
-        var puxadorH = max(30 * globalScale, trilhoH * (areaH / (areaH + modalMaxScroll)));
-        var puxadorY = trilhoY + (trilhoH - puxadorH) * (modalScrollY / modalMaxScroll);
-        fill(180);
-        rect(trilhoX, puxadorY + puxadorH / 2, 4 * globalScale, puxadorH, 2 * globalScale);
+        var xb = b.x1 - m - b.barra;
+        var puxadorH = max(30 * g, altura * (altura / (altura + modalMaxScroll)));
+        rectMode(CORNER); noStroke();
+        fill(238); rect(xb, a.y0, b.barra, altura, b.barra / 2);
+        fill(210); rect(xb, a.y0 + (altura - puxadorH) * (modalScrollY / modalMaxScroll), b.barra, puxadorH, b.barra / 2);
     }
-
-    // --- BOTÃO FECHAR ---
-    rectMode(CENTER);
-    var closeX = left + b.w - 30 * globalScale, closeY = top + 30 * globalScale;
-    var isCloseHovered = dist(mouseX, mouseY, closeX, closeY) < 18 * globalScale;
-    noStroke();
-    fill(isCloseHovered ? color(255, 100, 100) : color(240));
-    circle(closeX, closeY, 28 * globalScale);
-    fill(isCloseHovered ? 255 : 150); textAlign(CENTER, CENTER); textSize(14 * globalScale);
-    text('✕', closeX, closeY + 1 * globalScale);
 
     pop();
 }
@@ -10904,7 +12522,7 @@ function moverSelecao(dx, dy) {
     var agora = millis();
     var novo = agora - ultimoNudge > 800 || !passoDaRajada || ultimoPasso() !== passoDaRajada.passo ||
                !mesmoAspecto(passoDaRajada.selecao, selectedObjects);
-    var antes = novo ? JSON.parse(JSON.stringify(placedObjects)) : null;
+    var antes = novo ? fotografiaDoDesenho() : null;
     if (!deslocarSelecao(dx, dy)) return false;
     if (novo) {
         passoDaRajada = guardarPassoComRecibo(antes);
@@ -10997,8 +12615,8 @@ function centrarSelecao(eixo) {
     else dy = artOffsetY + Math.floor((artH - (lim.maxY - lim.minY + 1)) / 2) - lim.minY;
     if (dx === 0 && dy === 0) return false;
 
-    var antes = JSON.parse(JSON.stringify(placedObjects));
     selectedObjects = sel;
+    var antes = fotografiaDoDesenho();
     if (deslocarSelecao(dx, dy)) {
         fecharPasso(antes);
         ultimoNudge = 0;   // uma seta logo a seguir já é outro passo do histórico
@@ -11012,17 +12630,23 @@ function centrarSelecao(eixo) {
         });
     });
     avisar('The selection cannot be centred: ' +
-           (fora ? 'part of it would fall outside the sheet' : 'two modules would end up on top of each other') + '.');
+           (fora ? 'part of it would fall outside the frame' : 'two modules would end up on top of each other') + '.');
     return false;
 }
 
 // --- A COLUNA DAS NOTAS DA DIREITA (decisão do Ângelo, 3/Dez) ---------------
-// De cima para baixo: a caixa das camadas (no canto de cima, com a cor ligada
-// na folha aberta), a legenda das guias (com as guias à vista) e, em baixo, a
-// miniatura da letra. Todas com a largura e as bordas da caixa da miniatura, a
-// 8 umas das outras; a de baixo encosta ao fundo (a 13 da borda de baixo, ou 8
-// acima da faixa da palavra aberta), e a caixa das camadas fica a 13 da barra
-// de cima. A contagem «modules: N» e a Print list, que estavam entre a legenda
+// De cima para baixo: desde 20/Dez, a janela das letras (ver A JANELA DAS
+// LETRAS); a caixa das camadas (com a cor ligada na folha aberta), 13 abaixo
+// dela (até aí, no canto de cima, a 13 da barra de cima), com a largura dela
+// (146; era 120); e, até 22/Dez, no fundo, a legenda das guias (com as guias à
+// vista), com a mesma largura desde a noite de 20/Dez (era a da caixa da
+// miniatura, 120), a 8 da de cima e a 13 da borda de baixo (de 18 a 20/Dez, 13
+// acima da faixa da palavra aberta, que desde então fica entre as janelas dos
+// dois lados; antes, 8). Desde 22/Dez os nomes das guias aparecem ao lado
+// delas, na folha aberta, com o menu Guides aberto (ver desenharNomesDasGuias).
+// A miniatura da letra, que até à noite de 20/Dez ficava por baixo da
+// legenda, passou para o canto de baixo à esquerda (ver getReguaBounds). A
+// contagem «modules: N» e a Print list, que estavam entre a legenda
 // e a miniatura, passaram a 7/Dez para a barra por baixo de cada folha (pedido
 // do Ângelo, a olhar para a responsividade: ver geometriaDosRodapes).
 // Quando a janela é baixa e não cabem todas, saem por esta ordem: «a primeira
@@ -11035,93 +12659,97 @@ function centrarSelecao(eixo) {
 // couber, sai, e as outras arrumam-se como sem ela. As que ficam descem para o
 // lugar das que saíram.
 // A Print list aberta fica ao lado do botão dela (ver caixaDaListaAberta) e,
-// numa janela estreita, pode chegar à coluna: pára por baixo da caixa das camadas,
-// e a miniatura e a legenda em que tocasse saem enquanto ela lá está, pela
-// mesma ordem.
-// Uma só conta para o desenho, os cliques, a dica da peça e a barra de toque:
+// desde 20/Dez, pára 8 antes da janela das letras: não entra na coluna (até aí
+// podia chegar a ela, numa janela estreita, e parava por baixo da caixa das
+// camadas; a miniatura e a legenda em que tocasse saíam enquanto ela lá
+// estava).
+// Uma só conta para o desenho, os cliques e a dica da peça:
 // devolve o que se vê e onde, e cada nota faz o resto a partir daqui
-// (getReguaBounds, getListaImpressaoBounds, getLegendaDasGuiasBounds e
-// getCamadasBounds aceitam o plano já feito). Com o manual aberto ou a tela
-// por escolher não há notas (não flutuam por cima).
+// (getReguaBounds, getListaImpressaoBounds e getCamadasBounds aceitam o plano
+// já feito). Com a tela
+// por escolher não há notas. (Até 23/Dez, com o Guide aberto também não: o véu
+// dele tapava tudo. Agora é uma janela, e as outras ficam onde estão.)
 function planoDaColuna() {
-    // A coluna tem a largura da caixa da miniatura: a miniatura (108 desde o
-    // cadeado de cada camada, na noite de 1/Dez; era 88 e antes 76) com 6 de
-    // cada lado, a 13 da borda direita (ver LARGURA_BOTAO_MENU).
-    var g = globalScale, tam = 108 * g, W = tam + 12 * g, dir = width - MARGEM_DA_JANELA * g;
-    var p = { tam: tam, W: W, dir: dir,
-              // Onde fica a miniatura, no fundo: getReguaBounds devolve-o
-              // também quando ela não se vê.
-              reguaX: dir - 6 * g - tam, reguaY: height - (MARGEM_DA_JANELA + 6) * g - tam,
-              miniatura: false, legenda: null, camadas: null, lista: null };
-    if (showShortcutsModal || telaPorEscolher) return p;
-    var oito = 8 * g;
-    var fundo = showWordPreview ? getPreviewBounds().y - oito : height - MARGEM_DA_JANELA * g;
+    // A coluna tem a largura das janelas (146, desde a noite de 20/Dez; até aí, a
+    // da caixa da miniatura, 120), a 13 da borda direita.
+    var g = globalScale, W = LARGURA_DAS_JANELAS * g, dir = width - MARGEM_DA_JANELA * g;
+    var p = { W: W, dir: dir, camadas: null, lista: null };
+    if (telaPorEscolher) return p;
 
-    // Primeiro a caixa das camadas: as camadas todas, se couberem até ao
-    // fundo; senão, as que couberem (a lista dela rola); sem lugar para uma, sai.
-    var y0c = topBarHeight + MARGEM_DA_JANELA * g, vistas = 0;
-    var fixo = (2 * MARGEM_DAS_CAMADAS + 2 * ALTURA_DAS_PILULAS_DAS_CAMADAS + 2 * VAO_DAS_CAMADAS) * g;
-    var passoC = PASSO_DAS_CAMADAS * g;
-    if (camadasAVista()) {
-        vistas = Math.min(camadasDe(currentChar).length, Math.floor((fundo - y0c - fixo) / passoC + 1e-6));
-        if (vistas >= 1) p.camadas = { y0: y0c, y1: y0c + fixo + vistas * passoC, vistas: vistas };
-    }
-    // Depois a Print list aberta, que só depende da folha e dessa caixa.
+    // Primeiro a caixa das camadas, 10 abaixo da janela das letras (desde
+    // 20/Dez; até aí, no topo da coluna, a 13 da barra de cima) ou, sem lugar
+    // para ela aí, à esquerda da janela das letras (desde a noite de 20/Dez):
+    // as camadas que couberem até ao fundo, e as outras rolam. A conta é a do
+    // planoDasLetras, a mesma da janela.
+    var pl = planoDasLetras();
+    if (pl.camadas && camadasAVista()) p.camadas = pl.camadas;
+    // Depois a Print list aberta, que só depende da folha (não entra na coluna).
     p.lista = caixaDaListaAberta(p);
-
-    // O lugar de uma nota na coluna, de y0 a y1, está livre: 8 abaixo da caixa
-    // das camadas (ou da barra de cima), e sem tocar na Print list aberta.
-    var teto = p.camadas ? p.camadas.y1 + oito : topBarHeight + oito;
-    function livre(y0, y1) {
-        var l = p.lista;
-        return y0 >= teto - 1e-6 && (!l || l.x1 + oito <= dir - W || l.y1 + oito <= y0 || l.y0 - oito >= y1);
-    }
-    // A miniatura, com peças no desenho e sem a faixa da palavra (a meio de um
-    // arrasto contam as arrastadas: pecasDoDesenho); a legenda, por cima dela.
-    // Se não couberem as duas, fica só a legenda, no fundo.
-    var temMini = !showWordPreview && pecasDoDesenho().length > 0;
-    var hLeg = legendaDasGuiasAVista() ? alturaDaLegendaDasGuias() : 0;
-    var yMini = fundo - W, yLeg = null;   // a caixa da miniatura: 108 e 6 de cada lado
-    if (temMini && livre(yMini, fundo) && (!hLeg || livre(yMini - oito - hLeg, yMini - oito))) {
-        p.miniatura = true;
-        p.reguaY = yMini + 6 * g;
-        yLeg = yMini - oito;
-    } else if (livre(fundo - hLeg, fundo)) yLeg = fundo;
-    if (hLeg && yLeg !== null) p.legenda = { x0: dir - W, x1: dir, y0: yLeg - hLeg, y1: yLeg };
     return p;
 }
 
 // Régua de referência: a letra atual em corpo pequeno, no canto. Serve para
 // julgar como o desenho se comporta em tamanho reduzido — coisa que a grelha
 // ampliada esconde.
-// A caixa (6 para lá da miniatura) a 13 da borda direita e da de baixo, como
-// tudo o que encosta às bordas da janela (desde 1/Dez; era a 8 da direita e a
-// 26 de baixo). Numa janela baixa é a primeira nota a sair (ver
-// planoDaColuna); até 3/Dez saía só quando a caixa entrava na barra de cima
-// (meia miniatura tapada é pior do que nenhuma). A meio de um arrasto não sai:
-// as peças arrastadas contam (pecasDoDesenho). `p` (opcional): o plano da
-// coluna, para quem já o tem.
-function getReguaBounds(p) {
-    if (p === undefined) p = planoDaColuna();
-    return { tam: p.tam, x: p.reguaX, y: p.reguaY, visivel: p.miniatura };
+// Desde a noite de 20/Dez fica no canto de baixo à esquerda (pedido do Ângelo: «O
+// preview da letra pequeno quero que venha para o canto inferior esquerdo do
+// ecrã»; até aí era a última nota da coluna da direita), por baixo das janelas da
+// esquerda, numa caixa com as medidas das janelas: a largura delas (130; era 120
+// na coluna da direita), a miniatura com 110 (era 108) com o padding das janelas
+// (10; era 6), e a caixa à margem das bordas de baixo e da esquerda (10). (Com as
+// medidas de antes do corte de luz: 146, 124, 11 e 13.) Só aparece se couber à
+// margem da janela dos módulos com a grelha inteira (até 21/Dez, da janela do
+// modo, que ficava por baixo dela): numa janela baixa é a primeira coisa a sair,
+// como era na coluna da direita, e a grelha dos módulos nunca rola por causa
+// dela. Sai também com a dos módulos ao lado da das ferramentas, sem peças no
+// desenho (a meio de um
+// arrasto contam as arrastadas: pecasDoDesenho), com a faixa da Preview word
+// aberta (como até aqui), com o Guide aberto e sem tela. Devolve o lado e o canto
+// de cima à esquerda da miniatura (`tam`, `x`, `y`), se se vê e a caixa
+// (x0…x1, y0…y1).
+function getReguaBounds() {
+    var g = globalScale, M = MARGEM_DA_JANELA * g, m = MARGEM_DOS_MODULOS * g, W = LARGURA_DAS_JANELAS * g;
+    var x0 = M, y1 = height - M, y0 = y1 - W;
+    var visivel = !telaPorEscolher && !showWordPreview && arranjoDaEsquerda() === 'coluna' &&
+                  y0 >= fundoNaturalDosModulos() + M - 1e-6 && pecasDoDesenho().length > 0;
+    return { tam: W - 2 * m, x: x0 + m, y: y0 + m, visivel: visivel, caixa: { x0: x0, y0: y0, x1: x0 + W, y1: y1 } };
 }
 
-// As caixas das notas do canto, tal como se desenham: a legenda das guias, a
-// caixa das camadas, a Print list aberta e a régua de referência. Uma só conta
-// para os cliques e para a dica da peça não lhes tocar. `p` (opcional): o
-// plano da coluna.
+// As caixas das notas do canto, tal como se desenham: a caixa das camadas, a
+// Print list aberta e a régua de referência (desde a noite
+// de 20/Dez, no canto de baixo à esquerda), a barra de navegação (desde 20/Dez;
+// até à noite desse dia, também a barra de cima), a barra de baixo (desde
+// 21/Dez), e as janelas: a das ferramentas e a dos módulos, à esquerda, e a das
+// letras, à direita (com o Guide aberto, não: os cliques são todos dele, ver
+// cliqueNoGuide; até 23/Dez, porque ele as tapava; até 21/Dez havia
+// também a do modo). Uma só conta para os cliques e para a
+// dica da peça não lhes tocar. `p` (opcional): o plano da coluna.
 function caixasDasNotasDoCanto(p) {
     if (p === undefined) p = planoDaColuna();
-    var g = globalScale, reg = getReguaBounds(p), caixas = [];
-    [getLegendaDasGuiasBounds(p), getCamadasBounds(p), getListaImpressaoBounds(p)].forEach(function (b) {
+    var reg = getReguaBounds(), caixas = [];
+    [getCamadasBounds(p), getListaImpressaoBounds(p)].forEach(function (b) {
         if (b) caixas.push({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 });
     });
-    if (reg.visivel) caixas.push({ x0: reg.x - 6 * g, y0: reg.y - 6 * g, x1: reg.x + reg.tam + 6 * g, y1: reg.y + reg.tam + 6 * g });
+    if (reg.visivel) caixas.push(reg.caixa);
+    var bn = getBarraDeNavegacao();
+    caixas.push({ x0: bn.x0, y0: bn.y0, x1: bn.x1, y1: bn.y1 });
+    if (!showShortcutsModal) {
+        // Sem as que saem numa janela estreita (ver janelasQueSaem).
+        var janelas = [getJanelaDasFerramentas(), getJanelaDasLetras()];
+        if (janelasQueSaem() < 1) janelas.push(getJanelaDosModulos());
+        var bb = getBarraDeBaixo();
+        if (bb) janelas.push(bb);
+        var menu = getMenuDaBarra();   // desde 21/Dez à tarde
+        if (menu) janelas.push(menu);
+        janelas.forEach(function (j) {
+            caixas.push({ x0: j.x0, y0: j.y0, x1: j.x1, y1: j.y1 });
+        });
+    }
     return caixas;
 }
 
-// A régua de referência, a legenda das guias e a caixa das camadas, na coluna
-// da direita, e a Print list aberta, ao lado do botão dela. Só a caixa das camadas
+// A régua de referência, a caixa das camadas e a Print list aberta, ao lado do
+// botão dela. Só a caixa das camadas
 // tem botões, mas são todas interface: a Mão não desloca a prancheta a partir
 // delas, a dica da peça não aparece por cima delas, e as guias, as folhas das
 // outras versões e os controlos por cima e por baixo das folhas não se apanham
@@ -11131,9 +12759,10 @@ function sobreNotasDoCanto(x, y) {
 }
 
 // --- LISTA PARA IMPRESSÃO (só no modo Letterpress) --------------------------
-// O botão «Print list» está na barra por baixo de cada folha, à direita, por
-// cima da contagem e do Flip (pedido do Ângelo, 7/Dez; até aí era uma caixa na
-// coluna das notas da direita, e contava a versão ligada). Um clique abre a
+// O botão «Print list» está na barra por baixo de cada folha, na ponta direita, a
+// seguir ao Flip e à contagem (desde 21/Dez; de 7/Dez até aí, por cima deles;
+// antes, era uma caixa na coluna das notas da direita, e contava a versão
+// ligada). Um clique abre a
 // lista dos módulos dessa folha — quantos de cada, na ordem da paleta —, para
 // se saber que tipos móveis juntar para imprimir; outro fecha-a. Só no
 // Letterpress — no Free as peças sobrepõem-se, não há tipos a juntar —, e ao
@@ -11182,8 +12811,8 @@ function contagemPorModulo() {
 // barra, e vê-se enquanto o botão dela se vê. Nunca sai da janela: sem lugar à
 // direita, recua para a esquerda o que for preciso, para cima da folha, e aí
 // acaba no fundo dela, para não tapar o botão que a fecha; e não passa para
-// cima da barra de cima, da caixa das camadas, da barra de toque nem da faixa
-// da palavra.
+// cima da barra de cima, da janela das letras (desde 20/Dez; até aí, da caixa
+// das camadas), da barra de toque nem da faixa da palavra.
 // Cada linha leva a miniatura do módulo, o número e a quantidade. A miniatura
 // é a da paleta, a mesma caixa de 34, com a mesma margem à volta e entre elas.
 // Só encolhe se a quantidade não couber em W ou se as linhas todas não couberem
@@ -11202,12 +12831,15 @@ function caixaDaListaAberta(p) {
     for (i = 0; rod && i < rod.folhas.length; i++) if (rod.folhas[i].ativa) r = rod.folhas[i];
     if (!r || !r.lista.aberta) return null;
     var bx = r.lista.x + r.lista.w / 2, by = r.lista.y + r.lista.h / 2;
-    if (bx <= sidebarWidth || bx >= width || by <= topBarHeight || by >= rod.fundo) return null;
+    if (bx <= 0 || bx >= width || by <= topBarHeight || by >= rod.fundo) return null;
 
     var itens = contagemPorModulo(), nItens = itens.length;
     var g = globalScale, margem = MARGEM_DA_LISTA * g, vaoNum = 6 * g, oito = 8 * g, W = LARGURA_DA_LISTA * g;
-    var f = r.folha, esq = sidebarWidth + oito;
-    var fundo = showWordPreview ? rod.fundo - oito : height - MARGEM_DA_JANELA * g, barra = topoDaBarraDeToque();
+    var f = r.folha, esq = direitaDasJanelasDaEsquerda() + oito;   // à direita das janelas da esquerda
+    // E à esquerda da janela das letras (desde 20/Dez; até aí ia até à borda
+    // direita, a 13, e só parava por baixo da caixa das camadas).
+    var dir = esquerdaDaColunaDaDireita() - oito;
+    var fundo = (showWordPreview ? rod.fundo : topoDaBarraDeBaixo()) - MARGEM_DA_JANELA * g, barra = topoDaBarraDeToque();   // por cima da barra de baixo (desde 21/Dez)
     if (barra !== null) fundo = Math.min(fundo, barra - oito);
 
     // Cada linha cabe em W: a margem à esquerda e duas à direita (a da caixa e a
@@ -11228,10 +12860,10 @@ function caixaDaListaAberta(p) {
 
     // Quantas colunas: as menos que mostrem todos os módulos; se nem com
     // quatro couberem, as que mostrarem mais.
-    var m = null, maxColunas = Math.max(1, Math.min(4, nItens, Math.floor((p.dir - esq) / W)));
+    var m = null, maxColunas = Math.max(1, Math.min(4, nItens, Math.floor((dir - esq) / W)));
     for (var nCol = 1; nCol <= maxColunas; nCol++) {
-        var x0 = Math.max(esq, Math.min(f.x + f.w + 6 * g, p.dir - nCol * W)), x1 = x0 + nCol * W;
-        var topo = (p.camadas && x1 + oito > p.dir - p.W ? p.camadas.y1 : topBarHeight) + oito;
+        var x0 = Math.max(esq, Math.min(f.x + f.w + 6 * g, dir - nCol * W)), x1 = x0 + nCol * W;
+        var topo = topBarHeight + oito;
         var aoLado = x0 >= r.x1;   // da barra; senão está por cima da folha
         var alvo = Math.min(fundo, aoLado ? r.lista.y + r.lista.h : f.y + f.h), base = aoLado ? fundo : alvo;
         var linhas = Math.ceil(nItens / nCol);
@@ -11421,83 +13053,6 @@ function desenharContornosDaFolha() {
     }
 }
 
-// --- LEGENDA DAS GUIAS (pedido do Ângelo, 28/Nov) ---------------------------
-// Os nomes das guias saíram das folhas e estão aqui, numa nota do canto, sempre
-// que as guias se veem (só no alfabeto: nos cartazes não há guias). Por cima
-// da miniatura da letra, ou no fundo, sem ela (até 7/Dez, por cima da Print
-// list ou da contagem, que estavam entre as duas). Uma linha curta da cor de
-// cada guia, com o nome ao lado; a Left e a Right têm a mesma cor e são uma
-// entrada só, com o traço ao alto. A caixa, a letra (11, normal, cinzento 120)
-// e a largura são as das outras notas do canto. É interface, como a Print list
-// aberta: nada passa através dela. Nem pintar, apagar ou escolher, com o rato
-// ou com o toque (sobreLegendaDasGuias, no handleInteraction, no mousePressed e
-// no drawCustomCursor), nem as guias, as folhas das outras versões, a Mão e o
-// botão direito (está nas caixasDasNotasDoCanto). Numa janela baixa sai logo
-// a seguir à miniatura da letra (ver planoDaColuna; confirmado pelo Ângelo,
-// 3/Dez). Só se desenha: não se grava nem se recolhe.
-var PASSO_DA_LEGENDA = 16, MARGEM_DA_LEGENDA = 6;   // à escala 1: de linha a linha, e por cima e por baixo
-
-// As linhas da legenda, de cima para baixo, pela ordem das guias na folha.
-function linhasDaLegendaDasGuias() {
-    var out = ORDEM_GUIAS_Y.map(function (k) { return { cor: CORES_DAS_GUIAS[k], texto: NOMES_DAS_GUIAS[k], vertical: false }; });
-    out.push({ cor: CORES_DAS_GUIAS.left, texto: NOMES_DAS_GUIAS.left + ' / ' + NOMES_DAS_GUIAS.right, vertical: true });
-    return out;
-}
-
-function alturaDaLegendaDasGuias() {
-    return (2 * MARGEM_DA_LEGENDA + linhasDaLegendaDasGuias().length * PASSO_DA_LEGENDA) * globalScale;
-}
-
-// Com as guias à vista, numa letra aberta, e sem o manual por cima (as notas do
-// canto não flutuam por cima dele).
-function legendaDasGuiasAVista() {
-    return showGuides && !modoCartaz && !telaPorEscolher && !showShortcutsModal;
-}
-
-// A caixa da legenda, { x0, y0, x1, y1 }, ou null quando não se mostra: di-lo
-// o plano da coluna. `p` (opcional): o plano, para quem já o tem.
-function getLegendaDasGuiasBounds(p) {
-    if (p === undefined) p = planoDaColuna();
-    return p.legenda;
-}
-
-// O ponto está sobre a legenda? Com o mesmo teste da Print list
-// (sobreListaImpressaoEm).
-function sobreLegendaDasGuiasEm(x, y) {
-    var b = getLegendaDasGuiasBounds();
-    return !!b && x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1;
-}
-function sobreLegendaDasGuias() { return sobreLegendaDasGuiasEm(mouseX, mouseY); }
-
-function desenharLegendaDasGuias() {
-    var b = getLegendaDasGuiasBounds();
-    if (!b) return;
-    var g = globalScale, linhas = linhasDaLegendaDasGuias();
-    push();
-    rectMode(CORNERS);
-    fill(249, 235); stroke(238); strokeWeight(0.75);
-    rect(b.x0, b.y0, b.x1, b.y1, 6 * g);
-    // O traço à esquerda, o nome a seguir. Os nomes medem-se aqui, no tipo de
-    // letra em uso (a Marist só chega depois do arranque): se o mais comprido
-    // não couber, encolhem todos por igual, como os textos da Print list.
-    var xTraco = b.x0 + 9 * g, compTraco = 11 * g, xTexto = b.x0 + 26 * g;
-    var livre = b.x1 - 5 * g - xTexto, maior = 0, i;
-    textSize(11 * g); textStyle(NORMAL);
-    for (i = 0; i < linhas.length; i++) maior = max(maior, textWidth(linhas[i].texto));
-    textSize(11 * g * min(1, livre / max(maior, 1)));
-    textAlign(LEFT, CENTER);
-    strokeCap(SQUARE);
-    for (i = 0; i < linhas.length; i++) {
-        var L = linhas[i], cy = b.y0 + (MARGEM_DA_LEGENDA + (i + 0.5) * PASSO_DA_LEGENDA) * g;
-        stroke(L.cor[0], L.cor[1], L.cor[2]); strokeWeight(max(1, 1.5 * g));
-        if (L.vertical) line(xTraco + compTraco / 2, cy - 5 * g, xTraco + compTraco / 2, cy + 5 * g);
-        else line(xTraco, cy, xTraco + compTraco, cy);
-        noStroke(); fill(120);
-        text(L.texto, xTexto, cy);
-    }
-    pop();
-}
-
 // --- A CAIXA DAS CAMADAS (pedido do Ângelo, 30/Nov) --------------------------
 // Com a cor ligada na folha aberta, uma nota no canto de cima à direita, logo
 // abaixo da barra de cima, na coluna das notas de baixo (pedido do Ângelo,
@@ -11528,9 +13083,9 @@ function desenharLegendaDasGuias() {
 // esquerda do quadrado, o cadeado da camada (ver alternarBloqueioDaCamada).
 // A cabeça e o Overprint são pílulas (pedido do Ângelo, 1/Dez: os traços
 // finos entre «Layers» e a 1.ª camada, e entre a última e «Overprint», deixavam
-// tudo colado): na família do «Colour» da barra por baixo das folhas — a caixa
-// com o contorno 238 e, ao passar, o contorno verde fino e a parte que se pode
-// carregar a escurecer.
+// tudo colado), sem contorno em repouso; ao passar, o contorno verde fino, como
+// nas linhas das camadas e no «Colour», e a cinzento só o botão apontado (o
+// lixo, o «+» ou o cadeado de uma linha).
 // À escala 1: de linha a linha das camadas (era 18 até 1/Dez: «está tudo muito
 // apertado»); a altura das duas pílulas (a das barras das folhas); entre a
 // caixa e as pílulas, em cima, dos lados e em baixo (MARGEM); entre cada pílula
@@ -11539,10 +13094,11 @@ function desenharLegendaDasGuias() {
 var PASSO_DAS_CAMADAS = 24, ALTURA_DAS_PILULAS_DAS_CAMADAS = 20, MARGEM_DAS_CAMADAS = 4,
     VAO_DAS_CAMADAS = 6, PADDING_DAS_CAMADAS = 10;
 
-// Com a cor ligada na folha aberta, e sem o manual por cima (as notas do
-// canto não flutuam por cima dele).
+// Com a cor ligada na folha aberta. (Até 23/Dez, não com o Guide aberto, que
+// tinha um véu por cima de tudo; agora é uma janela, e a caixa fica à vista,
+// parada como as outras.)
 function camadasAVista() {
-    return !telaPorEscolher && !showShortcutsModal && corLigadaNaFolha(currentChar);
+    return !telaPorEscolher && corLigadaNaFolha(currentChar);
 }
 
 // --- A LISTA DAS CAMADAS A ROLAR (pedido do Ângelo, 2/Dez: «considerarmos os
@@ -11576,8 +13132,11 @@ var rolagemDasCamadas = 0, chaveDaRolagem = '';
 function getCamadasBounds(p) {
     if (p === undefined) p = planoDaColuna();
     if (!p.camadas) return null;
-    var g = globalScale, W = p.W, dir = p.dir;
-    // A 13 da barra de cima, como da borda direita (ver MARGEM_DA_JANELA).
+    // Com a largura da janela das letras, por baixo dela (desde 20/Dez; até aí,
+    // a da coluna das notas, 120), a 10 da borda direita, ou à esquerda dela, a
+    // 10 (desde a noite de 20/Dez: ver planoDasLetras).
+    var g = globalScale, W = LARGURA_DAS_JANELAS * g, dir = p.camadas.dir;
+    // A 10 da janela das letras, ou da borda de cima (até 20/Dez, a 13 da barra de cima).
     var y0 = p.camadas.y0;
     var tintas = camadasDe(currentChar), bl = bloqueiosDe(currentChar), passo = PASSO_DAS_CAMADAS * g, i;
     var margem = MARGEM_DAS_CAMADAS * g, hp = ALTURA_DAS_PILULAS_DAS_CAMADAS * g, vao = VAO_DAS_CAMADAS * g;
@@ -11641,7 +13200,7 @@ function getCamadasBounds(p) {
                          ligada: sobreimpressaoDe(currentChar), desligado: false };
     // Os nomes medem-se aqui, no tipo de letra em uso (a Marist só chega
     // depois do arranque): se não couberem, encolhem todos por igual, como os
-    // da legenda. Os das camadas acabam antes do cadeado.
+    // da Print list. Os das camadas acabam antes do cadeado.
     push(); textSize(11 * g); textStyle(NORMAL);
     var largNome = 0, largCabeca = textWidth('Layers'), largSobre = textWidth('Overprint');
     for (i = 1; i <= tintas.length; i++) largNome = Math.max(largNome, textWidth('Layer ' + i));
@@ -11925,7 +13484,10 @@ function desenharCamadas() {
     // mais claro (não há nada a escolher).
     var pecasNaCamada = {};
     for (i = 0; i < placedObjects.length; i++) pecasNaCamada[camadaDe(placedObjects[i])] = true;
-    var sobre = pairaLivre() ? alvoNasCamadasEm(mouseX, mouseY, b, pecas) : null;
+    // A meio de um arrasto da caixa (uma camada, ou um quadrado), nada responde ao
+    // passar: aí o contorno verde numa linha diz que as peças podem ficar nela.
+    var aArrastar = (arrastoDeCamada && arrastoDeCamada.ativo) || (arrastoDeQuadrado && arrastoDeQuadrado.ativo);
+    var sobre = pairaLivre() && !aArrastar ? alvoNasCamadasEm(mouseX, mouseY, b, pecas) : null;
     // A arrastar uma camada ou um quadrado junto à borda da lista (ou para lá
     // dela), a lista rola sozinha, umas duas linhas por segundo (a 60 frames).
     // Com o dedo parado depois do toque longo, ainda não (ver
@@ -11943,7 +13505,7 @@ function desenharCamadas() {
     push();
     rectMode(CORNERS);
     fill(249, 235); stroke(238); strokeWeight(0.75);
-    rect(b.x0, b.y0, b.x1, b.y1, 6 * g);
+    rect(b.x0, b.y0, b.x1, b.y1, (4 + MARGEM_DAS_CAMADAS) * g);   // 8: as pílulas e as linhas têm 4, a 4 da borda (ver CANTO_DAS_JANELAS)
     textSize(b.corpo); textStyle(NORMAL); textAlign(LEFT, CENTER);
     // As linhas só se vêem dentro da lista (as roladas para fora ficam cortadas).
     drawingContext.save();
@@ -11955,18 +13517,17 @@ function desenharCamadas() {
         if (L.y1 <= b.lista.y0 || L.y0 >= b.lista.y1) continue;
         var ativa = L.n === b.ativa, aqui = (sobre && sobre.n === L.n) ? sobre.tipo : null;
         var escolhida = varias && b.escolhidas.indexOf(L.n) > -1;
-        // A ativa com o contorno verde da folha ativa; as outras escolhidas com
-        // o Shift, com um verde mais claro; outra, ao passar, com o cinzento dos
-        // botões.
+        // A ativa com o fundo cinzento e o contorno verde, como a letra e o cartaz
+        // abertos (pedido do Ângelo, 22/Dez: «Na layer selecionada eu quero que
+        // aconteça o mesmo»; até aí, a branco); as outras escolhidas com o Shift,
+        // a branco, com um verde mais claro. Ao passar em qualquer
+        // parte de uma linha, só o contorno verde, como nos botões das outras
+        // janelas (pedido do Ângelo, 21/Dez; até aí, o fundo a 235, e só por
+        // cima do nome).
         // Com as bordas das pílulas (a 4 da caixa).
-        if (ativa) {
-            fill(255); stroke(0, 200, 0); strokeWeight(0.75);
-            rect(b.cabeca.x0, L.y0 + 2 * g, b.cabeca.x1, L.y1 - 2 * g, 4 * g);
-        } else if (escolhida) {
-            fill(aqui === 'linha' ? 245 : 255); stroke(150, 215, 150); strokeWeight(0.75);
-            rect(b.cabeca.x0, L.y0 + 2 * g, b.cabeca.x1, L.y1 - 2 * g, 4 * g);
-        } else if (aqui === 'linha') {
-            noStroke(); fill(235);
+        if (ativa || escolhida || aqui) {
+            if (ativa) fill(220); else if (escolhida) fill(255); else noFill();
+            stroke(ativa || aqui ? color(0, 200, 0) : color(150, 215, 150)); strokeWeight(0.75);
             rect(b.cabeca.x0, L.y0 + 2 * g, b.cabeca.x1, L.y1 - 2 * g, 4 * g);
         }
         // O nome à esquerda; a amostra da tinta à direita, na coluna do «+»
@@ -11985,9 +13546,9 @@ function desenharCamadas() {
                                  !pecasNaCamada[L.n] || L.bloqueada);
         // O cadeado, à esquerda do quadrado, sempre à vista, como ele: fechado
         // e escuro numa camada bloqueada; aberto e claro nas outras (os da
-        // Phosphor, os das guias). Ao passar, o sombreado por trás, como o lixo
-        // e o «+»; o ícone não muda de cor.
-        if (aqui === 'cadeado') { noStroke(); fill(222); rect(L.cadeado.x0, L.y0 + 4 * g, L.cadeado.x1, L.y1 - 4 * g, 3 * g); }
+        // Phosphor, os das guias). Ao passar, o cinzento por trás, como na parte
+        // apontada de uma pílula (e como o lixo e o «+»); o ícone não muda de cor.
+        if (aqui === 'cadeado') { noStroke(); fill(CINZA_AO_PASSAR); rect(L.cadeado.x0, L.y0 + 4 * g, L.cadeado.x1, L.y1 - 4 * g, 3 * g); }
         desenharIconeDasGuias(L.bloqueada ? 4 : 3, b.xTerceira, L.cy, L.bloqueada ? color(100) : color(190), g * 13 / 14);
     }
     drawingContext.restore();
@@ -12009,13 +13570,13 @@ function desenharCamadas() {
     line(s.x0 + 2 * g, s.y0 - 4 * g, s.x1 - 2 * g, s.y0 - 4 * g);
     // A pílula do Overprint, no fim (pedido do Ângelo, 1/Dez): o nome e o
     // interruptor (ligado: verde com a bola à direita; desligado: cinzento com
-    // a bola à esquerda). Sem contorno: só, ao passar, o cinzento mais escuro,
-    // como as linhas das camadas (pedido dele, 1/Dez: «não devem ter outline.
-    // A única coisa que os dois devem ter é este cinza mais escuro no over»).
-    // A pílula inteira é o botão, no Free e no Letterpress (desde a noite de
-    // 1/Dez; até aí, no Letterpress ficava esbatida e sem efeito).
+    // a bola à esquerda). Em repouso não tem contorno (pedido dele, 1/Dez); ao
+    // passar, só o contorno verde, como as linhas das camadas e o «Colour»
+    // (pedido dele, 21/Dez; de 1 a 21/Dez, só o cinzento mais escuro: «não devem
+    // ter outline»). A pílula inteira é o botão, no Free e no Letterpress (desde
+    // a noite de 1/Dez; até aí, no Letterpress ficava esbatida e sem efeito).
     var podeS = !s.desligado, sobreS = podeS && !!sobre && sobre.tipo === 'sobreimpressao';
-    if (sobreS) { noStroke(); fill(235); rect(s.x0, s.y0, s.x1, s.y1, 4 * g); }
+    if (sobreS) { noFill(); stroke(0, 200, 0); strokeWeight(0.75); rect(s.x0, s.y0, s.x1, s.y1, 4 * g); }
     noStroke(); fill(!podeS ? 190 : (sobreS ? 80 : 120));
     text('Overprint', b.xTexto, s.cy);
     var pw = s.wInterruptor, ph = s.hInterruptor, px = s.xInterruptor, py = s.cy - ph / 2;
@@ -12026,28 +13587,28 @@ function desenharCamadas() {
     var rb = ph - 4 * g;
     ellipse(s.ligada ? px + pw - ph / 2 : px + ph / 2, s.cy, rb, rb);
     // A pílula da cabeça, em cima: «Layers», o lixo e o «+». Como a do
-    // Overprint: sem contorno, e com o ponteiro em qualquer parte dela, o
-    // cinzento mais escuro, como as linhas das camadas (pedido do Ângelo,
-    // 1/Dez). O botão debaixo do ponteiro ganha um sombreado por trás, mais
-    // escuro, como os botões da barra de cima; os ícones não mudam de cor
-    // (pedido dele, 1/Dez: antes o «+» escurecia e o lixo ficava vermelho).
+    // Overprint: sem contorno em repouso e, com o ponteiro em qualquer parte
+    // dela, o contorno verde (pedido do Ângelo, 21/Dez). O botão debaixo do
+    // ponteiro fica a cinzento, como a parte apontada das pílulas das janelas;
+    // os ícones não mudam de cor (pedido dele, 1/Dez: antes o «+» escurecia e o
+    // lixo ficava vermelho).
     var naCabeca = !!sobre && (sobre.tipo === 'cabeca' || sobre.tipo === 'mais' || sobre.tipo === 'apagar');
-    if (naCabeca) { noStroke(); fill(235); rect(cab.x0, cab.y0, cab.x1, cab.y1, 4 * g); }
+    if (naCabeca) { noFill(); stroke(0, 200, 0); strokeWeight(0.75); rect(cab.x0, cab.y0, cab.x1, cab.y1, 4 * g); }
     noStroke(); fill(120);
     text('Layers', b.xTexto, cab.cy);
     // O lixo, à esquerda do «+»: apaga a ativa e as escolhidas com o Shift (ver
     // apagarCamadas); esbatido com uma camada só, ou com todas escolhidas.
     var ap = b.apagar, podeAp = !ap.desligado, sobreAp = podeAp && !!sobre && sobre.tipo === 'apagar';
-    if (sobreAp) { noStroke(); fill(222); rect(ap.x0, ap.y0 + 2 * g, ap.x1, ap.y1 - 2 * g, 3 * g); }
+    if (sobreAp) { noStroke(); fill(CINZA_AO_PASSAR); rect(ap.x0, ap.y0 + 2 * g, ap.x1, ap.y1 - 2 * g, 3 * g); }
     var corAp = !podeAp ? color(205) : color(100);
     var ax = (ap.x0 + ap.x1) / 2;
     if (!desenharIconeDaPasta(toolIcons.limparAlfabeto, ax, cab.cy, 13 * g, corAp)) {
         desenharIconeAccao('apagar', ax, cab.cy, corAp, color(249), podeAp, sobreAp, 13 * g);
     }
-    // O «+»: ao passar, o sombreado por trás; com nove, esbatido. O plus da
+    // O «+»: ao passar, o cinzento por trás; com nove, esbatido. O plus da
     // Phosphor, ou a cruz desenhada se ele não chegar.
     var m = b.mais, pode = !m.desligado, sobreMais = pode && !!sobre && sobre.tipo === 'mais';
-    if (sobreMais) { noStroke(); fill(222); rect(m.x0, m.y0 + 2 * g, m.x1, m.y1 - 2 * g, 3 * g); }
+    if (sobreMais) { noStroke(); fill(CINZA_AO_PASSAR); rect(m.x0, m.y0 + 2 * g, m.x1, m.y1 - 2 * g, 3 * g); }
     var corMais = !pode ? color(205) : color(100);
     var mx = (m.x0 + m.x1) / 2;
     if (!desenharIconeDaPasta(toolIcons.mais, mx, cab.cy, 12 * g, corMais)) {
@@ -12090,7 +13651,7 @@ function desenharCamadas() {
             line(cab.x0 + 2 * g, yl, cab.x1 - 2 * g, yl);
         }
         var yc = Math.max(b.lista.y0 + passoL / 2, Math.min(b.lista.y1 - passoL / 2, mouseY));
-        fill(255, 235); stroke(0, 200, 0); strokeWeight(0.75);
+        fill(220, 235); stroke(0, 200, 0); strokeWeight(0.75);
         rect(cab.x0, yc - passoL / 2 + 2 * g, cab.x1, yc + passoL / 2 - 2 * g, 4 * g);
         noStroke(); fill(0, 150, 0);
         text('Layer ' + arr.n, b.xTexto, yc);
@@ -12160,7 +13721,7 @@ function desenharDicaDasCamadas() {
     // não há lá espaço, e passa para baixo, como a dos controlos das versões.
     var g = globalScale, yDica = mouseY - 24 * g;
     if (yDica < topBarHeight + 16 * g) yDica = mouseY + 28 * g;
-    desenharCaixaDeDica(texto, mouseX, yDica, sidebarWidth);
+    desenharCaixaDeDica(texto, mouseX, yDica);
 }
 
 // Com um módulo na mão e a camada ativa bloqueada, nada pousa (ver
@@ -12171,7 +13732,7 @@ var dicaDaCamadaBloqueada = { chave: null, desde: 0 };
 function desenharDicaDaCamadaBloqueada() {
     var texto = null;
     if (selectedModule >= 0 && !telaPorEscolher && !menuAberto && !showShortcutsModal && !interfaceBloqueada() &&
-        !ponteiroForaDaJanela && !keyIsDown(32) && mouseX > sidebarWidth && mouseY > topBarHeight &&
+        !ponteiroForaDaJanela && !keyIsDown(32) && !sobreBarraDeCima() &&
         (toque.ativo ? (toque.zona === 'tela' && !toque.gesto) : pairaLivre()) &&
         !sobreFaixaPreview() && !sobreBarraDeToque() && !sobreNotasDoCanto(mouseX, mouseY) &&
         naFolhaAberta(mouseX, mouseY) && !sobreControlosDasFolhas(mouseX, mouseY)) {
@@ -12182,7 +13743,7 @@ function desenharDicaDaCamadaBloqueada() {
     if (!texto || millis() - dicaDaCamadaBloqueada.desde < ATRASO_DICA_PECA) return;
     var g = globalScale, yDica = mouseY - 24 * g;
     if (yDica < topBarHeight + 16 * g) yDica = mouseY + 28 * g;
-    desenharCaixaDeDica(texto, mouseX, yDica, sidebarWidth);
+    desenharCaixaDeDica(texto, mouseX, yDica);
 }
 
 // A escolha da tinta da camada n: as 18 da paleta numa grelha de 6 × 3, pela
@@ -12206,7 +13767,7 @@ function abrirPaletaDaCamada(n, b) {
     estilo(m, {
         'position': 'fixed', 'top': '0px', 'left': '0px',
         'background': '#fff', 'border': '0.75px solid #ddd',
-        'border-radius': '8px', 'padding': '8px', 'box-sizing': 'border-box',
+        'border-radius': '13px', 'padding': '8px', 'box-sizing': 'border-box',   // 13 = 5 + 8 (ver CANTO_DAS_JANELAS)
         'box-shadow': 'none', 'z-index': '2147482000',
         'display': 'grid', 'grid-template-columns': 'repeat(' + colunas + ', ' + lado + 'px)', 'gap': vao + 'px'
     });
@@ -12273,7 +13834,7 @@ function desenharListaImpressao() {
     push();
     rectMode(CORNERS);
     fill(249); stroke(238); strokeWeight(0.75);
-    rect(b.x0, b.y0, b.x1, b.y1, 6 * g);
+    rect(b.x0, b.y0, b.x1, b.y1, (CANTO_DAS_CAIXAS + MARGEM_DA_LISTA) * g);   // 11: as miniaturas têm 6, a 5 da borda (ver CANTO_DAS_JANELAS)
     // A miniatura da paleta: a mesma caixa e a mesma imagem (modules, o tema à
     // vista, Fill ou Dot), na proporção do módulo, mas sem o fundo verde de
     // escolhida — aqui não se escolhe nada. SVG grandes reduzidos a 24 px:
@@ -12306,20 +13867,14 @@ function desenharListaImpressao() {
 function desenharReguaReferencia() {
     var r = getReguaBounds();
     if (!r.visivel) return;
-
-    var tam = r.tam;
-    var x = r.x;
-    var y = r.y;
-
+    var c = r.caixa;
+    // A caixa, como as janelas (ver getReguaBounds).
     push();
-    rectMode(CORNER); noStroke();
-    fill(249, 235);
-    rect(x - 6 * globalScale, y - 6 * globalScale, tam + 12 * globalScale, tam + 12 * globalScale, 6 * globalScale);
-    noFill(); stroke(238); strokeWeight(0.75);
-    rect(x - 6 * globalScale, y - 6 * globalScale, tam + 12 * globalScale, tam + 12 * globalScale, 6 * globalScale);
+    rectMode(CORNERS);
+    fill(249, 235); stroke(238); strokeWeight(0.75);
+    rect(c.x0, c.y0, c.x1, c.y1, CANTO_DAS_JANELAS * globalScale);
     pop();
-
-    drawThumbnail(currentChar, x, y, tam);
+    drawThumbnail(currentChar, r.x, r.y, r.tam);
 }
 
 function selecionarTudo() {
@@ -12338,7 +13893,6 @@ function selecionarTudo() {
 var showWordPreview = false;
 var previewText = '';
 var previewSpacing = 1;      // células entre letras
-var btnPreview = { x: 0, y: 0, w: 100, h: 34, visivel: false };
 
 // Extensão horizontal e vertical de uma letra, em células. A letra é a
 // versão LIGADA dela (a que a palavra mostra); limitesDaTela mede uma
@@ -12389,10 +13943,25 @@ function composicaoDoTexto(texto) {
 // Faixa fixa no fundo do ecrã. Não é modal: a ferramenta continua toda
 // utilizável por cima, para se poder corrigir a letra e ver o efeito na
 // palavra ao mesmo tempo.
+// Desde a noite de 18/Dez é uma janela como as outras (pedido do Ângelo: «podes
+// pôr as margens todas iguais, podes uniformizar»; até aí ia até às bordas de
+// baixo e da direita): a 13 da borda de baixo e da direita, com os cantos de 6 e
+// o contorno 238, e à volta dela é prancheta (sobreFaixaPreviewEm). As janelas
+// e as notas que lhe ficam por cima param 13 acima dela (eram 8).
 function getPreviewBounds() {
-    var h = min(210 * globalScale, height * 0.4);
-    return { x: sidebarWidth, y: height - h, w: width - sidebarWidth, h: h,
-             barraH: 44 * globalScale };
+    var g = globalScale, M = MARGEM_DA_JANELA * g;
+    var h = min(210 * g, height * 0.4);
+    // Entre as janelas dos dois lados, a 13 delas (desde 20/Dez; até aí ia da
+    // janela das letras, à esquerda, até 13 da borda direita, e as notas da
+    // coluna da direita paravam 13 acima dela): abrir a faixa não mexe nas
+    // janelas, e o botão que a abre fica no sítio. Nenhuma das contas depende do
+    // que as janelas mostram, e por isso esta não dá a volta pela barra de toque,
+    // que se põe por cima da faixa.
+    // Desde 21/Dez, 10 acima da barra de baixo, que fica no sítio (até aí, a 10
+    // da borda de baixo).
+    var x = direitaDasJanelasDaEsquerda() + M, x1 = esquerdaDaColunaDaDireita() - M;
+    return { x: x, y: topoDaBarraDeBaixo() - M - h, w: Math.max(0, x1 - x), h: h,
+             barraH: 44 * g };
 }
 
 // --- CAMPO DE TEXTO ---------------------------------------------------------
@@ -12446,13 +14015,21 @@ function posicionarCampoPreview() {
     var b = getPreviewBounds();
     var padX = 20 * globalScale;
     var alturaCampo = 26 * globalScale;
+    var x0 = b.x + padX, y0 = b.y + (b.barraH - alturaCampo) / 2, largura = min(380 * globalScale, b.w * 0.45);
+    // Com um menu da barra de baixo aberto por cima dele (o do Frame tapa-lhe a
+    // parte de baixo), o campo esconde-se até o menu fechar: é HTML, e ficava por
+    // cima do menu, que é do canvas (revisão de 22/Dez). O que lá está escrito fica.
+    var mb = menuDaBarra ? getMenuDaBarra() : null;
+    var tapado = !!mb && x0 < mb.x1 && x0 + largura > mb.x0 && y0 < mb.y1 && y0 + alturaCampo > mb.y0;
+    if (tapado && document.activeElement === el) el.blur();
 
     var estilos = {
         'display': 'block',
+        'visibility': tapado ? 'hidden' : 'visible',
         'position': 'fixed',
-        'left': (b.x + padX) + 'px',
-        'top': (b.y + (b.barraH - alturaCampo) / 2) + 'px',
-        'width': min(380 * globalScale, b.w * 0.45) + 'px',
+        'left': x0 + 'px',
+        'top': y0 + 'px',
+        'width': largura + 'px',
         'height': alturaCampo + 'px',
         'z-index': '9999',
         'font-size': (13 * globalScale) + 'px',
@@ -12546,12 +14123,12 @@ function drawWordPreview() {
 
     push();
     // Faixa opaca no fundo — sem escurecer o resto, porque o resto continua a
-    // ser utilizável enquanto se vê a palavra.
-    rectMode(CORNER); noStroke();
-    fill(249);
-    rect(b.x, b.y, b.w, b.h);
-    stroke(238); strokeWeight(0.75);
-    line(b.x, b.y, b.x + b.w, b.y);
+    // ser utilizável enquanto se vê a palavra. Com a forma das janelas (os
+    // cantos de 6 e o contorno 238), mas opaca: as peças da folha por baixo não
+    // se vêem através da palavra.
+    rectMode(CORNER);
+    fill(249); stroke(238); strokeWeight(0.75);
+    rect(b.x, b.y, b.w, b.h, 6 * globalScale);
     line(b.x, b.y + b.barraH, b.x + b.w, b.y + b.barraH);
     noStroke();
 
@@ -12570,9 +14147,10 @@ function drawWordPreview() {
         if (dicaX + textWidth(dica) < fecharX - 20 * globalScale) text(dica, dicaX, b.y + b.barraH / 2);
     }
 
-    // Botão fechar
+    // Botão fechar. Numa janela baixa, um menu da barra de baixo pode abrir-se por
+    // cima dele: tapado, não se acende (22/Dez, como o da Preview alphabet).
     rectMode(CENTER);
-    var sobreFechar = dist(mouseX, mouseY, fecharX, fecharY) < 15 * globalScale;
+    var sobreFechar = dist(mouseX, mouseY, fecharX, fecharY) < 15 * globalScale && !sobreMenuDaBarraEm(mouseX, mouseY);
     noStroke();
     fill(sobreFechar ? color(255, 100, 100) : color(238));
     circle(fecharX, fecharY, 24 * globalScale);
@@ -12633,12 +14211,14 @@ function drawWordPreview() {
     pop();
 }
 
-// O rato está sobre a faixa da pré-visualização?
-function sobreFaixaPreview() {
+// O ponto (ou o rato) está sobre a faixa da pré-visualização? Só a caixa dela:
+// à volta, nas margens, é prancheta, como à volta das janelas.
+function sobreFaixaPreviewEm(x, y) {
     if (!showWordPreview) return false;
     var b = getPreviewBounds();
-    return mouseX >= b.x && mouseX <= b.x + b.w && mouseY >= b.y && mouseY <= b.y + b.h;
+    return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
 }
+function sobreFaixaPreview() { return sobreFaixaPreviewEm(mouseX, mouseY); }
 
 // Abre com as letras que já existem, para haver logo algo a ver
 function abrirPreview() {
@@ -12680,7 +14260,6 @@ function fecharPreview() {
 // vista; um clique só não faz nada (pedido do Ângelo, 7/Dez: «acho que é melhor
 // ser um duplo clique»; até aí bastava um).
 var showAlphabetPreview = false;
-var btnPreviewAlfabeto = { x: 0, y: 0, w: 100, h: 30, visivel: false };
 // Os píxeis por quadrícula com que as letras se viram no último frame: a
 // resolução dos módulos acompanha-os (ver resolucaoParaOZoom).
 var escalaDoAlfabeto = 0;
@@ -12730,22 +14309,38 @@ function fechouUmaVista(x, y) {
     if (toque.ativo) toque.versaoEm = { t: Date.now(), x: x, y: y };   // no toque (ver iniciarToque)
 }
 
-// A área da vista: a das folhas, por baixo da barra de cima e à direita da
-// lista, até ao fundo (ou até à faixa da Preview word). `barraH`: a barra do
-// título, em cima, da altura da barra da faixa.
+// A área da vista: a das folhas, por baixo da barra de cima, entre as janelas
+// dos dois lados (desde 20/Dez; até aí, à direita da janela dos módulos e, até
+// 18/Dez, da lista, onde a janela não existia), até ao fundo (ou até à faixa da
+// Preview word). Desde a noite de 18/Dez é uma janela como as outras (pedido do
+// Ângelo: «podes pôr as margens todas iguais, podes uniformizar»; até aí ia da
+// barra de cima às bordas da direita e de baixo): a 13 da barra, das janelas
+// dos dois lados e do fundo (ou da faixa).
+// `barraH`: a barra do título, em cima, da altura da barra da faixa.
 function getAlfabetoBounds() {
-    var fundo = showWordPreview ? getPreviewBounds().y : height;
-    return { x: sidebarWidth, y: topBarHeight, w: width - sidebarWidth,
-             h: Math.max(0, fundo - topBarHeight), barraH: 44 * globalScale };
+    var g = globalScale, M = MARGEM_DA_JANELA * g;
+    var fundo = (showWordPreview ? getPreviewBounds().y : topoDaBarraDeBaixo()) - M;   // por cima da barra de baixo (desde 21/Dez)
+    var x = direitaDasJanelasDaEsquerda() + M, y = topBarHeight + M;
+    // Desde 20/Dez pára a 13 da janela das letras, à direita (ver
+    // esquerdaDaColunaDaDireita); até aí ia até 13 da borda direita.
+    return { x: x, y: y, w: Math.max(0, esquerdaDaColunaDaDireita() - M - x),
+             h: Math.max(0, fundo - y), barraH: 44 * g };
 }
 
+// A vista tapa as folhas todas, também à volta dela (nas margens, à volta das
+// barras de cima e das janelas): um clique aí não chega à prancheta escondida.
+// A barra de cima e a de navegação, as janelas (a dos módulos, a das
+// ferramentas e a das letras) e a faixa da Preview word, por cima, não são dela.
 function sobreAlfabetoEm(x, y) {
     if (!showAlphabetPreview) return false;
-    var b = getAlfabetoBounds();
-    return x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h;
+    if (sobreBarraDeCimaEm(x, y) || sobreJanelasEm(x, y) || sobreFaixaPreviewEm(x, y)) return false;
+    return x >= 0 && x <= width && y >= 0 && y <= height;
 }
 
-// O botão de fechar, na ponta direita da barra do título, como o da faixa.
+// O botão de fechar, na ponta direita da barra do título, como o da faixa. Com o
+// menu do Preview aberto, o menu fica por cima dele, e assim fica (decisão do
+// Ângelo na revisão de 22/Dez: «Mantém no sítio onde está. Não faz mal ter a
+// sobreposição»).
 function fecharDoAlfabeto(b) {
     return { x: b.x + b.w - 24 * globalScale, y: b.y + b.barraH / 2, r: 15 * globalScale };
 }
@@ -12848,12 +14443,15 @@ function letraDoAlfabetoEm(geo, x, y) {
 function desenharPreviewAlfabeto() {
     var geo = geometriaDoAlfabeto(), b = geo.b, g = globalScale;
     escalaDoAlfabeto = geo.esc;
-    var paira = pairaLivre() && !showShortcutsModal;
+    // O que o menu do Preview tapa (abre-se ao lado da janela das letras, por cima
+    // do ✕ e da ponta direita) não se acende: o clique é do menu (pedido do
+    // Ângelo, 22/Dez: «não faz sentido funcionar porque tenho a janela por cima»).
+    var paira = pairaLivre() && !showShortcutsModal && !sobreMenuDaBarraEm(mouseX, mouseY);
     push();
+    // A janela, com a forma das outras (os cantos de 6 e o contorno 238), opaca.
+    rectMode(CORNER); fill(249); stroke(238); strokeWeight(0.75);
+    rect(b.x, b.y, b.w, b.h, 6 * g);
     // --- BARRA DO TÍTULO: o nome da vista, como abrir uma letra e o fechar.
-    rectMode(CORNER); noStroke(); fill(249);
-    rect(b.x, b.y, b.w, b.barraH);
-    stroke(238); strokeWeight(0.75);
     line(b.x, b.y + b.barraH, b.x + b.w, b.y + b.barraH);
     noStroke();
     var padX = 20 * g, meioY = b.y + b.barraH / 2;
@@ -13433,6 +15031,9 @@ function verificarAutosave() {
 function desenharAvisoRecuperado() {
     if (MODO_DEMO) { desenharNotaDaDemo(); return; }
     if (avisoRecuperado <= 0) return;
+    // Com o ecrã de abertura por cima (online), a nota espera por ele e só começa
+    // a contar quando ele sai (revisão de 22/Dez; até aí, passava quase toda tapada).
+    if (aberturaPorCima()) return;
     avisoRecuperado--;
     if (showShortcutsModal) return;   // como a contagem: não flutua sobre o manual
 
@@ -13440,7 +15041,7 @@ function desenharAvisoRecuperado() {
     var texto = textoDoAvisoRecuperado;
     var meiaAltura = 14 * globalScale;
     // Ao centro, em baixo: é uma nota sobre o desenho todo, não sobre um canto.
-    var base = showWordPreview ? getPreviewBounds().y : height;
+    var base = showWordPreview ? getPreviewBounds().y : topoDaBarraDeBaixo();   // por cima da barra de baixo (desde 21/Dez)
     var cy = base - meiaAltura - 22 * globalScale;
     // Em tablet, a barra de baixo está nesse sítio: a nota sobe para cima dela
     // (e acima da nota da própria barra, se houver uma).
@@ -13474,13 +15075,13 @@ function porCimaDaBarraDasFolhas(cy, meiaAltura, largura) {
 // Na demo (ver entrarEmDemo), uma nota pequena e fixa, enquanto ela durar
 // (decisão do Ângelo, 2/Dez: até aqui era a verde, só 5 segundos, e depois
 // nada dizia que o trabalho não fica guardado nem é enviado). No sítio da nota
-// de recuperação, ao centro em baixo (por cima da faixa da palavra, da barra
-// de baixo do tablet e da barra por baixo de uma folha), mais pequena e a
+// de recuperação, ao centro em baixo (por cima da barra de baixo, da faixa da
+// palavra, da barra de toque do tablet e da barra por baixo de uma folha), mais pequena e a
 // cinzento, para não pesar no desenho.
 function desenharNotaDaDemo() {
     if (showShortcutsModal) return;   // como a contagem: não flutua sobre o manual
     var g = globalScale, meiaAltura = 11 * g;
-    var base = showWordPreview ? getPreviewBounds().y : height;
+    var base = showWordPreview ? getPreviewBounds().y : topoDaBarraDeBaixo();   // por cima da barra de baixo (desde 21/Dez)
     var cy = base - meiaAltura - 14 * g;
     var barra = barraDeToque();
     if (barra) cy = barra.y - barra.h / 2 - 10 * g - meiaAltura - (avisoDaBarra ? 34 * g : 0);
@@ -13534,11 +15135,12 @@ function mostrarManualNaPrimeiraVisita() {
     abrirManual();
 }
 
-// Abre o manual sempre como índice limpo: scroll no topo e categorias fechadas.
+// Abre o Guide sempre no princípio: a primeira categoria, sem rolagem.
 function abrirManual() {
     showShortcutsModal = true;
     modalScrollY = 0;
-    categoriasAbertas = {};
+    rolagemDoIndiceDoGuide = 0;
+    categoriaDoGuide = '';
 }
 
 // Um gesto do rato a meio, além do arrasto de peças: o punho de rotação, a
@@ -13872,7 +15474,7 @@ function baseDoZoom(x, y) {
 function aplicarZoom(b, novo, x, y) {
     var gx = (b.x0 - b.cx0 - b.folha * b.passo0) / b.tile0, gy = (b.y0 - b.cy0) / b.tile0;
     tileSize = novo;
-    panX = (x - gx * tileSize - b.folha * passoDasFolhas()) - (sidebarWidth + availableW / 2);
+    panX = (x - gx * tileSize - b.folha * passoDasFolhas()) - (recuoDaVista + availableW / 2);
     panY = (y - gy * tileSize) - (topBarHeight + availableH / 2);
     calculateLayout();
 }
@@ -14243,7 +15845,7 @@ function colarAreaTransferencia(noSitio, aoLado, ponto) {
     // uma peça igual já pousada.
     var destX, destY;
     var px = ponto ? ponto.x : mouseX, py = ponto ? ponto.y : mouseY;
-    if (!aoLado && px > sidebarWidth && py > topBarHeight) {
+    if (!aoLado && !sobreBarraDeCimaEm(px, py) && !sobreJanelasEm(px, py)) {
         var lim = limitesDoGrupo(areaTransferencia);
         var ux = (px - centerX) / tileSize + GRID_CX;
         var uy = (py - centerY) / tileSize + GRID_CY;
@@ -14650,7 +16252,7 @@ function applyRotationSteps(n) {
 function rodarSelecao(direcao) {
     if (selectedObjects.length === 0) return false;
     ensureRotationBase();
-    var antes = JSON.parse(JSON.stringify(placedObjects));
+    var antes = fotografiaDoDesenho();
     var alvo = rotateStepsApplied + direcao;
     if (!applyRotationSteps(alvo)) return false;
     rotateStepsApplied = alvo;
@@ -15171,7 +16773,7 @@ function moduloParaExportar(innerSVG, o, cores) {
 // --- O QUE SAI EM CADA EXPORTAÇÃO (fase 3 das versões, 7/Dez; decisões do
 // Ângelo, 12/Nov) ---
 //  - Export letter / Export poster (SVG): a versão aberta, encostada ao desenho.
-//  - Export letter versions / Export poster versions (SVG): todas as versões da
+//  - Export letter frames / Export poster frames (SVG; «versions» até 14/Dez): todas as versões da
 //    letra ou do cartaz aberto, num só ficheiro, em filas de 3 (só aparece no
 //    menu com mais de uma: ver itensExportar).
 //  - Export alphabet (SVG): a versão ligada de cada letra, em filas de 6.
@@ -15341,7 +16943,7 @@ function descarregarSVG(svgStr, nome) {
 // A letra k no nome de um ficheiro: 'A' ou, na versão 2, 'A.2'. A versão 1 sai
 // sem número (decisão do Ângelo, 1/Dez, ponto 5c). Desde 2/Dez o número é o
 // fixo, o que a pessoa vê no cabeçalho: sem número só a versão número 1 (a
-// primeira pode ser a A.3: Letra_A.3); a chave interna ('A.2' é a segunda
+// primeira pode ser a A.3: Letter_A.3); a chave interna ('A.2' é a segunda
 // posição, que pode ser a A.4) nunca entra no nome.
 function letraNoFicheiro(k) {
     var numero = numeroDaVersao(k);
@@ -15365,15 +16967,15 @@ function exportCharacterSVG(charToExport) {
         return;
     }
 
-    // Cada cartaz sai com o seu nome: com todos a chamar-se Pragmatipo_Cartaz,
-    // o segundo ficava "Pragmatipo_Cartaz (1).svg" e já ninguém sabia qual era.
-    // Com versões, o da versão exportada (Pragmatipo_Cartaz_Poster-1-2.svg),
-    // como as das letras (Letra_A.2_Vetores.svg), e a versão 1 sem número (ver
+    // Cada cartaz sai com o seu nome: com todos a chamar-se Pragmatipo_Poster,
+    // o segundo ficava "Pragmatipo_Poster (1).svg" e já ninguém sabia qual era.
+    // Com versões, o da versão exportada (Pragmatipo_Poster_Poster-1-2.svg),
+    // como as das letras (Letter_A.2_Vectors.svg; nomes em inglês desde 14/Dez), e a versão 1 sem número (ver
     // letraNoFicheiro).
     descarregarSVG(svgStr, eCartaz(charToExport)
-        ? "Pragmatipo_Cartaz_" + nomeParaFicheiro(numeroDaVersao(charToExport) !== 1 ? nomeDaVersao(charToExport)
+        ? "Pragmatipo_Poster_" + nomeParaFicheiro(numeroDaVersao(charToExport) !== 1 ? nomeDaVersao(charToExport)
                                                                                      : nomeDoCartaz(charToExport)) + ".svg"
-        : "Letra_" + letraNoFicheiro(charToExport) + "_Vetores.svg");
+        : "Letter_" + letraNoFicheiro(charToExport) + "_Vectors.svg");
 }
 
 // Todas as versões da letra ou do cartaz de `k`, num só SVG, em filas de 3 (com
@@ -15395,15 +16997,15 @@ function exportVersionsSVG(k) {
         }
     });
     if (itens.length === 0) {
-        avisar("All the versions of " + (eCartaz(c) ? "\"" + nomeDoCartaz(c) + "\"" : "the letter '" + c + "'") +
+        avisar("All the frames of " + (eCartaz(c) ? "\"" + nomeDoCartaz(c) + "\"" : "the letter '" + c + "'") +
                " are empty! There is nothing to export.");
         return;
     }
 
     descarregarSVG(svgDeVariasFolhas(itens, Math.min(VERSOES_POR_FILA, itens.length),
                                      eCartaz(c) ? formatoDoCartaz(c) : formatoDoAlfabeto()),
-                   eCartaz(c) ? "Pragmatipo_Cartaz_" + nomeParaFicheiro(nomeDoCartaz(c)) + "_Versoes.svg"
-                              : "Letra_" + c + "_Versoes.svg");
+                   eCartaz(c) ? "Pragmatipo_Poster_" + nomeParaFicheiro(nomeDoCartaz(c)) + "_Frames.svg"
+                              : "Letter_" + c + "_Frames.svg");
 }
 
 // A caixa que um conjunto de peças ocupa, em unidades da grelha (o lado de
@@ -15446,7 +17048,7 @@ function exportAlphabetSVG() {
         avisar("The alphabet is empty! Draw at least one letter.");
         return;
     }
-    descarregarSVG(svgDeVariasFolhas(itens, 6, formatoDoAlfabeto()), "Alfabeto_Completo.svg");
+    descarregarSVG(svgDeVariasFolhas(itens, 6, formatoDoAlfabeto()), "Alphabet_Complete.svg");
 }
 
 function exportAlphabetZIP() {
@@ -15480,7 +17082,7 @@ function exportAlphabetZIP() {
 
     // 4. Gera o pacote ZIP completo e força o download
     zip.generateAsync({ type: "blob" }).then(function (content) {
-        descarregarFicheiro(content, "Alfabeto_Modulos_Isolados.zip");
+        descarregarFicheiro(content, "Alphabet_Separate_Files.zip");
     });
 }
 
@@ -15572,25 +17174,21 @@ function eRatoDeCompatibilidade(ev) {
               ev.sourceCapabilities && ev.sourceCapabilities.firesTouchEvents);
 }
 
-function fundoDaListaLateral() {
-    var g = globalScale;
-    var rodape = ALTURA_RODAPE_LATERAL * g;
-    return max(height, topBarHeight + rodape + 50 * g) - rodape;
-}
-
 // Onde caiu o toque, em coordenadas do canvas (que ocupa a janela toda).
 function zonaDoToque(x, y) {
     if (interfaceBloqueada() && !guideNaPagina) return 'outra';
     if (showShortcutsModal) {
         var b = getModalBounds();
-        var topo = (b.y - b.h / 2) + b.headerH, fundo = (b.y + b.h / 2) - 14 * globalScale;
-        var dentro = x > b.x - b.w / 2 && x < b.x + b.w / 2 && y > topo && y < fundo;
-        return dentro ? 'manual' : 'outra';
+        return (x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1) ? 'manual' : 'outra';
     }
     // A Preview alphabet no lugar das folhas: decide-se ao levantar, sem
     // arrasto, como na lista (um toque abre a letra), e dois dedos não fazem
     // zoom à prancheta escondida.
     if (sobreAlfabetoEm(x, y)) return 'alfabeto';
+    // Um menu da barra de baixo aberto (desde 21/Dez à tarde): um toque é um clique, e
+    // ganha ao que estiver por baixo dele (a barra de toque, a faixa da Preview
+    // word ou, numa janela estreita, a caixa das camadas).
+    if (sobreMenuDaBarraEm(x, y)) return 'outra';
     // A caixa das camadas: decide-se ao levantar, sem arrasto, como os
     // controlos das versões. Tratada ao pousar, a palma que pousa antes da
     // caneta, ou o primeiro dedo de um zoom, criava uma camada, mudava a ativa
@@ -15598,14 +17196,26 @@ function zonaDoToque(x, y) {
     // mesmo (ver acabarDono). A barra de toque, se lhe tocar, ganha-lhe, como
     // no mousePressed.
     if (sobreCamadasEm(x, y) && !sobreBarraDeToqueEm(x, y)) return 'camadas';
-    if (x < sidebarWidth && y > getCharTop() && y < fundoDaListaLateral()) return 'lista';
+    // A janela dos módulos (desde 18/Dez; até aí, a linha dos módulos da barra
+    // de cima, onde o toque escolhia logo ao pousar): decide-se ao levantar,
+    // sem arrasto, como na lista das letras, e um dedo a arrastar rola a grelha
+    // (se não couber toda). Também não é o começo de um zoom de dois dedos.
+    if (sobreJanelaDosModulosEm(x, y) && !sobreBarraDeToqueEm(x, y)) return 'modulos';
+    // A lista da janela das letras (até 18/Dez, a da barra lateral): decide-se
+    // ao levantar, e um dedo a arrastar rola-a, também a partir do Preview, por
+    // cima dela. O resto da janela (o Alphabet /
+    // Poster e as margens), como até aqui o cabeçalho da
+    // barra: um toque é um clique. A janela das ferramentas e a barra de baixo
+    // também, como quando os botões estavam na barra de cima, e a barra de cima e
+    // a de navegação (caem no 'outra'). E a miniatura da letra, no canto (revisão
+    // de 22/Dez): um toque nela não pousa um módulo ao levantar.
+    if (sobreListaDasLetrasEm(x, y)) return 'lista';
+    if (sobreJanelaDasLetrasEm(x, y) || sobreJanelaDasFerramentasEm(x, y) || sobreBarraDeBaixoEm(x, y) || sobreReguaEm(x, y)) return 'outra';
     // A Print list aberta não é prancheta: um toque nela não pousa módulo ao
     // levantar, nem conta para o zoom de dois dedos. A caixa das camadas, que
-    // também tem botões, também não. A legenda das guias fica de propósito: o
-    // mousePressed já trava o toque nela (nada pousa, apaga ou escolhe), e um
-    // zoom de dois dedos pode começar com um dedo nela, como antes de ela existir.
-    if (x > sidebarWidth && y > topBarHeight && !sobreBarraDeToqueEm(x, y) &&
-        !(showWordPreview && y > getPreviewBounds().y) && !sobreListaImpressaoEm(x, y) && !sobreCamadasEm(x, y)) {
+    // também tem botões, também não.
+    if (!sobreBarraDeCimaEm(x, y) && !sobreBarraDeToqueEm(x, y) &&
+        !sobreFaixaPreviewEm(x, y) && !sobreListaImpressaoEm(x, y) && !sobreCamadasEm(x, y)) {
         // Sobre outra versão (ou o interruptor, o nome, o «+»), ou sobre um
         // controlo da barra por baixo de uma folha (a Print list, o Flip…; também
         // no cartaz): decide-se ao levantar, sem arrasto, como abrir uma letra
@@ -15699,7 +17309,7 @@ function iniciarToque(t) {
     toque.naLista = sobreListaImpressaoEm(p.x, p.y);   // ver linhaApontadaNaLista
     toque.zona = zonaDoToque(p.x, p.y);
     toque.adiar = (toque.zona === 'lista' || toque.zona === 'manual' || toque.zona === 'versao' || toque.zona === 'camadas' ||
-                   toque.zona === 'alfabeto');
+                   toque.zona === 'alfabeto' || toque.zona === 'modulos');
     toque.alvoVersao = toque.zona === 'versao' ? alvoDeVersaoEm(p.x, p.y) : null;
     // Os comandos dessa folha ficam à vista. A folha de outra versão não conta: abre-se
     // ao levantar, e até lá podia ser um zoom (só se a caneta, a pairar, já os mostrava).
@@ -15948,13 +17558,17 @@ function aoMoverToque(e) {
         // Lista e manual: um dedo a arrastar rola-os.
         if (toque.moveu) {
             var dy = p.y - toque.yAnterior;
-            if (toque.zona === 'manual') modalScrollY = constrain(modalScrollY - dy, 0, modalMaxScroll);
+            if (toque.zona === 'manual') {
+                // O dedo que pousou no índice rola o índice, se ele não couber todo.
+                if (!rolarIndiceDoGuide(-dy, toque.x0, toque.y0)) modalScrollY = constrain(modalScrollY - dy, 0, modalMaxScroll);
+            }
             // Na caixa das camadas, sem o toque longo (que pega numa camada ou
             // num quadrado), o dedo rola a lista, se não couber toda.
             else if (toque.zona === 'camadas') { if (!toque.longo) rolarCamadas(-dy); }
+            // Na janela dos módulos, o dedo rola a grelha, se não couber toda.
+            else if (toque.zona === 'modulos') rolarModulos(-dy);
             else if (toque.zona !== 'lista') { /* outra versão (dois dedos fazem zoom): arrastar não faz nada */ }
-            else if (modoCartaz) cartazScrollY -= dy;   // o desenho da lista trava-o nos limites
-            else alphabetScrollY -= dy;
+            else rolarLetras(-dy);   // as letras, ou os cartazes
         }
     } else {
         mouseDragged(e);
@@ -16024,6 +17638,7 @@ function acabarDono(e, t) {
             if (toque.zona === 'versao') {
                 // Com um menu aberto, o toque só o fecha (como o clique do rato).
                 if (menuAberto) fecharMenu();
+                else if (menuDaBarra) fecharMenuDaBarra();
                 else if (!interfaceBloqueada() && !showShortcutsModal && aplicarAlvoDeVersao(toque.alvoVersao)) {
                     // O 2.º toque de um duplo toque cai na versão acabada de
                     // abrir: não pousa nem apaga nada (ver iniciarToque). Nos
@@ -16051,7 +17666,7 @@ function acabarDono(e, t) {
         }
         toque.alvoVersao = null;
         if (toque.projectos && dentroDe(btnProjectos)) irParaProjectos();
-        if (toque.sair && !toque.moveu && dentroDe(btnHome)) goToSite();
+        if (toque.sair && !toque.moveu && btnHome.visivel && dentroDe(btnHome)) goToSite();
     }
     toque.adiar = false;
     toque.projectos = false;
@@ -16098,15 +17713,14 @@ var BOTOES_DE_TOQUE = [
     { id: 'desagrupar', texto: 'Ungroup' }
 ];
 
-// O topo da barra de toque, ou null quando ela não se vê: 14 acima do fundo
-// (ou da faixa da palavra aberta), com 40 de altura. Não depende das notas da
-// coluna da direita: a Print list aberta usa-o (não passa por cima da barra:
-// ver caixaDaListaAberta), e a barra usa o plano da coluna (não passa por
-// baixo das notas).
+// O topo da barra de toque, ou null quando ela não se vê: 10 acima da barra de
+// baixo (desde 21/Dez; até aí, 14 acima da borda de baixo) ou da faixa da
+// palavra aberta, com 40 de altura. Não depende das notas da coluna da direita:
+// a Print list aberta usa-o (não passa por cima da barra: ver caixaDaListaAberta).
 function topoDaBarraDeToque() {
     if (!ecraTatil || telaPorEscolher || showShortcutsModal || !portaoAberto || showAlphabetPreview) return null;
-    var base = showWordPreview ? getPreviewBounds().y : height;
-    return base - (14 + 40) * globalScale;
+    var base = showWordPreview ? getPreviewBounds().y : topoDaBarraDeBaixo();
+    return base - (MARGEM_DA_JANELA + 40) * globalScale;
 }
 
 function barraDeToque() {
@@ -16114,23 +17728,29 @@ function barraDeToque() {
     if (topo === null) return null;
     var g = globalScale;
     var h = 40 * g;
-    var areaX = sidebarWidth, areaW = width - sidebarWidth;
+    var areaX = recuoDaVista, areaW = availableW;   // entre as janelas dos dois lados
     var larguraBotao = 70 * g;
     var w = larguraBotao * BOTOES_DE_TOQUE.length;
     var cy = topo + h / 2;
-    // Não passa por baixo das notas da coluna da direita que descem até à
-    // altura dela: a de baixo (a miniatura da letra ou a legenda das guias,
-    // que encostam ao fundo) e a caixa das camadas, se lá chegar. Fica a 12 da
-    // coluna, como ficava da miniatura (até 3/Dez só se olhava para ela, que
-    // estava sempre no fundo; agora é a primeira a sair nas janelas baixas:
-    // ver planoDaColuna). A Print list aberta nunca desce até ela.
-    var col = planoDaColuna();
-    var notaEmBaixo = col.miniatura || (!!col.legenda && col.legenda.y1 > topo) || (!!col.camadas && col.camadas.y1 > topo);
-    var limiteDir = notaEmBaixo ? col.dir - col.W - 12 * g : width - 12 * g;
-    var disponivel = limiteDir - (areaX + 12 * g);
-    if (w > disponivel) { larguraBotao = max(36 * g, disponivel / BOTOES_DE_TOQUE.length); w = larguraBotao * BOTOES_DE_TOQUE.length; }
+    // Não passa por baixo da coluna da direita: fica a 12 dela (desde 20/Dez,
+    // com a janela das letras no topo da coluna, que desce até ao fundo numa
+    // janela baixa; até aí, só das notas que desciam até à altura dela: a
+    // miniatura da letra, a legenda das guias e a caixa das camadas). A Print
+    // list aberta nunca desce até ela.
+    var limiteDir = esquerdaDaColunaDaDireita() - 12 * g, limiteEsq = areaX + 12 * g;
+    var disponivel = limiteDir - limiteEsq, n = BOTOES_DE_TOQUE.length;
+    if (w > disponivel) {
+        larguraBotao = max(36 * g, disponivel / n);
+        // Numa janela estreita (o iPad em Split View), sem lugar para os botões a
+        // 36 entre as janelas dos dois lados, passa por baixo da coluna da direita,
+        // mas nunca da da esquerda (tapava os módulos) nem para fora do ecrã: só
+        // aí os botões ficam mais estreitos (revisão de 22/Dez).
+        larguraBotao = min(larguraBotao, (width - 12 * g - limiteEsq) / n);
+        w = larguraBotao * n;
+    }
     var cx = areaX + areaW / 2;
     if (cx + w / 2 > limiteDir) cx = limiteDir - w / 2;
+    if (cx - w / 2 < limiteEsq) cx = limiteEsq + w / 2;
     var botoes = BOTOES_DE_TOQUE.map(function (b, i) {
         return { id: b.id, texto: b.texto, x: cx - w / 2 + larguraBotao * (i + 0.5), y: cy, w: larguraBotao, h: h };
     });
@@ -16272,11 +17892,15 @@ function mouseWheel(event) {
     // não se deslocava: o return false impede o browser de a mover.
     if (interfaceBloqueada() && !guideNaPagina) return;
 
-    // Com o modal aberto, a roda faz scroll ao manual
+    // Com o Guide aberto, a roda rola as secções dele ou, por cima do índice, o
+    // índice, se ele não couber todo.
     if (showShortcutsModal) {
-        modalScrollY = constrain(modalScrollY + event.delta, 0, modalMaxScroll);
+        if (!rolarIndiceDoGuide(event.delta, mouseX, mouseY)) modalScrollY = constrain(modalScrollY + event.delta, 0, modalMaxScroll);
         return false;
     }
+    // Um menu da barra de baixo aberto (desde 21/Dez à tarde) não rola: só trava a
+    // página, e nada rola por baixo dele.
+    if (sobreMenuDaBarraEm(mouseX, mouseY)) return false;
 
     // Por cima da caixa das camadas, rola a lista dela, se não couber toda
     // (ver rolagemDasCamadas); e nunca mexe noutra coisa.
@@ -16284,14 +17908,24 @@ function mouseWheel(event) {
         rolarCamadas(event.delta);
         return false;
     }
-
-    // Só deixa fazer scroll se o rato estiver a sobrevoar a barra lateral
-    if (mouseX < sidebarWidth && mouseY > topBarHeight) {
-        // Cada lista rola por si: voltar ao alfabeto encontra-o onde estava.
-        if (modoCartaz) cartazScrollY += event.delta;
-        else alphabetScrollY += event.delta; // Soma o movimento
-        return false; // Bloqueia a página do browser de fazer scroll para baixo!
+    // Por cima da janela dos módulos, rola a grelha, se não couber toda (ver
+    // rolagemDosModulos); e nunca mexe noutra coisa.
+    if (sobreJanelaDosModulos()) {
+        rolarModulos(event.delta);
+        return false;
     }
+
+    // Por cima da janela das letras, rola a lista (as letras ou os cartazes),
+    // se não couber toda: cada lista rola por si, e voltar ao alfabeto
+    // encontra-o onde estava. O return false impede o browser de mover a página.
+    if (sobreJanelaDasLetras()) {
+        rolarLetras(event.delta);
+        return false;
+    }
+    // A janela das ferramentas e a barra de baixo não rolam: só travam a página,
+    // como as outras janelas. (De 18 a 20/Dez, o Guide e o pragmatipo.pt, soltos no
+    // canto de baixo, faziam o mesmo; de 20 a 21/Dez, também a janela do modo.)
+    if (sobreJanelaDasFerramentas() || sobreBarraDeBaixoEm(mouseX, mouseY)) return false;
 }
 
 // ==========================================
@@ -16310,167 +17944,15 @@ function setVisualTheme(theme) {
     }
 }
 
-// `parado` (opcional): a cinzento e sem realce; a escolha continua a ler-se.
-function drawSegmentedControl(cx, cy, w, h, options, selectedIdx, parado) {
-    var segW = w / options.length;
-    var startX = cx - w / 2;
+// (O drawSegmentedControl, que desenhava o Alphabet / Poster, o Fill / Dot e o
+// Letterpress / Free, com a escolha a negrito e sem contorno verde, saiu a
+// 21/Dez: as três são pílulas como as outras, ver ESCOLHAS_DE_DUAS.)
 
-    // Fundo do Controlo
-    fill(249); stroke(238); strokeWeight(0.75);
-    rect(cx, cy, w, h, 6 * globalScale);
-
-    for (var i = 0; i < options.length; i++) {
-        var segCX = startX + (i * segW) + (segW / 2);
-        var isHover = (mouseX > startX + i * segW && mouseX < startX + (i + 1) * segW && mouseY > cy - h / 2 && mouseY < cy + h / 2);
-
-        // Fundo do "Botão" selecionado
-        if (i === selectedIdx) {
-            fill(255); stroke(238); strokeWeight(0.75);
-            rect(segCX, cy, segW - 4 * globalScale, h - 4 * globalScale, 4 * globalScale);
-        } else if (isHover && !showShortcutsModal && !parado) {
-            fill(235); noStroke();
-            rect(segCX, cy, segW - 4 * globalScale, h - 4 * globalScale, 4 * globalScale);
-        }
-
-        // Linhas Divisórias
-        if (i > 0) {
-            stroke(238); strokeWeight(0.75);
-            line(startX + i * segW, cy - h / 3, startX + i * segW, cy + h / 3);
-        }
-
-        // Texto
-        noStroke();
-        fill(parado ? CINZENTO_PARADO : (i === selectedIdx ? [0, 200, 0] : 120));
-        textStyle(i === selectedIdx ? BOLD : NORMAL);
-        textSize(10.5 * globalScale);
-        text(options[i], segCX, cy);
-    }
-    textStyle(NORMAL);
-}
-
-// A GRELHA NUM CONTROLO SÓ (pedido do Ângelo, 8/Dez): a palavra «Grid», a escolha
-// entre Line e Dot, e o olho, que a mostra e a esconde. Até aí eram dois: o Line
-// grid | Dot grid, neste lugar e com a mesma largura, e o Toggle Grid, na linha das
-// ferramentas. A palavra só diz o que é, como «Type guides» por baixo das folhas, e
-// o olho alterna como o de lá: aberto com a grelha à vista, riscado com ela
-// escondida. O estilo e a vista são independentes: com a grelha escondida, o Line e
-// o Dot trocam na mesma, e vê-se ao abrir o olho. Entre os grupos, o separador mais
-// comprido, como no controlo da folha, ao lado. O desenho e os cliques usam os
-// mesmos limites: o Line e o Dot têm uma coluna cada um (45) e encontram-se ao meio.
-function limitesDaGrelha(cx, w) {
-    var coluna = 45 * globalScale;
-    return [cx - w / 2, cx - coluna, cx, cx + coluna, cx + w / 2];
-}
-
-// A parte debaixo do ponteiro: 0 a palavra, 1 Line, 2 Dot, 3 o olho.
-function parteDaGrelha(cx, w) {
-    var l = limitesDaGrelha(cx, w);
-    return mouseX < l[1] ? 0 : (mouseX < l[2] ? 1 : (mouseX < l[3] ? 2 : 3));
-}
-
-function drawControloDaGrelha(cx, cy, w, h, parado) {   // `parado`: como no drawSegmentedControl
-    var g = globalScale, l = limitesDaGrelha(cx, w);
-    fill(249); stroke(238); strokeWeight(0.75);
-    rect(cx, cy, w, h, 6 * g);
-
-    var sobre = !parado && !showShortcutsModal && mouseY > cy - h / 2 && mouseY < cy + h / 2 &&
-                mouseX > l[0] && mouseX < l[4] ? parteDaGrelha(cx, w) : -1;
-    for (var i = 0; i < 4; i++) {
-        var pcx = (l[i] + l[i + 1]) / 2, pw = l[i + 1] - l[i];
-        var escolhida = (i === 1 && currentGridStyle === 'lines') || (i === 2 && currentGridStyle === 'dots');
-        if (escolhida) {
-            fill(255); stroke(238); strokeWeight(0.75);
-            rect(pcx, cy, pw - 4 * g, h - 4 * g, 4 * g);
-        } else if (i > 0 && i === sobre) {
-            fill(235); noStroke();
-            rect(pcx, cy, pw - 4 * g, h - 4 * g, 4 * g);
-        }
-        if (i > 0) {
-            var entreGrupos = (i !== 2);
-            stroke(entreGrupos ? 225 : 238); strokeWeight(0.75);
-            var meia = entreGrupos ? h / 2 - 3 * g : h / 3;
-            line(l[i], cy - meia, l[i], cy + meia);
-        }
-        if (i === 3) {
-            // O olho, a 20 como os ícones da barra (a função é a da pílula das
-            // guias, onde ele tem 14).
-            desenharIconeDasGuias(showSmallGrid ? 1 : 2, pcx, cy,
-                                  color(parado ? CINZENTO_PARADO : (i === sobre ? 40 : 80)), g * 20 / 14);
-            continue;
-        }
-        noStroke(); textSize(10.5 * g);
-        fill(parado ? color(CINZENTO_PARADO) : (i === 0 ? color(80) : (escolhida ? color(0, 200, 0) : color(120))));
-        textStyle(i === 0 || escolhida ? BOLD : NORMAL);
-        text(['Grid', 'Line', 'Dot'][i], pcx, cy);
-    }
-    textStyle(NORMAL);
-}
-
-// A FOLHA NUM CONTROLO SÓ: formato e orientação são a mesma coisa — a folha
-// em que se desenha. Seis segmentos, F1 · F2 · F3 ‖ ao alto · deitada ‖ papel A,
-// com uma escolha em cada um dos dois primeiros grupos; o último liga e desliga
-// a linha do papel A. A largura é a de antes, cinco colunas. Os cliques usam
-// segmentoDaFolha.
-var SEGMENTOS_DA_FOLHA = 6;
-
-function segmentoDaFolha(cx, w) {
-    return constrain(Math.floor((mouseX - (cx - w / 2)) / (w / SEGMENTOS_DA_FOLHA)), 0, SEGMENTOS_DA_FOLHA - 1);
-}
-
-function drawControloDaFolha(cx, cy, w, h, parado) {   // `parado`: como no drawSegmentedControl
-    var segW = w / SEGMENTOS_DA_FOLHA;
-    var startX = cx - w / 2;
-    fill(249); stroke(238); strokeWeight(0.75);
-    rect(cx, cy, w, h, 6 * globalScale);
-
-    var sobre = !parado && !showShortcutsModal && mouseY > cy - h / 2 && mouseY < cy + h / 2 &&
-                mouseX > startX && mouseX < startX + w ? segmentoDaFolha(cx, w) : -1;
-    for (var i = 0; i < SEGMENTOS_DA_FOLHA; i++) {
-        var segCX = startX + (i * segW) + (segW / 2);
-        var escolhido = (i < 3) ? (i === currentArtboardIdx) : (i === 3 ? !isLandscape : (i === 4 ? isLandscape : showPapelA));
-        if (escolhido) {
-            fill(255); stroke(238); strokeWeight(0.75);
-            rect(segCX, cy, segW - 4 * globalScale, h - 4 * globalScale, 4 * globalScale);
-        } else if (i === sobre) {
-            fill(235); noStroke();
-            rect(segCX, cy, segW - 4 * globalScale, h - 4 * globalScale, 4 * globalScale);
-        }
-        // Entre os grupos, o separador vai de ponta a ponta.
-        if (i > 0) {
-            var entreGrupos = (i === 3 || i === 5);
-            stroke(entreGrupos ? 225 : 238); strokeWeight(0.75);
-            var meia = entreGrupos ? h / 2 - 3 * globalScale : h / 3;
-            line(startX + i * segW, cy - meia, startX + i * segW, cy + meia);
-        }
-        if (i < 3) {
-            noStroke(); fill(parado ? color(CINZENTO_PARADO) : (escolhido ? color(0, 200, 0) : color(120)));
-            textStyle(escolhido ? BOLD : NORMAL); textSize(10.5 * globalScale);
-            text('F' + (i + 1), segCX, cy);
-        } else {
-            // A folha: o rectangle da Phosphor (escolha do Ângelo, 30/Nov),
-            // deitado no Landscape e rodado um quarto de volta no Portrait; o
-            // papel A é o rectangle-dashed, ao alto como a folha que mostra.
-            // No cinzento dos ícones da barra, a 20 como eles; escolhida, fica
-            // verde como uma ferramenta activa.
-            var deitada = (i === 4);
-            var corFolha = parado ? color(CINZENTO_PARADO) : (escolhido ? color(0, 200, 0) : (i === sobre ? color(40) : color(80)));
-            var imgFolha = (i === 5) ? toolIcons.folhaTracejada : toolIcons.folha;
-            if (!desenharIconeDaPasta(imgFolha, segCX, cy, 20 * globalScale, corFolha, deitada ? 0 : 90)) {
-                // Sem o ficheiro, a folha desenhada de antes, na proporção das
-                // folhas (cerca de 0,7), com o traço dos ícones da barra.
-                var curto = 10.5 * globalScale, longo = 15 * globalScale;
-                noFill(); strokeJoin(ROUND);
-                stroke(corFolha);
-                strokeWeight(globalScale + 0.4);
-                if (i === 5) drawingContext.setLineDash([2.5 * globalScale, 2 * globalScale]);
-                rect(segCX, cy, deitada ? longo : curto, deitada ? curto : longo, 1.5 * globalScale);
-                drawingContext.setLineDash([]);
-                strokeJoin(MITER);
-            }
-        }
-    }
-    textStyle(NORMAL);
-}
+// (O controlo da grelha e o da folha, que estavam na barra de cima, saíram na
+// noite de 20/Dez: a grelha passou para a barra por baixo de cada folha, e a
+// folha para o cabeçalho de cada folha. Desde 21/Dez a grelha está na barra de
+// baixo, ver A BARRA DE BAIXO, e a folha na janela das letras, ver A FOLHA, NA
+// JANELA DAS LETRAS.)
 
 // --- DIÁLOGOS NATIVOS (alert / confirm) ---
 // Os diálogos do browser roubam o foco e engolem o mouseup: quando se fecham,
@@ -16733,7 +18215,7 @@ function flipCompositionHorizontal() {
     var lugaresDaSelecao = selectedObjects.map(function (o) { return placedObjects.indexOf(o); });
 
     // 3. Testar a Colocação (Garante que não sai do Artboard)
-    var backup = JSON.parse(JSON.stringify(placedObjects));
+    var backup = fotografiaDoDesenho();
     placedObjects = [];
     rebuildCollisionMap();
 
@@ -16750,7 +18232,7 @@ function flipCompositionHorizontal() {
             // podia ser duas peças a quererem a mesma célula.
             motivo = isObjInsideArtboard(newObjects[i])
                 ? 'two modules would end up on top of each other'
-                : 'part of it would fall outside the sheet';
+                : 'part of it would fall outside the frame';
             break;
         }
     }
@@ -18303,7 +19785,7 @@ var MEMORIA_DO_PROJECTO = [
     'currentArtboardIdx', 'isLandscape', 'telaPorEscolher', 'letraReferencia', 'jaAvisouDaFolha', 'showGuides', 'guiasBloqueadas',
     'guidesY', 'guidesX', 'historicos',
     // a vista
-    'tileSize', 'panX', 'panY', 'alphabetScrollY', 'cartazScrollY', 'modalScrollY', 'categoriasAbertas', 'showShortcutsModal',
+    'tileSize', 'panX', 'panY', 'alphabetScrollY', 'cartazScrollY', 'modalScrollY', 'rolagemDoIndiceDoGuide', 'categoriaDoGuide', 'showShortcutsModal',
     'showWordPreview', 'previewText', 'previewSpacing', 'showAlphabetPreview', 'escalaDoAlfabeto', 'listaImpressaoAberta',
     'camadasEscolhidas', 'rolagemDasCamadas', 'chaveDaRolagem', 'camadaDaPaletaAberta', 'dicaDaPeca', 'dicaDasVersoes',
     'dicaDasCamadas', 'dicaDaCamadaBloqueada', 'veuDasFolhas', 'comandosDasFolhas', 'folhaApontada', 'botaoCarregado',
@@ -18547,20 +20029,68 @@ function botaoSimples(estilos, aoClicar) {
     return b;
 }
 
-// O Guide e o pragmatipo.pt: os botões do rodapé da barra lateral da ferramenta,
-// com o tamanho e as cores deles (ver btnAtalhos e btnHome). Ao passar, mais escuro
-// do que lá: aqui o fundo é o cinzento da página, e com o 235 o botão sumia-se.
-function botaoDaPagina(texto, dica, aoClicar) {
-    var fora = { 'background': '#f9f9f9', 'color': '#969696' };
-    var b = botaoSimples({ 'width': '124px', 'height': '34px', 'border-radius': '6px', 'display': 'flex', 'align-items': 'center',
-        'justify-content': 'center', 'white-space': 'nowrap', 'font': '700 9.5px ' + PILHA_DE_FONTES },
-        function () { estilo(b, fora); aoClicar(); });   // o que ele abre pode tapá-lo: não fica aceso
-    b.textContent = texto;
+// As medidas da página dos projectos são as das janelas da ferramenta: a margem
+// por fora (MARGEM_DA_JANELA), o espaço entre as coisas e o padding da janela
+// (MARGEM_DOS_MODULOS), os botões (CAIXA_DAS_JANELAS, com os ícones de
+// ICONE_DAS_JANELAS) e os cantos (CANTO_DAS_JANELAS). Desde a noite de 20/Dez,
+// 10, 10 e 30, como na ferramenta (pedido do Ângelo: «Sim, passa também»); até
+// aí 13, 11 e 34. Até 22/Dez, o Guide e o pragmatipo.pt eram dois botões com
+// texto, da largura das janelas (LARGURA_DAS_JANELAS), no canto de baixo.
+
+// A casa e o livro da janela da página: os botões da barra de navegação da
+// ferramenta (ver desenharBarraDeNavegacao), com as caixas, os ícones e as dicas
+// deles, e o contorno verde ao passar.
+function botaoDaJanela(qual, dica, aoClicar) {
+    var fora = '#eee';
+    var b = botaoSimples({ 'flex': '0 0 auto', 'width': CAIXA_DAS_JANELAS + 'px', 'height': CAIXA_DAS_JANELAS + 'px', 'border-radius': '6px',
+        'background': '#f9f9f9', 'border': '0.75px solid ' + fora, 'display': 'flex', 'align-items': 'center', 'justify-content': 'center' },
+        function () { repouso(); aoClicar(); });   // o que ele abre pode tapá-lo: não fica com o contorno de passar
+    // Aceso (o Guide, enquanto está aberto: ver acenderGuideDaPagina), o contorno não muda com o ponteiro.
+    function repouso() { if (!b.hasAttribute('data-aceso')) estilo(b, { 'border-color': fora }); }
     b.title = dica;
-    estilo(b, fora);
-    b.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch') estilo(b, { 'background': '#e0e0e0', 'color': '#505050' }); });
-    b.addEventListener('pointerleave', function () { estilo(b, fora); });
+    b.setAttribute('aria-label', dica);
+    b.appendChild(iconeDaJanela(qual));
+    b.addEventListener('pointerenter', function (e) {
+        if (e.pointerType !== 'touch' && !b.hasAttribute('data-aceso')) estilo(b, { 'border-color': '#00c800' });
+    });
+    b.addEventListener('pointerleave', repouso);
     return b;
+}
+
+// O botão Guide da página, aceso enquanto o Guide está aberto por cima dela, como
+// o da barra de navegação da ferramenta (desde 23/Dez: o Guide é uma janela por
+// baixo dele, e já não há véu que o tape).
+function acenderGuideDaPagina(aceso) {
+    var b = overlayProjectos && overlayProjectos.querySelector('button[aria-label="Guide"]');
+    if (!b) return;
+    if (aceso) b.setAttribute('data-aceso', ''); else b.removeAttribute('data-aceso');
+    estilo(b, { 'background': aceso ? 'rgb(220, 255, 220)' : '#f9f9f9', 'border-color': aceso ? 'rgb(0, 150, 0)' : '#eee' });
+}
+
+// O ícone: o SVG da barra de navegação (casa.svg, guia.svg), a preto como lá. Se
+// o ficheiro não chegar (por exemplo, ainda sem estar no GitHub), os traços de
+// desenharIconeDaNavegacao, como lá.
+function iconeDaJanela(qual) {
+    var lado = ICONE_DAS_JANELAS + 'px', ns = 'http://www.w3.org/2000/svg';
+    var img = elemento('img', { 'display': 'block', 'width': lado, 'height': lado, 'pointer-events': 'none' });
+    img.alt = '';
+    img.draggable = false;
+    img.addEventListener('error', function () {
+        var svg = estilo(document.createElementNS(ns, 'svg'), { 'display': 'block', 'width': lado, 'height': lado, 'fill': 'none',
+            'stroke': '#505050', 'stroke-width': '1.3', 'pointer-events': 'none' });
+        svg.setAttribute('viewBox', '-9 -9 18 18');
+        (qual === 'casa'
+            ? [['path', { d: 'M-7 -1 L0 -7.5 L7 -1' }], ['rect', { x: -5.5, y: -1.5, width: 11, height: 9 }]]
+            : [['rect', { x: -7, y: -5.5, width: 6.5, height: 11, rx: 1 }], ['rect', { x: 0.5, y: -5.5, width: 6.5, height: 11, rx: 1 }]]
+        ).forEach(function (f) {
+            var el = document.createElementNS(ns, f[0]);
+            for (var k in f[1]) el.setAttribute(k, f[1][k]);
+            svg.appendChild(el);
+        });
+        if (img.parentNode) img.parentNode.replaceChild(svg, img);
+    });
+    img.src = BASE_PATH + qual + '.svg';
+    return img;
 }
 
 // Os dois primeiros cartões, a tracejado: começar um projecto novo, ou trazer um
@@ -18608,8 +20138,8 @@ function quandoFoi(ms) {
 
 // `opcoes` (opcional): { realcar: o id do cartão acabado de chegar, pedirNome:
 // abre logo a caixa do nome }. Com a página já à vista, refá-la no mesmo sítio.
-// A barra de cima e os botões do fundo ficam parados, como na ferramenta; o
-// título e os cartões rolam.
+// A casa, o Guide, o nome e a nota ficam parados; o título e os cartões rolam,
+// dentro da janela.
 function mostrarProjectos(opcoes) {
     opcoes = opcoes || {};
     fecharMenu();
@@ -18651,27 +20181,39 @@ function mostrarProjectos(opcoes) {
         }
     });
 
-    // --- A BARRA DE CIMA: só o nome e, do lado oposto, de quem são os projectos.
+    // --- UMA JANELA SÓ, em cima, ao meio (pedido do Ângelo, 22/Dez: «quero que a
+    // casa e o guide fiquem centrados. Quero que a opção do novo projeto, do
+    // importar e dos projetos, que esteja dentro da janela da navbar… o
+    // pragmatipo, o Ângelo e o código vão para o fundo desta janela»). No sítio da
+    // barra de navegação da ferramenta, com as medidas e as cores das janelas: em
+    // cima, ao meio, a casa (o pragmatipo.pt) e o livro (o Guide), como lá; depois
+    // o título e os cartões, que rolam dentro dela quando não cabem; ao fundo, o
+    // nome e, do lado oposto, de quem são os projectos. Tem a largura dos cartões e
+    // cresce com eles até à do ecrã (ver acertarAJanela). Até aí, o nome e o código
+    // estavam numa faixa a toda a largura, em cima, o Guide e o pragmatipo.pt eram
+    // botões com texto no canto de baixo à esquerda, e os cartões enchiam a
+    // largura do ecrã.
     var ix = lerProjectos(), meus = projectosDaPessoa(ix);
-    var topo = elemento('div', { 'flex': '0 0 auto', 'box-sizing': 'border-box', 'min-height': (34 + 2 * MARGEM_DA_JANELA) + 'px', 'background': '#f9f9f9',
-        'display': 'flex', 'align-items': 'center', 'justify-content': 'space-between', 'gap': '14px', 'padding': MARGEM_DA_JANELA + 'px' });
-    topo.appendChild(elemento('div', { 'font': '700 20px ' + PILHA_DE_FONTES, 'letter-spacing': '-0.2px' }, 'Pragmatipo'));
-    topo.appendChild(elemento('div', { 'color': '#969696', 'text-align': 'right', 'min-width': '0', 'overflow-wrap': 'anywhere' }, quemEstaNaPagina()));
-    ov.appendChild(topo);
+    var janela = elemento('div', { 'flex': '0 1 auto', 'min-height': '0', 'align-self': 'center', 'box-sizing': 'border-box',
+        'max-width': 'calc(100% - ' + 2 * MARGEM_DA_JANELA + 'px)', 'margin': MARGEM_DA_JANELA + 'px 0 0', 'display': 'flex',
+        'flex-direction': 'column', 'gap': MARGEM_DOS_MODULOS + 'px', 'padding': MARGEM_DOS_MODULOS + 'px',
+        'background': 'rgba(249, 249, 249, ' + (235 / 255).toFixed(3) + ')', 'border': '0.75px solid #eee', 'border-radius': CANTO_DAS_JANELAS + 'px' });
+    var cimo = elemento('div', { 'flex': '0 0 auto', 'display': 'flex', 'justify-content': 'center', 'gap': MARGEM_DOS_MODULOS + 'px' });
+    cimo.appendChild(botaoDaJanela('casa', 'pragmatipo.pt', function () { fecharMenu(); goToSite(); }));
+    cimo.appendChild(botaoDaJanela('guia', 'Guide', abrirGuideNaPagina));
+    janela.appendChild(cimo);
 
-    // --- NA PARTE CINZENTA, o título e os cartões: 13 até às bordas, 11 entre eles.
-    var rola = elemento('div', { 'flex': '1 1 0', 'min-height': '0', 'overflow-x': 'hidden', 'overflow-y': 'auto', 'overscroll-behavior': 'contain',
-        'touch-action': 'pan-y', 'outline': 'none' });
+    // No meio, o título e os cartões, que rolam.
+    var rola = elemento('div', { 'flex': '0 1 auto', 'min-height': '0', 'overflow-x': 'hidden', 'overflow-y': 'auto', 'overscroll-behavior': 'contain',
+        'touch-action': 'pan-y', 'outline': 'none', 'border-bottom': '1px solid transparent' });
     rola.setAttribute('data-rola', '');
     rola.tabIndex = -1;
     rola.addEventListener('scroll', function () { if (menuDeQuem === 'projecto') fecharMenu(); });
-    var nomeDaPagina = elemento('div', { 'display': 'flex', 'flex-wrap': 'wrap', 'align-items': 'baseline', 'column-gap': '14px',
-        'padding': MARGEM_DA_JANELA + 'px ' + MARGEM_DA_JANELA + 'px 0' });
+    var nomeDaPagina = elemento('div', { 'display': 'flex', 'flex-wrap': 'wrap', 'align-items': 'baseline', 'column-gap': '14px' });
     nomeDaPagina.appendChild(elemento('span', { 'font': '700 14px ' + PILHA_DE_FONTES }, 'Your projects'));
     if (meus.length) nomeDaPagina.appendChild(elemento('span', { 'color': '#6e6e6e' }, dicaDeAbrirProjecto()));
     rola.appendChild(nomeDaPagina);
-    var grelha = elemento('div', { 'display': 'grid', 'gap': '11px', 'padding': '11px ' + MARGEM_DA_JANELA + 'px 0', 'box-sizing': 'border-box',
-        'grid-template-columns': 'repeat(auto-fill, minmax(min(' + LARGURA_DO_CARTAO + 'px, 100%), 1fr))' });
+    var grelha = elemento('div', { 'display': 'grid', 'gap': MARGEM_DOS_MODULOS + 'px', 'margin-top': MARGEM_DOS_MODULOS + 'px', 'box-sizing': 'border-box' });
     grelha.appendChild(cartaoDeJuntar('New project', SINAL_DE_MAIS, pedirProjectoNovo));
     grelha.appendChild(cartaoDeJuntar('Import project', SINAL_DE_IMPORTAR, function () {
         paginaAbertaEm = Date.now();   // o 2.º clique de um duplo clique não abre outra escolha de ficheiro
@@ -18687,18 +20229,22 @@ function mostrarProjectos(opcoes) {
         grelha.appendChild(cartaoDoProjecto(i.p, i.d, i.mudou));
     });
     rola.appendChild(grelha);
-    ov.appendChild(rola);
+    janela.appendChild(rola);
 
-    // --- AO FUNDO, no mesmo cinzento: o Guide e o pragmatipo.pt, no sítio que têm
-    // na barra lateral da ferramenta (ver btnAtalhos e btnHome), e a nota à direita.
-    var pe = elemento('div', { 'flex': '0 0 auto', 'box-sizing': 'border-box', 'min-height': ALTURA_RODAPE_LATERAL + 'px', 'display': 'flex',
-        'align-items': 'flex-end', 'justify-content': 'space-between', 'gap': '14px', 'padding': '10px ' + MARGEM_DA_JANELA + 'px 8px',
-        'border-top': '1px solid transparent' });
-    var botoes = elemento('div', { 'flex': '0 0 auto', 'display': 'flex', 'flex-direction': 'column', 'gap': '9px' });
-    botoes.appendChild(botaoDaPagina('Guide', 'Guide & keyboard shortcuts', abrirGuideNaPagina));
-    botoes.appendChild(botaoDaPagina('pragmatipo.pt', 'Back to pragmatipo.pt', function () { fecharMenu(); goToSite(); }));
-    pe.appendChild(botoes);
-    var nota = elemento('div', { 'color': '#6e6e6e', 'line-height': '16px', 'min-width': '0', 'padding': '9px 0', 'text-align': 'right', 'text-wrap': 'balance' }, MODO_DEMO
+    // Ao fundo da janela, o nome e, do lado oposto, de quem são os projectos.
+    var fundo = elemento('div', { 'flex': '0 0 auto', 'min-height': CAIXA_DAS_JANELAS + 'px', 'display': 'flex', 'align-items': 'center',
+        'justify-content': 'space-between', 'gap': '14px' });
+    fundo.appendChild(elemento('div', { 'font': '700 14px ' + PILHA_DE_FONTES, 'white-space': 'nowrap' }, 'Pragmatipo'));
+    fundo.appendChild(elemento('div', { 'color': '#969696', 'text-align': 'right', 'min-width': '0', 'overflow-wrap': 'anywhere' }, quemEstaNaPagina()));
+    janela.appendChild(fundo);
+    ov.appendChild(janela);
+
+    // --- AO FUNDO DO ECRÃ, ao meio, a nota (pedido do Ângelo, 22/Dez: «podes pôr
+    // esta informação centrada no ecrã»; até aí, no canto de baixo à direita, com
+    // o Guide e o pragmatipo.pt no da esquerda).
+    var pe = elemento('div', { 'flex': '0 0 auto', 'margin-top': 'auto', 'box-sizing': 'border-box', 'display': 'flex', 'justify-content': 'center',
+        'padding': MARGEM_DOS_MODULOS + 'px ' + MARGEM_DA_JANELA + 'px ' + MARGEM_DA_JANELA + 'px' });
+    var nota = elemento('div', { 'color': '#6e6e6e', 'line-height': '16px', 'min-width': '0', 'padding': (CAIXA_DAS_JANELAS - 16) / 2 + 'px 0', 'text-align': 'center', 'text-wrap': 'balance' }, MODO_DEMO
         ? 'Demo: your projects are not saved or sent. To keep one, save it as a file.'
         : autosaveOK
         ? 'Projects stay in this browser, even if you refresh or close this tab.'
@@ -18706,14 +20252,34 @@ function mostrarProjectos(opcoes) {
     if (!autosaveOK && !MODO_DEMO) estilo(nota, { 'color': '#c00' });
     pe.appendChild(nota);
     ov.appendChild(pe);
-    // Com cartões escondidos por baixo, um traço, como o do cimo desse rodapé.
+    // Com cartões escondidos por baixo, um traço ao fundo da parte que rola.
     var verSeHaMais = function () {
-        estilo(pe, { 'border-top-color': rola.scrollHeight - rola.clientHeight - rola.scrollTop > 1 ? '#ddd' : 'transparent' });
+        estilo(rola, { 'border-bottom-color': rola.scrollHeight - rola.clientHeight - rola.scrollTop > 1 ? '#ddd' : 'transparent' });
+    };
+    // As colunas: tantas como os cartões, até onde o ecrã deixa (pelo menos uma,
+    // que encolhe num ecrã mais estreito do que um cartão); a janela com a largura
+    // delas, mais a de uma barra de rolar que ocupe lugar (no Mac, só se o
+    // sistema o pedir).
+    var nCartoes = grelha.children.length;
+    var acertarAJanela = function () {
+        var L = LARGURA_DO_CARTAO, G = MARGEM_DOS_MODULOS, P = MARGEM_DOS_MODULOS, B = 0.75;
+        var cabe = ov.clientWidth - 2 * MARGEM_DA_JANELA - 2 * P - 2 * B;
+        var n = Math.max(1, Math.min(nCartoes, Math.floor((cabe + G) / (L + G))));
+        var largura = n * L + (n - 1) * G + 2 * P + 2 * B;
+        estilo(grelha, { 'grid-template-columns': 'repeat(' + n + ', minmax(0, ' + L + 'px))' });
+        estilo(janela, { 'width': largura + 'px' });
+        var barra = rola.offsetWidth - rola.clientWidth;
+        if (barra > 0) estilo(janela, { 'width': (largura + barra) + 'px' });
+        verSeHaMais();
     };
     rola.addEventListener('scroll', verSeHaMais);
-    if (window.ResizeObserver) new ResizeObserver(verSeHaMais).observe(rola);   // corre logo, e com a janela a mudar de tamanho
+    if (window.ResizeObserver) {
+        new ResizeObserver(verSeHaMais).observe(rola);    // corre logo, e com a janela a mudar de tamanho
+        new ResizeObserver(acertarAJanela).observe(ov);   // o ecrã a mudar de largura
+    }
 
     document.body.appendChild(ov);
+    acertarAJanela();   // já com a largura do ecrã
     overlayProjectos = ov;
     if (antes) { rola.scrollTop = rolado; antes.remove(); }
     paginaAbertaEm = Date.now();
@@ -18735,7 +20301,7 @@ function dicaDeAbrirProjecto() {
 // nada desenhado). Um registo estragado não pode levar a página inteira atrás.
 // Os contornos são os das letras da Preview alphabet, que também se abrem com um
 // duplo clique: mais escuro ao passar, verde no escolhido.
-var LARGURA_DO_CARTAO = 220, ALTURA_DO_CARTAO = 200;   // a largura é a menor: os cartões enchem a linha
+var LARGURA_DO_CARTAO = 220, ALTURA_DO_CARTAO = 200;   // desde 22/Dez, a das colunas (até aí, a menor: os cartões enchiam a linha)
 function cartaoDoProjecto(p, d, mudou) {
     var cartao = elemento('div', { 'position': 'relative', 'height': ALTURA_DO_CARTAO + 'px', 'min-width': '0', 'box-sizing': 'border-box',
         'background': '#fff', 'border': '1px solid #e2e2e2', 'border-radius': '6px', 'overflow': 'hidden' });
@@ -18761,7 +20327,7 @@ function cartaoDoProjecto(p, d, mudou) {
     }
     abrir.appendChild(mini);
 
-    var pe = elemento('span', { 'flex': '0 0 auto', 'display': 'block', 'border-top': '1px solid #eee', 'padding': '8px 44px 9px 10px' });
+    var pe = elemento('span', { 'flex': '0 0 auto', 'display': 'block', 'border-top': '1px solid #eee', 'padding': '8px 42px 9px 10px' });
     var corta = { 'display': 'block', 'overflow': 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' };
     var nome = elemento('span', corta, p.nome);
     estilo(nome, { 'font': '700 12px ' + PILHA_DE_FONTES, 'line-height': '16px', 'margin': '0 0 1px' });
@@ -18777,7 +20343,7 @@ function cartaoDoProjecto(p, d, mudou) {
     abrir.title = p.nome;
     cartao.appendChild(abrir);
 
-    var pontos = botaoSimples({ 'position': 'absolute', 'right': '7px', 'bottom': '7px', 'width': '34px', 'height': '34px', 'border-radius': '6px',
+    var pontos = botaoSimples({ 'position': 'absolute', 'right': '9px', 'bottom': '9px', 'width': CAIXA_DAS_JANELAS + 'px', 'height': CAIXA_DAS_JANELAS + 'px', 'border-radius': '6px',
         'display': 'flex', 'align-items': 'center', 'justify-content': 'center', 'color': '#969696',
         'font': '700 15px ' + PILHA_DE_FONTES, 'letter-spacing': '1px' }, function () { escolherCartao(p.id); abrirMenuDoProjecto(p.id, pontos); });
     pontos.textContent = '···';
@@ -18833,8 +20399,8 @@ function cliqueNoCartao(id, e, botaoDele) {
 // O mesmo da ferramenta, desenhado no canvas, que enquanto ele está aberto passa
 // para cima da página (pedido do Ângelo, 7/Dez: um botão Guide também aqui). Vai
 // para o fim do body, e não só para um z-index maior: no Cargo está dentro de um
-// bloco que fica sempre por baixo dela. A página continua à vista por trás,
-// escurecida, e não responde. Os cliques, a roda, os toques e o Esc são do Guide
+// bloco que fica sempre por baixo dela. A página continua à vista por trás
+// (escurecida, até 23/Dez) e não responde. Os cliques, a roda, os toques e o Esc são do Guide
 // (ver guideNaPagina no mousePressed, no mouseWheel e no zonaDoToque).
 function abrirGuideNaPagina() {
     var tela = document.querySelector('canvas.p5Canvas');
@@ -18842,6 +20408,7 @@ function abrirGuideNaPagina() {
     fecharMenu();
     abrirManual();
     guideNaPagina = { tela: tela, pai: tela.parentNode, irmao: tela.nextSibling, aberto: Date.now() };
+    acenderGuideDaPagina(true);
     overlayProjectos.inert = true;
     redraw();   // antes de o canvas se ver: ainda tem a ferramenta, ou nada
     document.body.appendChild(tela);
@@ -18862,6 +20429,7 @@ function fecharGuideNaPagina() {
     var g = guideNaPagina;
     guideNaPagina = null;
     showShortcutsModal = false;
+    acenderGuideDaPagina(false);
     g.tela.style.setProperty('z-index', '9998', 'important');
     g.pai.insertBefore(g.tela, g.irmao && g.irmao.parentNode === g.pai ? g.irmao : null);
     paginaAbertaEm = Date.now();
@@ -19270,21 +20838,9 @@ function svgDaMiniatura(d, larg, alt) {
         '<g id="t">' + corpo + '</g><use href="#t" xlink:href="#t"/></svg>';
 }
 
-// O nome do projecto aberto, por baixo do botão Projects. Cortado se não couber;
-// devolve a dica com ele inteiro, para quando o rato passa por cima.
-function desenharNomeDoProjecto() {
-    if (MODO_CONSULTA || !projectoAberto) return null;
-    var g = globalScale, b = btnProjectos, x = b.x - b.w / 2 + 10 * g, y = LINHA_MODULOS * g, larg = b.w - 12 * g;
-    push();
-    noStroke(); fill(138);
-    textAlign(LEFT, CENTER); textStyle(NORMAL); textSize(11 * g);
-    var texto = encurtar(projectoAberto.nome, larg);
-    text(texto, x, y);
-    pop();
-    var sobre = !showShortcutsModal && !menuAberto && !interfaceBloqueada() && pairaLivre() && !ponteiroForaDaJanela &&
-                mouseX > x && mouseX < x + larg && mouseY > y - 10 * g && mouseY < y + 10 * g;
-    return (sobre && texto !== projectoAberto.nome) ? { texto: projectoAberto.nome, x: b.x, y: y + 34 * g } : null;
-}
+// (O nome do projecto aberto, que até 20/Dez ficava à esquerda do botão
+// Projects, na linha das ferramentas, está desde então na barra de navegação,
+// à esquerda da casa: ver getBarraDeNavegacao e desenharBarraDeNavegacao.)
 
 // --- SESSÕES ---------------------------------------------------------------
 // Conta quantas vezes cada participante voltou *para desenhar*. Abrir a página
@@ -20823,8 +22379,15 @@ var sairDepoisDeAvaliar = false;
 
 var numeroDaUltimaSessao = null;   // a da visita em que se trabalhou por último, noutro projecto
 
-// A ferramenta está trancada — pelo portão, pela avaliação ou pela página dos projectos?
-function interfaceBloqueada() { return !portaoAberto || avaliacaoAberta || !!overlayProjectos; }
+// A ferramenta está trancada — pelo portão, pela avaliação, pela página dos
+// projectos ou pelo ecrã de abertura do carregador? Esse só existe online (no
+// Cargo, #pragmatipo-abertura) e tapa a ferramenta até ela desenhar e passarem
+// 3,5 s. Ao recarregar dentro de um projecto, ela já está por baixo: um clique,
+// um arrasto ou uma tecla mexiam nas peças sem se ver (revisão de 22/Dez).
+function interfaceBloqueada() { return !portaoAberto || avaliacaoAberta || !!overlayProjectos || aberturaPorCima(); }
+function aberturaPorCima() {
+    return typeof document !== 'undefined' && !!document.getElementById && !!document.getElementById('pragmatipo-abertura');
+}
 
 function jaAvaliou() {
     return !!lerTexto(CHAVE_AVALIACAO);
@@ -21169,77 +22732,10 @@ function ratoSobreMenu() {
            ratoNaJanela.y >= r.top && ratoNaJanela.y <= r.bottom;
 }
 
-// Largura do Export e do Projects (até 7/Dez, o Import; até 1/Dez, também o Clear), à escala 1: desde
-// 1/Dez, a da coluna das notas da direita (a miniatura de 108 com 6 de cada
-// lado), para ficarem todos com o mesmo comprimento (pedido do Ângelo). Foi
-// 100, depois 72, e 88 na manhã de 1/Dez, até a caixa das camadas pedir mais
-// largura; 100 até à noite de 1/Dez, e 120 desde o cadeado de cada camada (ver
-// getCamadasBounds). Entra também na largura ideal do calculateLayout, para a
-// escala só encolher quando deixa mesmo de caber.
-var LARGURA_BOTAO_MENU = 120;
-
-// Gatilho de menu: texto e uma seta, no mesmo estilo dos outros botões.
-// O vermelho (`perigo`) era o do Clear, o destrutivo, que saiu a 1/Dez: hoje
-// nenhum destes botões o usa. O texto vai encostado à esquerda, com a mesma
-// folga que a seta tem à direita. `marca` é o sinal à direita: 'seta' nos que
-// abrem menu, 'projectos' no Projects (os quatro quadrados da página que abre),
-// 'importar' no Import da consulta (uma seta a descer para um tabuleiro), todos
-// na cor do texto.
-function desenharBotaoMenu(b, texto, aberto, perigo, marca) {
-    var sobre = !showShortcutsModal && dentroDe(b);
-    var activo = aberto || sobre;
-    push();
-    rectMode(CENTER); textAlign(LEFT, CENTER);
-    if (perigo) {
-        fill(activo ? [255, 200, 200] : [255, 235, 235]);
-        stroke(activo ? [255, 50, 50] : [255, 205, 205]);
-    } else {
-        fill(activo ? [220, 255, 220] : 249);
-        stroke(activo ? [0, 150, 0] : 238);
-    }
-    strokeWeight(0.75);
-    rect(b.x, b.y, b.w, b.h, 6 * globalScale);
-
-    noStroke();
-    fill(perigo ? [200, 40, 40] : (activo ? [0, 130, 0] : 110));
-    textSize(11 * globalScale); textStyle(BOLD);
-    text(texto, b.x - b.w / 2 + 10 * globalScale, b.y);
-    textStyle(NORMAL);
-
-    var g = globalScale;
-    var sx = b.x + b.w / 2 - 12 * g, sy = b.y;
-    stroke(perigo ? [200, 40, 40] : (activo ? [0, 130, 0] : 110));
-    strokeWeight(1.2 * g); noFill();
-    var corSinal = perigo ? color(200, 40, 40) : (activo ? color(0, 130, 0) : color(110));
-    if (marca === 'importar') {
-        // O ícone que o Guide usa para o Import (o file-arrow-down da Phosphor,
-        // importar.svg; pedido do Ângelo, 1/Dez, ponto 10), na cor do texto.
-        // Sem o ficheiro, o sinal desenhado de antes (uma seta a entrar num
-        // tabuleiro).
-        if (!desenharIconeDaPasta(toolIcons.importar, sx, sy, 14 * g, corSinal)) {
-            line(sx, sy - 4.5 * g, sx, sy + 1.2 * g);                 // haste
-            line(sx - 2.6 * g, sy - 1.4 * g, sx, sy + 1.2 * g);       // ponta
-            line(sx, sy + 1.2 * g, sx + 2.6 * g, sy - 1.4 * g);
-            line(sx - 4.2 * g, sy + 0.8 * g, sx - 4.2 * g, sy + 4 * g);   // tabuleiro
-            line(sx - 4.2 * g, sy + 4 * g, sx + 4.2 * g, sy + 4 * g);
-            line(sx + 4.2 * g, sy + 4 * g, sx + 4.2 * g, sy + 0.8 * g);
-        }
-    } else if (marca === 'projectos') {
-        // O squares-four da Phosphor (7/Dez); sem o ficheiro, quatro quadrados.
-        if (!desenharIconeDaPasta(toolIcons.projectos, sx, sy, 14 * g, corSinal)) {
-            [[-2.6, -2.6], [2.6, -2.6], [-2.6, 2.6], [2.6, 2.6]].forEach(function (q) { rect(sx + q[0] * g, sy + q[1] * g, 3.4 * g, 3.4 * g); });
-        }
-    } else if (marca === 'seta') {
-        // O caret-down da Phosphor (escolha do Ângelo, 30/Nov), na cor do
-        // texto do botão; sem o ficheiro, a seta desenhada de antes.
-        if (!desenharIconeDaPasta(toolIcons.setaBaixo, sx, sy, 12 * g, corSinal)) {
-            var d = 3.2 * g;
-            line(sx - d, sy - d / 2, sx, sy + d / 2);
-            line(sx, sy + d / 2, sx + d, sy - d / 2);
-        }
-    }
-    pop();
-}
+// (O Export e o Projects eram, até 20/Dez, botões de texto com uma seta ou os
+// quatro quadrados, 120 de largura, na ponta direita da barra de cima: o
+// desenharBotaoMenu e a LARGURA_BOTAO_MENU. Desde então são ícones na barra de
+// navegação: ver desenharBarraDeNavegacao.)
 
 function fecharMenu() {
     if (menuAberto) { menuAberto.remove(); menuAberto = null; }
@@ -21255,6 +22751,7 @@ function fecharMenu() {
 // menu não mudar de forma); ou { separador: true }.
 function criarMenu(quem, itens) {
     fecharMenu();
+    fecharMenuDaBarra();   // um menu de cada vez (os da barra de baixo desenham-se no canvas)
     var m = document.createElement('div');
     m.id = 'pragmatipo-menu';
     // Sem largura mínima: em position:fixed o bloco encolhe ao conteúdo, e o
@@ -21262,7 +22759,7 @@ function criarMenu(quem, itens) {
     estilo(m, {
         'position': 'fixed', 'top': '0px', 'left': '0px',
         'background': '#fff', 'border': '0.75px solid #ddd',
-        'border-radius': '8px', 'padding': '5px', 'box-sizing': 'border-box',
+        'border-radius': '10px', 'padding': '5px', 'box-sizing': 'border-box',   // 10 = 5 + 5 (ver CANTO_DAS_JANELAS)
         'box-shadow': '0 8px 28px rgba(0,0,0,0.13)', 'z-index': '2147482000',
         'font': '400 12.5px ' + PILHA_DE_FONTES, 'color': '#111'
     });
@@ -21378,7 +22875,7 @@ function itensExportar() {
     // Todas as versões num só ficheiro: com uma só, seria o mesmo que o de
     // cima, e não aparece (como o alfabeto no modo cartaz).
     if (versoesDaLetra(letraDaTela(currentChar)).length > 1) {
-        itens.push({ texto: modoCartaz ? 'Export poster versions (SVG)' : 'Export letter versions (SVG)',
+        itens.push({ texto: modoCartaz ? 'Export poster frames (SVG)' : 'Export letter frames (SVG)',
                      icone: 'exportar-versoes.svg',
                      accao: function () { exportVersionsSVG(currentChar); } });
     }
@@ -21424,14 +22921,13 @@ function aoMenuDeContexto(e) {
               y: (e.clientY - r.top) * (r.height ? height / r.height : 1) };
     // Só sobre a prancheta: nem as barras, nem a faixa da palavra, nem a barra
     // de toque, nem as notas do canto, nem a Print list aberta.
-    if (p.x <= sidebarWidth || p.y <= topBarHeight) return;
-    if (showWordPreview && p.y >= getPreviewBounds().y) return;
+    if (sobreBarraDeCimaEm(p.x, p.y)) return;
+    if (sobreFaixaPreviewEm(p.x, p.y)) return;
     if (sobreAlfabetoEm(p.x, p.y)) return;   // as folhas estão tapadas pela Preview alphabet
     if (sobreBarraDeToqueEm(p.x, p.y) || sobreNotasDoCanto(p.x, p.y)) return;
     // Versões: sobre o nome da aberta, o interruptor e os botões não há menu,
-    // nem sobre a barra por baixo de cada folha (as guias, a Print list, o
-    // Flip…; também no
-    // cartaz). O nome de outra versão conta como a folha dela. Sobre a folha
+    // nem sobre a barra por baixo de cada folha (o «Colour», a Print list, o
+    // Flip…; também no cartaz). O nome de outra versão conta como a folha dela. Sobre a folha
     // de outra versão, ela passa a ser a aberta e o menu é dela: a folha não
     // se mexe no ecrã, por isso o ponto do Paste continua certo. Também perto
     // de uma guia (com o Move / Select): o botão direito não as arrasta.
@@ -21507,9 +23003,9 @@ function itensDoMenuDeContexto(ponto) {
         { texto: 'Group', icone: ICONES_DO_MENU.agrupar, atalho: cmd + 'G', desligado: !podeAgrupar(), accao: agruparSelecao },
         { texto: 'Ungroup', icone: ICONES_DO_MENU.desagrupar, atalho: cmd + 'Shift+G', desligado: !podeDesagrupar(), accao: desagruparSelecao },
         { separador: true },
-        { texto: 'Centre horizontally on artboard', icone: ICONES_DO_MENU.centrarH, desligado: semSelecao,
+        { texto: 'Centre horizontally on frame', icone: ICONES_DO_MENU.centrarH, desligado: semSelecao,
           accao: function () { centrarSelecao('h'); } },
-        { texto: 'Centre vertically on artboard', icone: ICONES_DO_MENU.centrarV, desligado: semSelecao,
+        { texto: 'Centre vertically on frame', icone: ICONES_DO_MENU.centrarV, desligado: semSelecao,
           accao: function () { centrarSelecao('v'); } },
         { separador: true },
         // Sem as das camadas bloqueadas, que o selecionarTudo salta (como o
@@ -21530,6 +23026,12 @@ function itensDoMenuDeContexto(ponto) {
 // o que sempre fizeram.
 function teclaComMenuDeContexto(e) {
     var k = e.key || '';
+    // Um da barra de baixo ou o do Preview (desde 21/Dez à tarde) também: o Escape
+    // só o fecha.
+    if (menuDaBarra && (k === 'Escape' || k === 'Esc')) {
+        fecharMenuDaBarra(); e.preventDefault(); e.stopPropagation();
+        return;
+    }
     if ((menuDeQuem === 'export' || menuDeQuem === 'cores' || menuDeQuem === 'projecto') && (k === 'Escape' || k === 'Esc')) {
         fecharMenu(); e.preventDefault(); e.stopPropagation();
         return;
