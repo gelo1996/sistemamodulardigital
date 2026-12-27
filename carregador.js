@@ -88,28 +88,34 @@
     // --- ECRÃ DE ABERTURA ---
     // O fundo cinzento da ferramenta e, ao meio, uma caixa igual à do código de
     // acesso (a que aparece a seguir, abrirCaixaDoPortao no script.js): a mesma
-    // largura, a mesma altura, e o nome e a linha de baixo escritos como lá, no
-    // mesmo sítio ao píxel. Assim, quando um ecrã dá lugar ao outro, a caixa e
-    // o nome não saltam. Por baixo do nome, quem fez a ferramenta. No canto de
-    // baixo, a frase; à direita, módulos do Pragmatipo encaixados ao acaso, como
-    // no fundo da página inicial, do topo das maiúsculas do nome à linha de base
-    // da frase. Sai quando a ferramenta já desenhou e o ecrã está aberto há
-    // MINIMO_MS.
+    // largura, a mesma altura, o mesmo fundo e contorno, e o nome escrito como
+    // lá, no mesmo sítio ao píxel. Assim, quando um ecrã dá lugar ao outro, a
+    // caixa e o nome não saltam. Por baixo do nome, quem fez a ferramenta. No
+    // canto de baixo, a frase; à direita, módulos do Pragmatipo encaixados ao
+    // acaso, como no fundo da página inicial, do topo das maiúsculas do nome à
+    // linha de base da frase. Sai quando a ferramenta já desenhou e o ecrã está
+    // aberto há MINIMO_MS.
+    // Desde 27/Dez/2026 a caixa do código tem a estética das janelas da
+    // ferramenta (fundo 249, contorno 238, 10 por dentro, nome a 14 px), e este
+    // ecrã acompanha-a: até aí era branca, com 32 por dentro e o nome a 26 px.
     // O p5 mostra «Loading...» no canto enquanto carrega os SVG, a não ser que
     // a página já tenha um elemento com o id p5_loading. Este fica escondido e o
     // p5 apaga-o quando acaba.
     function mostrarAbertura() {
         var LETRA = "'Marist Variable', Helvetica, Arial, sans-serif";
         // A altura da caixa do código muda com o browser, a letra e o CSS do
-        // site: 284,5 no Index local, 287 no Cargo (medido a 14/Dez). Por isso é
-        // medida aqui (medirACaixaDoCodigo); 284,5 é só o ponto de partida.
-        var LARGURA = 520, ALTURA = 284.5, MARGEM = 32;
-        // Lá, o topo das maiúsculas do nome fica a 38 px do topo da caixa. Os
-        // módulos começam aí e acabam a 38 px do fundo, ou pouco mais, na linha
-        // de base da frase: a altura deles tem de se dividir em células pares
-        // (208: 8, 16, 26; 210: 10, 14, 30) para chegarem às duas pontas.
-        var TOPO_DO_DESENHO = 38, FUNDO_MINIMO = 38, FUNDO_DO_DESENHO = 38.5;
-        var COLUNA_DO_TEXTO = 136;      // a largura de «Pragmatipo» na Marist a 26 px
+        // site: 175 no Cargo (medido a 27/Dez). Por isso é medida aqui
+        // (medirACaixaDoCodigo); 175 é só o ponto de partida.
+        var LARGURA = 520, ALTURA = 175, MARGEM = 10, FORA = 10;
+        var CONTORNO = '0.75px solid #eee';
+        // As medidas de cima e de baixo contam-se de dentro do contorno. Lá, o
+        // topo das maiúsculas do nome fica a 20 px (10 da margem, 7 da linha do
+        // título e 3,4 da letra). Os módulos começam aí e acabam a 20 px do
+        // fundo, ou pouco mais, na linha de base da frase: a altura deles tem de
+        // se dividir em células pares (132: 12 e 22) para chegarem às duas pontas.
+        var TOPO_DO_DESENHO = 20, FUNDO_MINIMO = 20, FUNDO_DO_DESENHO = 21;
+        var COLUNA_DO_TEXTO = 114;      // a largura de «Designed and developed» na Marist a 11 px
+        var ESPACO = 20;                // do texto aos módulos
         // O text-box corta a caixa da linha no topo das maiúsculas e na linha de
         // base. Num browser que não o conheça, estes acertos (medidos na Marist)
         // fazem o mesmo.
@@ -129,35 +135,35 @@
             'position': 'fixed', 'left': '0', 'top': '0', 'width': '100%', 'height': '100%',
             'z-index': '2147483001', 'background': '#eeeeee', 'display': 'flex',
             'align-items': 'center', 'justify-content': 'center',
-            'padding': '24px', 'box-sizing': 'border-box', 'margin': '0', 'opacity': '1'
+            'padding': FORA + 'px', 'box-sizing': 'border-box', 'margin': '0', 'opacity': '1'
         });
 
-        // A caixa, o nome e a linha de baixo com os estilos da caixa do código
-        // (abrirCaixaDoPortao e titulo, no script.js).
+        // A caixa e o nome com os estilos da caixa do código (estiloDaCaixa e
+        // titulo, no script.js).
         var caixa = document.createElement('div');
         estilo(caixa, {
             'position': 'relative', 'width': '100%', 'max-width': LARGURA + 'px', 'height': ALTURA + 'px',
-            'background': '#fff', 'border-radius': '16px', 'padding': MARGEM + 'px', 'box-sizing': 'border-box',
-            'font': '400 13px ' + LETRA, 'color': '#111', 'overflow': 'hidden'
+            'background': '#f9f9f9', 'border': CONTORNO, 'border-radius': '16px', 'padding': MARGEM + 'px', 'box-sizing': 'border-box',
+            'font': '400 11px ' + LETRA, 'line-height': '16px', 'color': '#111', 'text-align': 'left', 'overflow': 'hidden'
         });
 
         var nome = document.createElement('div');
         nome.textContent = 'Pragmatipo';
-        estilo(nome, { 'font': '700 26px ' + LETRA, 'margin': '0 0 4px', 'white-space': 'nowrap', 'color': '#111' });
+        estilo(nome, { 'font': '700 14px ' + LETRA, 'line-height': '16px', 'margin': '0', 'padding': '7px 0 0', 'white-space': 'nowrap', 'color': '#111' });
         caixa.appendChild(nome);
 
         var autoria = document.createElement('div');
         autoria.appendChild(document.createTextNode('Designed and developed'));
         autoria.appendChild(document.createElement('br'));
         autoria.appendChild(document.createTextNode('by Ângelo Gonçalves'));
-        estilo(autoria, { 'font': '400 12px ' + LETRA, 'color': '#888', 'margin': '0', 'white-space': 'nowrap' });
+        estilo(autoria, { 'font': '400 11px ' + LETRA, 'line-height': '16px', 'color': '#6e6e6e', 'margin': '2px 0 0', 'white-space': 'nowrap' });
         caixa.appendChild(autoria);
 
         var frase = document.createElement('div');
         frase.textContent = 'Loading, please wait.';
         estilo(frase, {
             'position': 'absolute', 'left': MARGEM + 'px', 'bottom': (CORTA ? FUNDO_DO_DESENHO : FUNDO_DO_DESENHO - 2) + 'px',
-            'font': '400 12px ' + LETRA, 'line-height': '1', 'white-space': 'nowrap', 'color': '#888', 'margin': '0'
+            'font': '400 11px ' + LETRA, 'line-height': '1', 'white-space': 'nowrap', 'color': '#6e6e6e', 'margin': '0'
         });
         if (CORTA) frase.style.setProperty('text-box', 'trim-both cap alphabetic', 'important');
         caixa.appendChild(frase);
@@ -165,14 +171,14 @@
         var desenho = document.createElement('div');
         estilo(desenho, {
             'position': 'absolute', 'top': TOPO_DO_DESENHO + 'px', 'right': MARGEM + 'px', 'bottom': FUNDO_DO_DESENHO + 'px',
-            'left': (MARGEM + COLUNA_DO_TEXTO + MARGEM) + 'px'
+            'left': (MARGEM + COLUNA_DO_TEXTO + ESPACO) + 'px'
         });
         caixa.appendChild(desenho);
 
         fundo.appendChild(caixa);
         document.body.appendChild(fundo);
         // A caixa está centrada no ecrã e cai muitas vezes a meio de um píxel
-        // (284,5 de altura). Os módulos ficam no píxel inteiro mais próximo: a
+        // (uma janela de altura ímpar). Os módulos ficam no píxel inteiro mais próximo: a
         // meio píxel, entre duas peças encostadas via-se uma linha clara.
         function alinharAoPixel() {
             estilo(desenho, { 'transform': 'none' });
@@ -187,7 +193,7 @@
         // Senão, a caixa fica escondida (o fundo cinzento já tapa a página) até a
         // letra chegar, no máximo 1,5 s: nunca se vê com a medida errada. Os
         // módulos só se encaixam depois, já com a altura certa.
-        var LETRAS = ['700 26px ' + LETRA, '400 12px ' + LETRA, '400 13px ' + LETRA];
+        var LETRAS = ['700 14px ' + LETRA, '400 11px ' + LETRA];
         var pronta = !document.fonts || LETRAS.every(function (l) { return document.fonts.check(l); });
         if (pronta) { ajustarAltura(medirACaixaDoCodigo()); encaixarModulos(desenho); }
         else {
@@ -203,49 +209,50 @@
         }
 
         // Uma cópia invisível da caixa do código, com o mesmo conteúdo e os mesmos
-        // estilos (passoCodigo, campoBase e botao, no script.js), na largura desta.
-        // Se a caixa do código mudar, mudar também aqui; ao sair, este ecrã acerta
-        // de qualquer modo pela verdadeira (ver fechar).
+        // estilos (estiloDaCaixa, titulo, passoCodigo, campoBase e botao, no
+        // script.js), na largura desta. Se a caixa do código mudar, mudar também
+        // aqui; ao sair, este ecrã acerta de qualquer modo pela verdadeira (ver
+        // fechar).
         function medirACaixaDoCodigo() {
-            var copia = document.createElement('div');
-            estilo(copia, {
-                'position': 'absolute', 'left': '0', 'top': '0', 'visibility': 'hidden',
-                'width': caixa.getBoundingClientRect().width + 'px', 'padding': MARGEM + 'px',
-                'box-sizing': 'border-box', 'font': '400 13px ' + LETRA, 'color': '#111'
-            });
-            function juntar(tag, texto, props) {
+            function juntar(pai, tag, texto, props) {
                 var e = document.createElement(tag);
                 if (texto) e.textContent = texto;
                 estilo(e, props);
-                copia.appendChild(e);
+                pai.appendChild(e);
+                return e;
             }
-            juntar('div', 'Pragmatipo', { 'font': '700 26px ' + LETRA, 'margin': '0 0 4px' });
-            juntar('div', 'Enter the code shared with you', { 'font': '400 12px ' + LETRA, 'margin': '0 0 22px' });
-            juntar('input', '', {
-                'width': '100%', 'box-sizing': 'border-box', 'font': '400 13px ' + LETRA, 'border': '0.75px solid #ddd',
-                'border-radius': '6px', 'padding': '9px 10px', 'margin': '0', 'outline': 'none'
+            var copia = juntar(fundo, 'div', '', {
+                'position': 'absolute', 'left': '0', 'top': '0', 'visibility': 'hidden',
+                'width': caixa.getBoundingClientRect().width + 'px', 'box-sizing': 'border-box',
+                'display': 'grid', 'grid-template-columns': 'minmax(0, 1fr)', 'align-content': 'start', 'gap': MARGEM + 'px',
+                'padding': MARGEM + 'px', 'border': CONTORNO, 'font': '400 11px ' + LETRA, 'line-height': '16px', 'color': '#111'
             });
-            juntar('button', 'Continue', {
-                'width': '100%', 'padding': '12px', 'margin': '18px 0 0', 'font': '700 12px ' + LETRA,
-                'border': '0.75px solid #0a0', 'border-radius': '6px'
-            });
-            juntar('div', 'No code? Get in touch: adg@esmad.ipp.pt', { 'font': '400 12px ' + LETRA, 'margin': '16px 0 0', 'text-align': 'center', 'line-height': '1.5' });
-            juntar('div', 'Continuing on another computer? Import your project file', { 'font': '400 12px ' + LETRA, 'margin': '10px 0 0', 'text-align': 'center', 'line-height': '1.5' });
-            fundo.appendChild(copia);
+            var titulo = juntar(copia, 'div', '', { 'display': 'flex', 'flex-wrap': 'wrap', 'align-items': 'baseline', 'column-gap': '14px', 'padding': '7px 0' });
+            juntar(titulo, 'span', 'Pragmatipo', { 'font': '700 14px ' + LETRA, 'line-height': '16px' });
+            juntar(titulo, 'span', 'Enter the code shared with you', {});
+            var linha = { 'appearance': 'none', '-webkit-appearance': 'none', 'width': '100%', 'height': '30px', 'box-sizing': 'border-box',
+                          'font': '400 11px ' + LETRA, 'line-height': '16px', 'border': CONTORNO, 'padding': '0 10px', 'margin': '0' };
+            juntar(copia, 'input', '', linha);
+            juntar(copia, 'button', 'Continue', linha);
+            var notas = juntar(copia, 'div', '', {});
+            juntar(notas, 'div', 'No code? Get in touch: adg@esmad.ipp.pt', {});
+            juntar(notas, 'div', 'Continuing on another computer? Import your project file', {});
             var h = copia.getBoundingClientRect().height;
             copia.remove();
             return h;
         }
 
         // A caixa com a altura h, e os módulos e a frase a acabar à mesma
-        // distância do fundo, a primeira (de 38 px para cima) em que a altura dos
-        // módulos se divide em células pares.
+        // distância do fundo, a primeira (de 20 px para cima) em que a altura dos
+        // módulos se divide em células pares. O que está dentro da caixa conta-se
+        // de dentro do contorno, que o browser acerta a píxeis inteiros do ecrã.
         function ajustarAltura(h) {
             if (!(h > 100)) return;
-            var a = Math.floor(h - TOPO_DO_DESENHO - FUNDO_MINIMO);
-            while (a > 100 && !temCelulasPares(a)) a--;
-            FUNDO_DO_DESENHO = h - TOPO_DO_DESENHO - a;
             estilo(caixa, { 'height': h + 'px' });
+            var dentro = h - 2 * (parseFloat(getComputedStyle(caixa).borderTopWidth) || 0);
+            var a = Math.floor(dentro - TOPO_DO_DESENHO - FUNDO_MINIMO);
+            while (a > 60 && !temCelulasPares(a)) a--;
+            FUNDO_DO_DESENHO = dentro - TOPO_DO_DESENHO - a;
             estilo(desenho, { 'bottom': FUNDO_DO_DESENHO + 'px' });
             estilo(frase, { 'bottom': (CORTA ? FUNDO_DO_DESENHO : FUNDO_DO_DESENHO - 2) + 'px' });
             alinharAoPixel();
@@ -467,9 +474,9 @@
         // Põe a peça no ecrã e nas meias quadrículas dela. Na primeira composição
         // entra como no fundo da página inicial; nas trocas, só pela opacidade.
         function acender(o, primeira) {
-            // O branco da caixa conta como cor já usada: nenhuma peça sai quase
+            // O fundo da caixa conta como cor já usada: nenhuma peça sai quase
             // branca. E cada cor nova fica longe das que estão à vista.
-            var usadas = [hexParaLab('#ffffff')].concat(noEcra.map(function (p) { return p.lab; }));
+            var usadas = [hexParaLab('#f9f9f9')].concat(noEcra.map(function (p) { return p.lab; }));
             var cor = corContrastante(usadas);
             o.lab = hexParaLab(cor);
             var svg = pintar(o.m, cor), c = grade.celula;

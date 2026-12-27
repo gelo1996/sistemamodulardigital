@@ -771,23 +771,20 @@ function mostrarAvisoTelemovel() {
     estilo(ov, {
         'position': 'fixed', 'inset': '0', 'left': '0', 'top': '0',
         'width': '100%', 'height': '100%', 'z-index': '2147483000',
-        'background': '#f9f9f9', 'display': 'flex',
+        'background': fundoDasCaixas(), 'display': 'flex',
         'align-items': 'center', 'justify-content': 'center',
-        'padding': '24px', 'box-sizing': 'border-box'
+        'padding': MARGEM_DA_JANELA + 'px', 'box-sizing': 'border-box'
     });
+    // A janela das outras caixas (ver AS CAIXAS COM A ESTÉTICA DAS JANELAS), com
+    // a letra e o botão maiores: num telemóvel lê-se e toca-se num ecrã pequeno.
     var caixa = document.createElement('div');
-    estilo(caixa, {
-        'width': '100%', 'max-width': '420px', 'background': '#fff',
-        'border': '0.75px solid #eee', 'border-radius': '16px', 'padding': '32px',
-        'box-sizing': 'border-box', 'color': '#111',
-        'font': '400 15px \'Marist Variable\', Helvetica, Arial, sans-serif', 'line-height': '1.45'
-    });
+    estilo(caixa, estiloDaCaixa(420));
+    estilo(caixa, { 'font': '400 14px ' + PILHA_DE_FONTES, 'line-height': '20px' });
     titulo(caixa, 'Pragmatipo', 'Designed for a computer or a tablet');
-    var p = document.createElement('div');
-    p.textContent = 'On a phone the screen is too small to draw with the modules. ' +
-                    'Please open pragmatipo.pt/play on a computer or a tablet.';
-    caixa.appendChild(p);
+    caixa.appendChild(elemento('div', null, 'On a phone the screen is too small to draw with the modules. ' +
+                                            'Please open pragmatipo.pt/play on a computer or a tablet.'));
     var b = botao('Back to pragmatipo.pt');
+    estilo(b, { 'height': '44px', 'font': '700 13px ' + PILHA_DE_FONTES });
     b.addEventListener('click', function () { window.location.href = 'https://pragmatipo.pt'; });
     caixa.appendChild(b);
     ov.appendChild(caixa);
@@ -11909,8 +11906,12 @@ var MANUAL = [
     // usado (quem já se separou tem importadoDe).
     { t: 'btn', participante: true, acao: 'sozinho', s: 'Continue alone on this computer',
       mostrar: function () { return !!participante.membros && !participante.importadoDe; } },
-    { t: 'btn', participante: true, acao: 'dividir', s: 'Start as myself \u2014 we worked in a pair',
-      mostrar: function () { return !participante.membros && !participante.importadoDe; } }
+    { t: 'btn', participante: true, acao: 'dividir', s: 'Start as myself \u2014 I worked in a pair',
+      mostrar: function () { return !participante.membros && !participante.importadoDe; } },
+    // Recomeçar do zero (pedido do Ângelo, 27/Dez/2026: «um botão para fazer
+    // reset aos dados de modo a começar de novo», «inscrevendo um como um novo
+    // utilizador»). A vermelho ao passar, como o que apaga. Ver recomecarDoZero.
+    { t: 'btn', participante: true, acao: 'recomecar', perigo: true, s: 'Start fresh' }
 ];
 
 // ===========================================================================
@@ -12212,6 +12213,7 @@ function cliqueNoGuide() {
             if (mb.acao === 'dividir') pedirParaDividir();
             else if (mb.acao === 'sozinho') continuarSozinho();
             else if (mb.acao === 'copiar') copiarCodigo(mb.valor);
+            else if (mb.acao === 'recomecar') recomecarDoZero();
             return;
         }
     }
@@ -12413,15 +12415,18 @@ function drawShortcutsModal() {
             if (codigoLi) desenharBotaoCodigo(codigoLi, xt + recuo, yPrimeira, a.y0, altura);
 
         } else if (bloco.t === 'btn') {
-            // Um botão, como as caixas das janelas: o contorno verde ao passar.
+            // Um botão, como as caixas das janelas: o contorno verde ao passar. O
+            // que apaga (`perigo`) fica a vermelho, como o lixo das camadas.
             y += m;
             textSize(11 * g); textStyle(NORMAL);
             var bw = textWidth(bloco.s) + 2 * m;
             var sobreBtn = paira && mouseX > xt && mouseX < xt + bw && mouseY > y && mouseY < y + caixa &&
                            mouseY > a.y0 && mouseY < a.y1;
-            rectMode(CORNER); fill(249); stroke(sobreBtn ? color(0, 200, 0) : color(238)); strokeWeight(0.75);
+            var vermelho = sobreBtn && !!bloco.perigo;
+            rectMode(CORNER); fill(vermelho ? color(255, 235, 235) : 249);
+            stroke(vermelho ? color(255, 205, 205) : (sobreBtn ? color(0, 200, 0) : color(238))); strokeWeight(0.75);
             rect(xt, y, bw, caixa, canto);
-            noStroke(); fill(sobreBtn ? 40 : 80); textAlign(CENTER, CENTER);
+            noStroke(); fill(vermelho ? color(200, 40, 40) : (sobreBtn ? 40 : 80)); textAlign(CENTER, CENTER);
             text(bloco.s, xt + bw / 2, y + caixa / 2);
             modalBotoes.push({ acao: bloco.acao, x0: xt, x1: xt + bw, y0: y, y1: y + caixa });
             y += caixa;
@@ -18271,16 +18276,20 @@ function flipCompositionHorizontal() {
 
 // --- O QUE VAIS QUERER EDITAR ---------------------------------------------
 
-// Códigos de coorte. À esquerda o que a pessoa escreve, à direita a etiqueta
-// que fica nos dados. Acrescentar um grupo é acrescentar uma linha.
-// Nota: isto não é segurança — quem abrir o código-fonte lê a lista. Serve
-// para saber de que grupo veio cada resposta, não para trancar a porta.
-// CÓDIGOS DE ACESSO
+// CÓDIGOS DE ACESSO (as passwords dos workshops)
 // -----------------------------------------------------------------------------
+// Desde 27/Dez/2026 (pedido do Ângelo: «gostava de ter as palavras a partir de
+// um appscript») os códigos já não estão escritos aqui, onde quem abrisse o
+// código-fonte lia a lista. Estão no separador "Codigos" da folha das
+// respostas, e é o Apps Script que diz se um código existe (ver
+// confirmarCodigo, mais abaixo e no apps-script-respostas.js). Acrescentar um
+// workshop é acrescentar uma linha nesse separador (na folha, menu Pragmatipo >
+// Passwords dos workshops): fica logo a funcionar, sem publicar nada.
+//
 // Cada código determina duas colunas nos dados, e é decidido no momento em que o
 // entregas a alguém:
 //
-//   coorte    — o grupo. Ex.: 'FMAD', '16ET'.
+//   coorte    — o grupo. Ex.: 'FMAD', '16ET'. No separador, é a coluna `grupo`.
 //   material  — com que sistema FÍSICO essa pessoa trabalha na oficina.
 //               'tipos'  = tipos móveis
 //               'stencil'
@@ -18288,32 +18297,46 @@ function flipCompositionHorizontal() {
 //               'nenhum' = só usou a app
 //               ''       = não registado
 //
-// O material vive aqui e não numa pergunta porque tu sabes melhor do que eles, e
-// porque uma pergunta à entrada só apanharia "ainda não" quando a parte física
-// vem depois da app.
+// O material vive no código e não numa pergunta porque tu sabes melhor do que
+// eles, e porque uma pergunta à entrada só apanharia "ainda não" quando a parte
+// física vem depois da app.
 //
 // Para variantes dentro do mesmo grupo, duplica a linha e muda o material —
 // entregas o código conforme o que cada metade da sala vai fazer.
 //
 // Nota: fica fixo à primeira entrada. Quem volta noutra sessão herda o mesmo
-// código, por isso o material é o da altura em que se inscreveu.
-
-var CODIGOS_COORTE = {
-    //  código de acesso                   grupo                 material
-    'pragmatipo-teste':        { coorte: 'TESTE',    material: 'nenhum'  },
-    'pragmatipo-angelo':       { coorte: 'Angelo',   material: 'nenhum'  },
-    'pragmatipo-claude':       { coorte: 'Claude',   material: 'nenhum'  },
-    // Um código por aparelho do Ângelo (pedido dele, 4/Nov; feito a 1/Dez),
-    // para os testes dele ficarem separados por aparelho na folha. Apagam-se
-    // com «Apagar os meus dados», como os do 'Angelo' (ver COORTES_DO_ANGELO
-    // no Apps Script).
-    'pragmatipo-macbookpro':   { coorte: 'Angelo-MBP',  material: 'nenhum' },
-    'pragmatipo-macmini':      { coorte: 'Angelo-Mini', material: 'nenhum' },
-    'pragmatipo-ipad':         { coorte: 'Angelo-iPad', material: 'nenhum' },
-
-    'pragmatipo-16et202611':   { coorte: '16ET',     material: 'tipos'   },
-    'pragmatipo-fmad202611':   { coorte: 'FMAD',     material: 'tipos'   }
-};
+// código, por isso o material é o da altura em que se inscreveu. E o código só
+// é perguntado à folha nessa primeira entrada: fechar um código (a coluna
+// `ativo`) não tira de lá quem já se inscreveu com ele.
+//
+// Continua a não ser uma fechadura: serve para saber de que grupo veio cada
+// resposta, não para trancar a porta.
+//
+// A REDE DE SEGURANÇA. Se a pergunta não chegar à folha (sem rede na sala, o
+// Google em baixo, um Apps Script anterior a 2026-12-27), valem os códigos
+// desta lista: a porta continua a não depender da rede, como dantes. Quando a
+// folha responde, é ela que manda, mesmo contra a lista — um código fechado na
+// folha deixa de entrar.
+//
+// Os códigos não estão aqui escritos. Cada linha é a impressão digital de um
+// código, seguida do grupo e do material cifrados com o próprio código: quem
+// não o souber não lê nem uma coisa nem outra. Não se escreve à mão: na folha,
+// o menu Pragmatipo > Rede de segurança do script.js mostra a lista feita com
+// os códigos que lá estiverem ligados, e cola-se aqui por cima desta. Um
+// workshop novo funciona sem isto (basta a linha na folha); refazer a lista só
+// serve para ele não depender da rede — ou para um código fechado deixar de
+// entrar quando ela falha.
+var CODIGOS_DE_RECURSO = [
+    '139ee7ec9d15740ece56099e71f90525:27ab34496392dc9e8a0c81d155d4e61d7576befa6d79563ca44b92350b40f1a8',
+    '375298d11763f3b13d0c7bbed729ed07:76530968318b5dd3047445308320a40a5243d553c4a9a5e5f9fd96274d7333be',
+    '38f72605d4c93470deed3edbee75ddec:ec4235188aa641913c90423ca4a6f262802c4c3ba48ac5fe9a50f1af1340facf',
+    '44fef8a2c21b750ba689879e1500bf0e:b683746d503b54f766aacc8ff160a90a965ebece83a9e6c98f274875c4d5cfa2',
+    '61ccf870158910f4cda65a1448fb3fd9:9b9c4088be4d10d096dbf05c8eb43f893b050964181eac85399fb6bcfb495518',
+    '72ee536ce6b627939d1b76a7a3becc96:555eae0ab3a4f111d8dc13cf59df8255d61647e5342b306dc18379eeb1a1b794',
+    'b0706669ccc7d41de54ee1b733683f96:75e199119b3f53d0a574bfa7e2085596fc57b1a6ea542e449fc2f39a24287802',
+    'f3d879e5b38755a4a73e5ef512dcc1bf:0db186755df563348a39f69f594cc3bd442432957127eb5eeb6e4ce2ce778c4e',
+    'fc1938aecf42a3cc59bf2a3ba01009e4:0a7a6a3a4fbea76390adfffdfd91d951c8b5eb501dae508cb5f9539007c643f0'
+];
 
 // --- O CÓDIGO DE DEMONSTRAÇÃO (combinado a 4/Nov; feito a 1/Dez, pedido do
 // Ângelo: «podes fazer o pragmatipo-demo») ---
@@ -18331,18 +18354,9 @@ var CODIGOS_COORTE = {
 // (continuar como ele, quem é num par, ou começar como si próprio), e continuar
 // com um código acaba a demonstração (ver receberFicheiro e sairDaDemo); também
 // se pode só ver o projecto na demonstração. Não é um código de coorte:
-// fica fora dos CODIGOS_COORTE e não aparece nos dados.
+// fica fora da folha dos códigos e não aparece nos dados.
 var CODIGO_DEMO = 'pragmatipo-demo';
 var MODO_DEMO = false;
-
-// Aceita também a forma antiga, só com o nome do grupo — rede de segurança para
-// quando acrescentares um código à pressa antes de uma oficina.
-function resolverCodigo(codigo) {
-    var v = CODIGOS_COORTE[codigo];
-    if (!v) return null;
-    if (typeof v === 'string') return { coorte: v, material: '' };
-    return { coorte: v.coorte || '', material: v.material || '' };
-}
 
 // Endereço do Web App do Google Apps Script (ver apps-script-respostas.js).
 // Enquanto estiver vazio, as respostas ficam só guardadas no browser.
@@ -18612,9 +18626,101 @@ function escoarFila() {
 // --- CONSTRUÇÃO DO FORMULÁRIO ---------------------------------------------
 
 function campoBase() {
-    return { 'width': '100%', 'box-sizing': 'border-box', 'font': '400 13px \'Marist Variable\', Helvetica, Arial, sans-serif',
-             'color': '#111', 'background': '#fff', 'border': '0.75px solid #ddd',
-             'border-radius': '6px', 'padding': '9px 10px', 'margin': '0', 'outline': 'none' };
+    return { 'appearance': 'none', '-webkit-appearance': 'none', 'width': '100%', 'height': CAIXA_DAS_JANELAS + 'px', 'box-sizing': 'border-box',
+             'font': '400 11px ' + PILHA_DE_FONTES, 'line-height': '16px', 'color': '#111', 'background': '#fff', 'border': '0.75px solid #eee',
+             'border-radius': CANTO_DAS_CAIXAS + 'px', 'padding': '0 ' + MARGEM_DOS_MODULOS + 'px', 'margin': '0', 'outline': 'none', 'box-shadow': 'none' };
+}
+
+// --- AS CAIXAS COM A ESTÉTICA DAS JANELAS (27/Dez/2026) ----------------------
+// Pedido do Ângelo: «queria também ver a nova janela de inscrição do formulario
+// inicial do pragmatipo»; vistas as imagens, «estou a ver a tua proposta. está
+// bem assim», e depois «podes alterar o layout do formulario de inscrição
+// mediante o que desenhaste».
+// O portão (código, formulário, perguntas sobre quem é), a caixa do nome do
+// projecto, a avaliação e o aviso do telemóvel, com as medidas e as cores das
+// janelas da ferramenta: fundo 249, contorno 238 a 0,75, canto 16, 10 por dentro
+// e 10 entre as linhas, linhas de 30, letra de 10,5 a 11 (títulos a 14), verde
+// ao passar e no que está escolhido.
+// Sem véu escuro: ficam sempre sobre o cinzento liso do fundo da ferramenta, como
+// o ecrã de abertura, e o que está por trás não se vê (uma janela clara por cima
+// de outra janela clara meio apagada confunde-se com ela).
+function fundoDasCaixas() {
+    return '#eee';
+}
+
+function estiloDaCaixa(largura) {
+    return { 'width': '100%', 'max-width': largura + 'px', 'max-height': '100%', 'overflow-y': 'auto', 'box-sizing': 'border-box',
+             'display': 'grid', 'grid-template-columns': 'minmax(0, 1fr)', 'align-content': 'start', 'gap': MARGEM_DOS_MODULOS + 'px',
+             'padding': MARGEM_DOS_MODULOS + 'px', 'background': '#f9f9f9', 'border': '0.75px solid #eee',
+             'border-radius': CANTO_DAS_JANELAS + 'px', 'font': '400 11px ' + PILHA_DE_FONTES, 'line-height': '16px', 'color': '#111',
+             'text-align': 'left', 'cursor': 'default' };
+}
+
+// Um campo de uma linha só (o código, o nome do projecto): branco, da altura das
+// caixas das janelas, com o contorno verde enquanto tem o foco.
+function vestirCampo(el, extra) {
+    estilo(el, campoBase());
+    estilo(el, { 'font': '400 ' + letraDosCampos(11) + 'px ' + PILHA_DE_FONTES });
+    if (extra) estilo(el, extra);
+    el.addEventListener('focus', function () { if (!el.hasAttribute('data-erro')) estilo(el, { 'border-color': '#00c800' }); });
+    el.addEventListener('blur', function () { if (!el.hasAttribute('data-erro')) estilo(el, { 'border-color': '#eee' }); });
+    return el;
+}
+
+// A letra de um campo onde se escreve ou escolhe. Com menos de 16 px, o Safari do
+// iPad aproxima a página ao pôr o foco no campo, e não volta atrás sozinho.
+function letraDosCampos(normal) { return ecraTatil ? 16 : normal; }
+
+// O controlo de dentro de uma pílula do formulário: a parte branca, como a
+// escolha de uma pílula das janelas.
+var SETA_DAS_LISTAS = 'url("data:image/svg+xml;utf8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="none" stroke="#505050" stroke-width="20" ' +
+    'stroke-linecap="round" stroke-linejoin="round" d="M208 96l-80 80-80-80"/></svg>') + '")';
+function vestirControlo(el) {
+    estilo(el, { 'appearance': 'none', '-webkit-appearance': 'none', 'flex': '1 1 0', 'width': '100%', 'min-width': '0', 'height': '24.5px',
+                 'box-sizing': 'border-box', 'font': '400 ' + letraDosCampos(10.5) + 'px ' + PILHA_DE_FONTES, 'line-height': '14px', 'color': '#111', 'background-color': '#fff',
+                 'border': '0.75px solid #eee', 'border-radius': '4px', 'padding': '0 8px', 'margin': '0', 'outline': 'none', 'box-shadow': 'none' });
+    if (el.tagName === 'SELECT') {
+        estilo(el, { 'background-image': SETA_DAS_LISTAS, 'background-repeat': 'no-repeat', 'background-position': 'right 8px center',
+                     'background-size': '10px 10px', 'padding-right': '24px', 'cursor': 'default' });
+        var pintar = function () { estilo(el, { 'color': el.value ? '#111' : '#969696' }); };
+        el.addEventListener('change', pintar);
+        pintar();
+    }
+    return el;
+}
+
+// Uma linha do formulário: uma pílula como as das janelas, com a pergunta à
+// esquerda, a negrito, e a resposta à direita. O contorno fica verde ao passar e
+// enquanto se responde. Quando a pergunta e a resposta não cabem lado a lado
+// (uma janela com menos de uns 470 de largura), a resposta passa para baixo,
+// a toda a largura: é o flex-wrap que decide, e acompanha a janela.
+var LARGURA_DA_PERGUNTA = 250, LARGURA_MINIMA_DA_RESPOSTA = 200;
+function pilulaDoFormulario(pergunta, controlo) {
+    var p = elemento('div', { 'display': 'flex', 'flex-wrap': 'wrap', 'align-items': 'stretch', 'box-sizing': 'border-box',
+        'background': '#f9f9f9', 'border': '0.75px solid #eee', 'border-radius': CANTO_DAS_CAIXAS + 'px' });
+    var n = elemento('label', { 'flex': '0 0 ' + LARGURA_DA_PERGUNTA + 'px', 'max-width': '100%', 'min-height': (CAIXA_DAS_JANELAS - 1.5) + 'px',
+        'box-sizing': 'border-box', 'display': 'flex', 'align-items': 'center', 'padding': '0 ' + MARGEM_DAS_PILULAS + 'px',
+        'font': '700 10.5px ' + PILHA_DE_FONTES, 'line-height': '14px', 'color': '#505050', 'margin': '0', 'cursor': 'default' }, pergunta);
+    var c = elemento('div', { 'flex': '1 1 ' + LARGURA_MINIMA_DA_RESPOSTA + 'px', 'min-width': '0', 'box-sizing': 'border-box', 'display': 'flex',
+        'align-items': 'center', 'gap': '2px', 'padding': '2px' });
+    c.appendChild(controlo);
+    p.appendChild(n);
+    p.appendChild(c);
+    var dentro = false, comFoco = false;
+    function pintar() { estilo(p, { 'border-color': (dentro || comFoco) ? '#00c800' : '#eee' }); }
+    p.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch') { dentro = true; pintar(); } });
+    p.addEventListener('pointerleave', function () { dentro = false; pintar(); });
+    // Com o teclado, ou a escrever; um clique num botão não o deixa preso a verde.
+    p.addEventListener('focusin', function (e) { comFoco = !e.target.matches || e.target.matches(':focus-visible'); pintar(); });
+    p.addEventListener('focusout', function () { comFoco = false; pintar(); });
+    return { el: p, nome: n };
+}
+
+// Uma nota a verde (o que muda quando se trabalha a dois).
+function notaVerde(texto) {
+    return elemento('div', { 'color': 'rgb(0, 130, 0)', 'padding': '7px ' + MARGEM_DAS_PILULAS + 'px', 'background': 'rgb(240, 255, 240)',
+                             'border': '0.75px solid rgb(190, 230, 190)', 'border-radius': CANTO_DAS_CAIXAS + 'px' }, texto);
 }
 
 // A caixa do portão, vazia, por cima de tudo: a entrada, e as perguntas sobre
@@ -18627,18 +18733,13 @@ function abrirCaixaDoPortao() {
     estilo(ov, {
         'position': 'fixed', 'inset': '0', 'left': '0', 'top': '0',
         'width': '100%', 'height': '100%', 'z-index': '2147483000',
-        'background': 'rgba(0,0,0,0.55)', 'display': 'flex',
+        'background': fundoDasCaixas(), 'display': 'flex',
         'align-items': 'center', 'justify-content': 'center',
-        'overflow': 'auto', 'padding': '24px', 'box-sizing': 'border-box'
+        'overflow': 'auto', 'padding': MARGEM_DA_JANELA + 'px', 'box-sizing': 'border-box'
     });
 
     var caixa = document.createElement('div');
-    estilo(caixa, {
-        'width': '100%', 'max-width': '520px', 'background': '#fff',
-        'border-radius': '16px', 'padding': '32px', 'box-sizing': 'border-box',
-        'font': '400 13px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#111',
-        'max-height': '100%', 'overflow-y': 'auto'
-    });
+    estilo(caixa, estiloDaCaixa(520));
     ov.appendChild(caixa);
     document.body.appendChild(ov);
     overlayPortao = ov;
@@ -18657,14 +18758,11 @@ function construirPortao() { passoCodigo(abrirCaixaDoPortao()); }
 
 function titulo(caixa, t, sub) {
     caixa.innerHTML = '';
-    var h = document.createElement('div');
-    h.textContent = t;
-    estilo(h, { 'font': '700 26px \'Marist Variable\', Helvetica, Arial, sans-serif', 'margin': '0 0 4px' });
-    caixa.appendChild(h);
-    var s = document.createElement('div');
-    s.textContent = sub;
-    estilo(s, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#888', 'margin': '0 0 22px' });
-    caixa.appendChild(s);
+    caixa.scrollTop = 0;   // cada passo começa em cima, mesmo que o anterior tenha ficado descido
+    var linha = elemento('div', { 'display': 'flex', 'flex-wrap': 'wrap', 'align-items': 'baseline', 'column-gap': '14px', 'padding': '7px 0' });
+    linha.appendChild(elemento('span', { 'font': '700 14px ' + PILHA_DE_FONTES, 'line-height': '16px' }, t));
+    if (sub) linha.appendChild(elemento('span', { 'color': '#6e6e6e' }, sub));
+    caixa.appendChild(linha);
 }
 
 // A classe é para os atalhos do Cargo, que só poupam quem a tem (ver
@@ -18675,43 +18773,245 @@ function botao(texto) {
     b.classList.add('mcforms-wrapper');
     b.textContent = texto;
     estilo(b, {
-        'width': '100%', 'padding': '12px', 'margin': '18px 0 0', 'cursor': 'pointer',
-        'font': '700 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#0a0',
-        'background': '#f2fff2', 'border': '0.75px solid #0a0', 'border-radius': '6px'
+        'appearance': 'none', '-webkit-appearance': 'none', 'box-sizing': 'border-box', 'width': '100%', 'height': CAIXA_DAS_JANELAS + 'px',
+        'padding': '0 ' + MARGEM_DOS_MODULOS + 'px', 'margin': '0', 'cursor': 'default', 'text-align': 'center',
+        'font': '700 10.5px ' + PILHA_DE_FONTES, 'line-height': '14px', 'color': 'rgb(0, 130, 0)',
+        'background': 'rgb(220, 255, 220)', 'border': '0.75px solid rgb(0, 150, 0)', 'border-radius': CANTO_DAS_CAIXAS + 'px', 'box-shadow': 'none'
     });
     return b;
 }
 
 function erro(caixa, msg) {
-    var e = document.createElement('div');
-    e.textContent = msg;
-    estilo(e, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#c00', 'margin': '10px 0 0' });
+    var e = elemento('div', { 'color': '#c00' }, msg);
     caixa.appendChild(e);
     return e;
 }
 
 // O «Back» e o «Cancel», por baixo dos botões.
 function ligacaoDeTexto(texto, aoClicar) {
-    var a = document.createElement('a');
-    a.href = '#';
-    a.classList.add('mcforms-wrapper');
-    a.textContent = texto;
-    estilo(a, { 'display': 'block', 'text-align': 'center', 'margin': '14px 0 0',
-                'font': '400 12px ' + PILHA_DE_FONTES, 'color': '#888', 'text-decoration': 'underline', 'cursor': 'pointer' });
-    a.addEventListener('click', function (ev) { ev.preventDefault(); aoClicar(); });
-    return a;
+    var b = botaoSimples({ 'width': '100%', 'height': CAIXA_DAS_JANELAS + 'px', 'background': '#f9f9f9', 'border': '0.75px solid #eee',
+        'border-radius': CANTO_DAS_CAIXAS + 'px', 'font': '400 10.5px ' + PILHA_DE_FONTES, 'line-height': '14px', 'color': '#505050',
+        'text-align': 'center' }, function (ev) { ev.preventDefault(); aoClicar(); });
+    b.textContent = texto;
+    b.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch') estilo(b, { 'border-color': '#00c800' }); });
+    b.addEventListener('pointerleave', function () { estilo(b, { 'border-color': '#eee' }); });
+    return b;
 }
 
 function notaDaCaixa(texto) {
-    var n = document.createElement('div');
-    n.textContent = texto;
-    estilo(n, { 'font': '400 12px ' + PILHA_DE_FONTES, 'color': '#888', 'line-height': '1.5', 'margin': '12px 0 0' });
-    return n;
+    return elemento('div', { 'color': '#6e6e6e' }, texto);
 }
 
 // O botão que acaba a inscrição: quem já tem um projecto à espera (o que está
 // aberto, ou o do ficheiro) vai desenhar; os outros ainda lhe vão dar um nome.
 function textoDeEntrar(par) { return ((par || ficheiroPorAbrir) && !overlayProjectos) ? 'Start drawing' : 'Continue'; }
+
+// --- A CONFIRMAÇÃO DO CÓDIGO ----------------------------------------------
+// (ver CÓDIGOS DE ACESSO, mais acima)
+
+// Quanto se espera pela folha antes de recorrer à rede de segurança.
+var ESPERA_DO_CODIGO = 10000;
+
+// Pergunta à folha das respostas se o código existe, e chama
+// `depois(grupo, motivo)`:
+//   grupo   { coorte, material }; null se o código não entra
+//   motivo  sem grupo: 'desconhecido' (a folha respondeu que não existe, ou
+//           que está fechado; ou o Apps Script ainda é o antigo e a rede de
+//           segurança não o tem) ou 'sem-resposta' (não se conseguiu
+//           perguntar, e a rede de segurança não o tem)
+// É um GET, que não escreve nada na folha, e sem cabeçalhos próprios: com eles
+// o browser fazia primeiro um pedido OPTIONS, a que o Apps Script não responde.
+// Vai ao ENDPOINT_DA_FOLHA e não ao ENDPOINT_RESPOSTAS, que a demonstração
+// esvazia: o código também se pede a quem vem dela (ver sairDaDemo).
+function confirmarCodigo(codigo, depois) {
+    var acabou = false;
+    var relogio = null;
+    function acabar(grupo, motivo) {
+        if (acabou) return;          // uma resposta que chegue depois do prazo já não conta
+        acabou = true;
+        if (relogio) clearTimeout(relogio);
+        depois(grupo, motivo);
+    }
+    function semResposta() {
+        if (acabou) return;
+        var daRede = codigoDeRecurso(codigo);
+        acabar(daRede, daRede ? '' : 'sem-resposta');
+    }
+    if (!ENDPOINT_DA_FOLHA || typeof fetch !== 'function') { semResposta(); return; }
+
+    relogio = setTimeout(semResposta, ESPERA_DO_CODIGO);
+    var pedido;
+    try {
+        pedido = fetch(ENDPOINT_DA_FOLHA + '?codigo=' + encodeURIComponent(codigo),
+                       { method: 'GET', mode: 'cors', cache: 'no-store' });
+    } catch (e) { semResposta(); return; }
+    pedido
+        .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.text();
+        })
+        .then(function (texto) {
+            var d = null;
+            try { d = JSON.parse(texto); } catch (e) {}
+            // Só `ok: true` é uma resposta da folha. Um separador em falta ou
+            // estragado dá `ok: false`, e aí vale a rede de segurança.
+            if (d && d.ok === true) return d;
+            // Um Apps Script anterior a 2026-12-27 não conhece a pergunta e
+            // responde o texto da versão. Nesse caso não há folha dos códigos:
+            // os que existem são os da rede de segurança, e um que lá não
+            // esteja não é reconhecido (não foi a ligação que falhou).
+            return /^\s*Pragmatipo: endpoint ativo/.test(texto) ? 'antigo' : null;
+        }, function () { return null; })   // sem rede, ou um erro do Google
+        .then(function (d) {
+            if (d === 'antigo') {
+                var daRede = codigoDeRecurso(codigo);
+                acabar(daRede, daRede ? '' : 'desconhecido');
+                return;
+            }
+            if (!d) { semResposta(); return; }
+            var coorte = (d.valido === true && d.coorte !== undefined && d.coorte !== null)
+                ? String(d.coorte).trim() : '';
+            if (!coorte) { acabar(null, 'desconhecido'); return; }
+            acabar({ coorte: coorte, material: String(d.material || '').trim() }, '');
+        });
+}
+
+// A rede de segurança (ver CODIGOS_DE_RECURSO): { coorte, material } se o
+// código estiver na lista, null se não estiver.
+function codigoDeRecurso(codigo) {
+    if (!CODIGOS_DE_RECURSO.length) return null;
+    var base = baseDoCodigo(codigo);
+    var marca = marcaDoCodigo(base);
+    for (var i = 0; i < CODIGOS_DE_RECURSO.length; i++) {
+        var partes = String(CODIGOS_DE_RECURSO[i]).split(':');
+        if (partes[0] !== marca || !partes[1]) continue;
+        // O grupo na primeira linha e o material na segunda (o resto enche).
+        var campos = textoDeBytes(cifrarComOCodigo(base, bytesDeHex(partes[1]))).split('\n');
+        if (!campos[0]) return null;
+        return { coorte: campos[0], material: campos[1] || '' };
+    }
+    return null;
+}
+
+// As contas da rede de segurança. O apps-script-respostas.js, que é quem faz
+// as linhas da lista, tem as mesmas: mudar num lado é mudar no outro. O
+// SHA-256 está aqui escrito, e não pedido ao crypto.subtle do browser, porque
+// esse só existe em páginas seguras e só responde de forma assíncrona.
+
+// O SHA-256 (FIPS 180-4) de uma lista de bytes (números de 0 a 255); devolve
+// os 32 bytes do resultado.
+var SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+];
+
+function sha256DeBytes(dados) {
+    var h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    // A mensagem, um bit a 1, zeros até faltarem 8 bytes para um múltiplo de
+    // 64, e o comprimento em bits (as mensagens daqui são curtas: cabe nos 4
+    // bytes de baixo).
+    var m = dados.slice();
+    var nBits = dados.length * 8;
+    m.push(0x80);
+    while (m.length % 64 !== 56) m.push(0);
+    m.push(0, 0, 0, 0, (nBits >>> 24) & 255, (nBits >>> 16) & 255, (nBits >>> 8) & 255, nBits & 255);
+
+    var w = [];
+    for (var bloco = 0; bloco < m.length; bloco += 64) {
+        var t, x, y;
+        for (t = 0; t < 16; t++) {
+            w[t] = (m[bloco + 4 * t] << 24) | (m[bloco + 4 * t + 1] << 16) |
+                (m[bloco + 4 * t + 2] << 8) | m[bloco + 4 * t + 3];
+        }
+        for (t = 16; t < 64; t++) {
+            x = w[t - 15]; y = w[t - 2];
+            w[t] = (w[t - 16] + (((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)) +
+                w[t - 7] + (((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10))) | 0;
+        }
+        var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+        for (t = 0; t < 64; t++) {
+            x = (k + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) +
+                ((e & f) ^ (~e & g)) + SHA256_K[t] + w[t]) | 0;
+            y = ((((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) +
+                ((a & b) ^ (a & c) ^ (b & c))) | 0;
+            k = g; g = f; f = e; e = (d + x) | 0;
+            d = c; c = b; b = a; a = (x + y) | 0;
+        }
+        h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+        h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + k) | 0;
+    }
+    var saida = [];
+    for (var i = 0; i < 8; i++) {
+        saida.push((h[i] >>> 24) & 255, (h[i] >>> 16) & 255, (h[i] >>> 8) & 255, h[i] & 255);
+    }
+    return saida;
+}
+
+// Um texto em bytes UTF-8.
+function bytesDeTexto(texto) {
+    var u = encodeURIComponent(texto);
+    var bytes = [];
+    for (var i = 0; i < u.length; i++) {
+        if (u.charAt(i) === '%') { bytes.push(parseInt(u.substr(i + 1, 2), 16)); i += 2; }
+        else bytes.push(u.charCodeAt(i));
+    }
+    return bytes;
+}
+
+function hexDeBytes(bytes) {
+    var s = '';
+    for (var i = 0; i < bytes.length; i++) s += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+    return s;
+}
+
+// De um código, os 32 bytes de onde saem a impressão digital e a cifra do
+// grupo: o SHA-256 do código (com um prefixo fixo), repetido VOLTAS_DO_CODIGO
+// vezes. As voltas só servem para custar mais a quem tente adivinhar códigos
+// um a um; a quem escreve o código certo, não chegam a notar-se.
+var SAL_DOS_CODIGOS = 'pragmatipo-codigo-v1:';
+var VOLTAS_DO_CODIGO = 5000;
+
+function baseDoCodigo(codigo) {
+    var d = sha256DeBytes(bytesDeTexto(SAL_DOS_CODIGOS + codigo));
+    for (var i = 1; i < VOLTAS_DO_CODIGO; i++) d = sha256DeBytes(d);
+    return d;
+}
+
+// A impressão digital de um código: o que fica escrito na lista em vez dele.
+function marcaDoCodigo(base) {
+    return hexDeBytes(sha256DeBytes(base.concat([1]))).slice(0, 32);
+}
+
+// O grupo e o material, cifrados (ou decifrados: é a mesma conta) com bytes
+// que só saem de quem tem o código.
+function cifrarComOCodigo(base, bytes) {
+    var saida = [];
+    var fluxo = [];
+    for (var i = 0; i < bytes.length; i++) {
+        if (i % 32 === 0) fluxo = sha256DeBytes(base.concat([2, i / 32]));
+        saida.push(bytes[i] ^ fluxo[i % 32]);
+    }
+    return saida;
+}
+
+// Os bytes UTF-8 de volta a texto ('' se não forem UTF-8).
+function textoDeBytes(bytes) {
+    var u = '';
+    for (var i = 0; i < bytes.length; i++) u += '%' + (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+    try { return decodeURIComponent(u); } catch (e) { return ''; }
+}
+
+function bytesDeHex(texto) {
+    var bytes = [];
+    for (var i = 0; i + 1 < texto.length; i += 2) bytes.push(parseInt(texto.substr(i, 2), 16) || 0);
+    return bytes;
+}
 
 // --- PASSO 1: CÓDIGO DE COORTE --------------------------------------------
 
@@ -18721,7 +19021,8 @@ function passoCodigo(caixa) {
     var inp = document.createElement('input');
     inp.type = 'text'; inp.setAttribute('autocomplete', 'off');
     inp.setAttribute('placeholder', 'Access code');
-    estilo(inp, campoBase());
+    inp.setAttribute('aria-label', 'Access code');
+    vestirCampo(inp);
     caixa.appendChild(inp);
 
     var msg = null;
@@ -18729,42 +19030,66 @@ function passoCodigo(caixa) {
     caixa.appendChild(b);
 
     // Quem chega sem código não pode ficar num beco: dá-se-lhe para onde escrever.
-    var ajuda = document.createElement('div');
-    estilo(ajuda, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#888',
-                    'margin': '16px 0 0', 'text-align': 'center', 'line-height': '1.5' });
+    // E quem vem de outro computador não devia ter de responder ao questionário
+    // outra vez: o ficheiro do projeto traz a identidade consigo.
+    var notas = elemento('div', { 'color': '#6e6e6e' });
+    var ajuda = elemento('div');
     ajuda.appendChild(document.createTextNode('No code? Get in touch: '));
     var lnk = document.createElement('a');
     lnk.href = 'mailto:' + EMAIL_CONTACTO + '?subject=' + encodeURIComponent('Pragmatipo — access code request');
     lnk.textContent = EMAIL_CONTACTO;
-    estilo(lnk, { 'color': '#0a0', 'text-decoration': 'underline' });
+    estilo(lnk, { 'color': 'rgb(0, 130, 0)', 'text-decoration': 'underline' });
     ajuda.appendChild(lnk);
-    caixa.appendChild(ajuda);
-
-    // Quem vem de outro computador não devia ter de responder ao questionário
-    // outra vez: o ficheiro do projeto traz a identidade consigo.
-    var vindo = document.createElement('div');
-    estilo(vindo, { 'font': '400 12px ' + PILHA_DE_FONTES, 'color': '#888',
-                    'margin': '10px 0 0', 'text-align': 'center', 'line-height': '1.5' });
+    notas.appendChild(ajuda);
+    var vindo = elemento('div');
     vindo.appendChild(document.createTextNode('Continuing on another computer? '));
     var lnkImp = document.createElement('a');
     lnkImp.href = '#';
     lnkImp.textContent = 'Import your project file';
-    estilo(lnkImp, { 'color': '#0a0', 'text-decoration': 'underline', 'cursor': 'pointer' });
+    estilo(lnkImp, { 'color': 'rgb(0, 130, 0)', 'text-decoration': 'underline', 'cursor': 'default' });
     lnkImp.addEventListener('click', function (ev) { ev.preventDefault(); importProjectJSON(); });
     vindo.appendChild(lnkImp);
-    caixa.appendChild(vindo);
+    notas.appendChild(vindo);
+    caixa.appendChild(notas);
+
+    function mostrarErro(texto) {
+        if (msg) msg.textContent = texto; else { msg = erro(caixa, texto); caixa.insertBefore(msg, b); }
+        inp.setAttribute('data-erro', '');
+        estilo(inp, { 'border-color': '#c00' });
+    }
+
+    // Enquanto se espera pela folha (ver confirmarCodigo), o botão diz que
+    // está a confirmar e não se pode enviar outra vez.
+    var aConfirmar = false;
+    function esperar(sim) {
+        aConfirmar = sim;
+        inp.disabled = sim;
+        b.disabled = sim;
+        b.textContent = sim ? 'Checking…' : 'Continue';
+        estilo(b, { 'opacity': sim ? '0.6' : '1' });
+    }
 
     function tentar() {
+        if (aConfirmar) return;
         var codigo = (inp.value || '').trim().toLowerCase();
         // A demonstração entra já, sem formulário (ver CODIGO_DEMO).
         if (codigo === CODIGO_DEMO) { entrarEmDemo(); return; }
-        var grupo = resolverCodigo(codigo);
-        if (!grupo) {
-            if (!msg) msg = erro(caixa, 'That code is not recognised. Check it and try again.');
-            estilo(inp, { 'border-color': '#c00' });
-            return;
-        }
-        passoFormulario(caixa, grupo);
+        if (!codigo) { mostrarErro('That code is not recognised. Check it and try again.'); return; }
+        if (msg) { msg.remove(); msg = null; }
+        inp.removeAttribute('data-erro');
+        estilo(inp, { 'border-color': document.activeElement === inp ? '#00c800' : '#eee' });
+        esperar(true);
+        confirmarCodigo(codigo, function (grupo, motivo) {
+            // Entretanto a caixa pode ter passado a outra coisa (um ficheiro
+            // importado, por exemplo): a resposta já não é para aqui.
+            if (inp.parentNode !== caixa || !document.body.contains(caixa)) return;
+            esperar(false);
+            if (grupo) { passoFormulario(caixa, grupo); return; }
+            mostrarErro(motivo === 'sem-resposta'
+                ? 'The code could not be checked. Check your connection and try again.'
+                : 'That code is not recognised. Check it and try again.');
+            inp.focus();
+        });
     }
     b.addEventListener('click', tentar);
     inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') tentar(); });
@@ -18791,37 +19116,22 @@ function passoFormulario(caixa, grupo, par) {
         : 'A few questions for the research behind this tool');
 
     if (par) {
-        var notaPar = document.createElement('div');
-        notaPar.textContent = 'You worked here with someone else. ' +
+        caixa.appendChild(notaVerde('You worked here with someone else. ' +
             'Answer for yourself: you will get your own code, and the drawings come with you. ' +
-            'The code ' + par.importadoDe + ' keeps the work you did together.';
-        estilo(notaPar, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#0a0',
-                          'line-height': '1.55', 'margin': '0 0 18px', 'padding': '10px 12px',
-                          'background': '#f2fff2', 'border': '0.75px solid #b8e0b8', 'border-radius': '6px' });
-        caixa.appendChild(notaPar);
+            'The code ' + par.importadoDe + ' keeps the work you did together.'));
     }
 
-    var intro = document.createElement('div');
-    intro.textContent = TEXTO_RGPD;
-    estilo(intro, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#555',
-                    'line-height': '1.55', 'margin': '0 0 22px' });
-    caixa.appendChild(intro);
+    caixa.appendChild(elemento('div', { 'color': '#6e6e6e' }, TEXTO_RGPD));
 
     var emPar = false, notaDoPar = null;
     if (!par) {
-        var pergunta = document.createElement('div');
-        pergunta.textContent = 'Are you working alone or in a pair?';
-        estilo(pergunta, { 'font': '700 11px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#555', 'margin': '0 0 6px' });
-        caixa.appendChild(pergunta);
-        caixa.appendChild(segmentado(['Alone', 'In a pair'], 0, function (i) { mudarModo(i === 1); }));
-        notaDoPar = document.createElement('div');
-        notaDoPar.textContent = 'Two people, one computer: each of you answers this form for yourself, one at a time. ' +
+        caixa.appendChild(pilulaDoFormulario('Are you working alone or in a pair?',
+            segmentado(['Alone', 'In a pair'], 0, function (i) { mudarModo(i === 1); })).el);
+        notaDoPar = notaVerde('Two people, one computer: each of you answers this form for yourself, one at a time. ' +
             'You get three codes \u2014 one for the pair, which keeps what you make together here, and one for each of you. ' +
             'Afterwards, each of you can also continue alone: one on this computer, the other on another computer, ' +
-            'by importing the project files.';
-        estilo(notaDoPar, { 'display': 'none', 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#0a0',
-                            'line-height': '1.55', 'margin': '0 0 18px', 'padding': '10px 12px',
-                            'background': '#f2fff2', 'border': '0.75px solid #b8e0b8', 'border-radius': '6px' });
+            'by importing the project files.');
+        estilo(notaDoPar, { 'display': 'none' });
         caixa.appendChild(notaDoPar);
     }
 
@@ -18883,8 +19193,7 @@ function passoDoColega(caixa, grupo, respostasA, alcunhaA, alcunhaB) {
         titulo(caixa, 'Before you start', 'Now, ' + alcunhaB);
         var intro = document.createElement('div');
         intro.textContent = TEXTO_RGPD;
-        estilo(intro, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#555',
-                        'line-height': '1.55', 'margin': '0 0 22px' });
+        estilo(intro, { 'color': '#6e6e6e' });
         caixa.appendChild(intro);
         var colB = colunaDoQuestionario(alcunhaB);
         caixa.appendChild(colB.el);
@@ -18910,29 +19219,21 @@ function passoDoColega(caixa, grupo, respostasA, alcunhaA, alcunhaB) {
 // responder. `aoMudar` corre a cada tecla (o formulário põe-nas nos rótulos).
 var ALCUNHA_MAX = 24;
 function blocoDeAlcunhas(aoMudar) {
-    var el = document.createElement('div');
-    estilo(el, { 'margin': '0 0 18px' });
-    var lbl = document.createElement('label');
-    estilo(lbl, { 'display': 'block', 'font': '700 11px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                  'color': '#555', 'margin': '0 0 6px' });
-    el.appendChild(lbl);
-    var linha = document.createElement('div');
-    estilo(linha, { 'display': 'flex', 'gap': '10px' });
-    el.appendChild(linha);
+    var el = elemento('div', { 'display': 'grid', 'grid-template-columns': 'minmax(0, 1fr)', 'gap': '6px' });
+    var linha = elemento('div', { 'display': 'flex', 'gap': '2px', 'flex': '1 1 0', 'min-width': '0' });
+    var pilula = pilulaDoFormulario('', linha), lbl = pilula.nome;
+    el.appendChild(pilula.el);
     function campo() {
         var inp = document.createElement('input');
         inp.type = 'text'; inp.maxLength = ALCUNHA_MAX;
         inp.setAttribute('autocomplete', 'off');
-        estilo(inp, campoBase());
-        estilo(inp, { 'flex': '1 1 0', 'min-width': '0' });
+        vestirControlo(inp);
         inp.addEventListener('input', function () { if (aoMudar) aoMudar(); });
         linha.appendChild(inp);
         return inp;
     }
     var a = campo(), b = campo();
-    var nota = document.createElement('div');
-    estilo(nota, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#888',
-                   'line-height': '1.5', 'margin': '6px 0 0' });
+    var nota = elemento('div', { 'color': '#969696' });
     el.appendChild(nota);
 
     var dois = false;
@@ -18997,10 +19298,8 @@ function codigoComAlcunha(p) { return p.alcunha ? p.id + ' (' + p.alcunha + ')' 
 // As perguntas e os consentimentos de UMA pessoa. Devolve o elemento e um
 // ler() com as respostas e o que falta.
 function colunaDoQuestionario(rotulo) {
-    var col = document.createElement('div');
-    estilo(col, { 'flex': '1 1 300px', 'min-width': '0' });
-    var cab = document.createElement('div');
-    estilo(cab, { 'font': '700 13px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#111', 'margin': '0 0 14px' });
+    var col = elemento('div', { 'display': 'grid', 'grid-template-columns': 'minmax(0, 1fr)', 'gap': MARGEM_DOS_MODULOS + 'px' });
+    var cab = elemento('div', { 'font': '700 11px ' + PILHA_DE_FONTES, 'line-height': '16px', 'color': '#111' });
     col.appendChild(cab);
     function rotular(texto) { cab.textContent = texto || ''; estilo(cab, { 'display': texto ? 'block' : 'none' }); }
     rotular(rotulo);
@@ -19008,12 +19307,6 @@ function colunaDoQuestionario(rotulo) {
     // -- perguntas
     var campos = {};
     PERGUNTAS.forEach(function (p) {
-        var lbl = document.createElement('label');
-        lbl.textContent = p.label + (p.obrigatoria ? '' : ' (optional)');
-        estilo(lbl, { 'display': 'block', 'font': '700 11px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                      'color': '#555', 'margin': '0 0 6px' });
-        col.appendChild(lbl);
-
         var el;
         if (p.tipo === 'escolha') {
             el = document.createElement('select');
@@ -19033,23 +19326,18 @@ function colunaDoQuestionario(rotulo) {
             if (p.max != null) el.max = p.max;
             el.setAttribute('autocomplete', 'off');
         }
-        estilo(el, campoBase());
-        estilo(el, { 'margin': '0 0 16px' });
-        col.appendChild(el);
+        vestirControlo(el);
+        col.appendChild(pilulaDoFormulario(p.label + (p.obrigatoria ? '' : ' (optional)'), el).el);
         campos[p.id] = el;
     });
 
     // -- consentimentos, um a um e não num "aceito tudo"
     var caixasConsent = {};
     CONSENTIMENTOS.forEach(function (c) {
-        var linha = document.createElement('label');
-        estilo(linha, { 'display': 'flex', 'gap': '10px', 'align-items': 'flex-start',
-                        'margin': '0 0 12px', 'cursor': 'pointer',
-                        'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                        'color': '#333', 'line-height': '1.5' });
+        var linha = elemento('label', { 'display': 'flex', 'gap': '8px', 'align-items': 'flex-start', 'margin': '0', 'cursor': 'default', 'color': '#333' });
         var chk = document.createElement('input');
         chk.type = 'checkbox';
-        estilo(chk, { 'margin': '2px 0 0', 'flex': '0 0 auto', 'width': '15px', 'height': '15px' });
+        estilo(chk, { 'margin': '1.5px 0 0', 'flex': '0 0 auto', 'width': '13px', 'height': '13px', 'accent-color': 'rgb(0, 170, 0)' });
         var txt = document.createElement('span');
         txt.textContent = c.texto;
         linha.appendChild(chk); linha.appendChild(txt);
@@ -19085,24 +19373,22 @@ function colunaDoQuestionario(rotulo) {
 
 // Duas ou mais opções lado a lado, uma escolhida — como os da barra da ferramenta.
 function segmentado(opcoes, inicial, aoMudar) {
-    var el = document.createElement('div');
-    estilo(el, { 'display': 'flex', 'gap': '4px', 'padding': '4px', 'margin': '0 0 16px',
-                 'background': '#f4f4f4', 'border-radius': '8px' });
+    var el = elemento('div', { 'display': 'flex', 'gap': '2px', 'flex': '1 1 0', 'min-width': '0' });
+    var escolhido = inicial;
     var botoes = opcoes.map(function (texto, i) {
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.classList.add('mcforms-wrapper');   // ver botao
+        var b = botaoSimples({ 'flex': '1 1 0', 'height': '24.5px', 'border-radius': '4px', 'border': '0.75px solid transparent', 'text-align': 'center',
+                               'font': '400 10.5px ' + PILHA_DE_FONTES, 'line-height': '14px' }, function () { marcar(i); aoMudar(i); });
         b.textContent = texto;
-        b.addEventListener('click', function () { marcar(i); aoMudar(i); });
+        b.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch' && i !== escolhido) estilo(b, { 'background': 'rgb(235, 235, 235)' }); });
+        b.addEventListener('pointerleave', function () { if (i !== escolhido) estilo(b, { 'background': 'transparent' }); });
         el.appendChild(b);
         return b;
     });
     function marcar(i) {
+        escolhido = i;
         botoes.forEach(function (b, j) {
-            estilo(b, { 'flex': '1 1 0', 'padding': '9px', 'cursor': 'pointer', 'border-radius': '6px',
-                        'font': (j === i ? '700' : '400') + ' 12px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                        'color': j === i ? '#0a0' : '#777', 'background': j === i ? '#fff' : 'transparent',
-                        'border': j === i ? '0.75px solid #e6e6e6' : '0.75px solid transparent' });
+            estilo(b, { 'color': j === i ? 'rgb(0, 200, 0)' : 'rgb(120, 120, 120)', 'background': j === i ? '#fff' : 'transparent',
+                        'border-color': j === i ? '#eee' : 'transparent' });
         });
     }
     marcar(inicial);
@@ -19197,6 +19483,45 @@ function continuarSozinho() {
         soONome: true,
         aoVoltar: function () { fecharCaixaDoPortao(); portaoAberto = true; }
     });
+}
+
+// O botão «Start fresh» do manual (pedido do Ângelo,
+// 27/Dez/2026: «um botão para fazer reset aos dados de modo a começar de novo»,
+// «inscrevendo um como um novo utilizador»). Sai deste browser tudo o que é do
+// software (quem é, os projectos, as contas, o Guide já visto) e a página
+// recarrega: fica o ecrã do código, e quem se inscrever a seguir é uma pessoa
+// nova, com outro código e sem ligação à de antes.
+//
+// O que já se fez não se perde para a folha: o projecto aberto fecha como
+// quando a pessoa muda (a sessão e os desenhos vão para a fila, com o código de
+// quem os fez), e a fila é a única coisa que fica no browser. Sai no pagehide
+// do recarregar e, o que não chegar, com a inscrição seguinte (escoarFila).
+function recomecarDoZero() {
+    if (!participante || MODO_DEMO || MODO_CONSULTA) return;
+    var par = emParNoGuia();
+    var ok = perguntar('Start fresh?\n\n' +
+        'Every project in this browser will be deleted, and you will sign up again with a new participant code.\n\n' +
+        'To keep a project, save it as a file first (Projects \u203a \u00b7\u00b7\u00b7 \u203a Save as file).\n\n' +
+        'What is already recorded stays under ' + (par ? 'the codes you have now' : 'the code ' + participante.id) + '.');
+    if (!ok) return;
+    showShortcutsModal = false;
+    portaoAberto = false;        // daqui até recarregar, nada responde
+    fecharProjecto();            // grava e fecha a sessão de agora
+    despacharSessoesPendentes(); // e as que ficaram por fechar, de qualquer projecto
+    soNaMemoria = {};
+    function eDoSoftware(k) { return k.indexOf('pragmatipo-') === 0 && k !== CHAVE_POR_ENVIAR; }
+    function eSessao(k) { return k === CHAVE_SESSAO || k.indexOf(CHAVE_SESSAO + '-') === 0; }
+    function chaves() { try { return Object.keys(localStorage).filter(eDoSoftware); } catch (e) { return []; } }
+    function tirar(k) { try { localStorage.removeItem(k); } catch (e) {} }
+    // Com o browser cheio, uma sessão pode não ter cabido na fila e ficou na
+    // chave dela: sem os desenhos já há espaço, e vai antes de sair também.
+    chaves().forEach(function (k) { if (!eSessao(k)) tirar(k); });
+    chaves().forEach(despacharPendente);
+    chaves().forEach(tirar);
+    soNaMemoria = {};
+    try { sessionStorage.removeItem(CHAVE_PROJECTO_ABERTO); } catch (e) {}
+    saidaIntencional = true;     // a pergunta já foi feita
+    window.location.reload();
 }
 
 // Quem é, de um par inscrito a dois — ao importar um projecto dele, ou no
@@ -19465,6 +19790,7 @@ var FOLGA_DE_ESPACO = 500000;
 var projectoAberto = null;           // a entrada do índice do projecto que está na memória
 var overlayProjectos = null;         // a página, quando está à vista
 var guideNaPagina = null;            // com o Guide aberto por cima dela (ver abrirGuideNaPagina)
+var acertarJanelaDosProjectos = null;   // acerta a janela da página que está à vista (ver acertarAJanela, no mostrarProjectos)
 var cartaoDoUltimoClique = { id: '', t: 0 };   // ver cliqueNoCartao
 var paginaAbertaEm = 0, paginaFechadaEm = 0;
 var caixaDoNome = null;              // a caixa «New project» ou «Rename», aberta por cima da página
@@ -19971,6 +20297,7 @@ function tirarPaginaDosProjectos() {
     fecharCaixaDoNome();
     fecharGuideNaPagina();
     overlayProjectos = null;
+    acertarJanelaDosProjectos = null;
     paginaFechadaEm = Date.now();
     try { redraw(); } finally { ov.remove(); }
 }
@@ -20260,8 +20587,31 @@ function mostrarProjectos(opcoes) {
     // que encolhe num ecrã mais estreito do que um cartão); a janela com a largura
     // delas, mais a de uma barra de rolar que ocupe lugar (no Mac, só se o
     // sistema o pedir).
-    var nCartoes = grelha.children.length;
+    // Com o Guide aberto por cima da página, a janela fica com a caixa dele: a
+    // mesma largura e a mesma borda de baixo, e sem o que tem dentro (o título,
+    // os cartões, o nome e o código), para não se ver nada dela à volta do Guide
+    // (pedido do Ângelo, 27/Dez: «precisávamos de ter a janela dos projetos com o
+    // mesmo tamanho do guide para não se ver quando o guide estiver aberto»; até
+    // aí ficava como estava, mais larga e mais baixa do que ele, com os cartões
+    // cortados dos dois lados). Ficam a casa e o livro, no sítio deles, por cima
+    // do Guide. A nota do fundo do ecrã sai se o Guide não lhe deixar lugar.
+    var nCartoes = grelha.children.length, caixaDoGuide = '';
     var acertarAJanela = function () {
+        if (guideNaPagina) {
+            var b = getModalBounds(), chave = [b.w, b.y1, ov.clientHeight].join('|');
+            if (chave === caixaDoGuide) return;
+            caixaDoGuide = chave;
+            estilo(rola, { 'visibility': 'hidden' });
+            estilo(fundo, { 'visibility': 'hidden' });
+            estilo(janela, { 'width': b.w + 'px', 'height': (b.y1 - MARGEM_DA_JANELA) + 'px', 'flex-shrink': '0' });
+            estilo(pe, { 'visibility': b.y1 > ov.clientHeight - pe.offsetHeight + 0.01 ? 'hidden' : 'visible' });
+            return;
+        }
+        if (caixaDoGuide) {
+            caixaDoGuide = '';
+            estilo(janela, { 'height': 'auto', 'flex-shrink': '1' });
+            [rola, fundo, pe].forEach(function (el) { estilo(el, { 'visibility': 'visible' }); });
+        }
         var L = LARGURA_DO_CARTAO, G = MARGEM_DOS_MODULOS, P = MARGEM_DOS_MODULOS, B = 0.75;
         var cabe = ov.clientWidth - 2 * MARGEM_DA_JANELA - 2 * P - 2 * B;
         var n = Math.max(1, Math.min(nCartoes, Math.floor((cabe + G) / (L + G))));
@@ -20280,6 +20630,7 @@ function mostrarProjectos(opcoes) {
 
     document.body.appendChild(ov);
     acertarAJanela();   // já com a largura do ecrã
+    acertarJanelaDosProjectos = acertarAJanela;
     overlayProjectos = ov;
     if (antes) { rola.scrollTop = rolado; antes.remove(); }
     paginaAbertaEm = Date.now();
@@ -20407,8 +20758,11 @@ function abrirGuideNaPagina() {
     if (guideNaPagina || !overlayProjectos || !tela) return;
     fecharMenu();
     abrirManual();
-    guideNaPagina = { tela: tela, pai: tela.parentNode, irmao: tela.nextSibling, aberto: Date.now() };
+    // `rolado`: onde iam os cartões, que a janela, com a caixa do Guide, pode rolar.
+    guideNaPagina = { tela: tela, pai: tela.parentNode, irmao: tela.nextSibling, aberto: Date.now(),
+                      rolado: overlayProjectos.querySelector('[data-rola]').scrollTop };
     acenderGuideDaPagina(true);
+    if (acertarJanelaDosProjectos) acertarJanelaDosProjectos();
     overlayProjectos.inert = true;
     redraw();   // antes de o canvas se ver: ainda tem a ferramenta, ou nada
     document.body.appendChild(tela);
@@ -20419,6 +20773,7 @@ function desenharGuideNaPagina() {
     acompanharDensidadeDoEcra();
     cursor(ARROW);
     clear();
+    if (acertarJanelaDosProjectos) acertarJanelaDosProjectos();   // a caixa do Guide muda com a janela do browser
     drawShortcutsModal();
 }
 
@@ -20433,6 +20788,10 @@ function fecharGuideNaPagina() {
     g.tela.style.setProperty('z-index', '9998', 'important');
     g.pai.insertBefore(g.tela, g.irmao && g.irmao.parentNode === g.pai ? g.irmao : null);
     paginaAbertaEm = Date.now();
+    if (overlayProjectos && acertarJanelaDosProjectos) {
+        acertarJanelaDosProjectos();   // a janela volta ao tamanho dela, com os cartões onde iam
+        overlayProjectos.querySelector('[data-rola]').scrollTop = g.rolado;
+    }
     if (overlayProjectos && !overlayPortao) {
         overlayProjectos.inert = false;
         try { overlayProjectos.querySelector('[data-rola]').focus({ preventScroll: true }); } catch (e) {}
@@ -20488,6 +20847,16 @@ window.addEventListener('storage', function (e) {
     // a de antes escondia-lhe os projectos: duas inscrições, ou um projecto novo em
     // nome do par. Recarrega e fica com a mesma.
     if (e.key === CHAVE_PARTICIPANTE) {
+        // Ou deixou de haver pessoa (recomecarDoZero noutro separador): esta
+        // página larga o que tem em memória, que voltava a gravar projectos em
+        // nome de quem saiu, e fica no ecrã do código. O que tinha gravado já
+        // seguiu para a fila pelo outro separador.
+        if (participante && e.newValue === null) {
+            projectoAberto = null; sessao = null; soNaMemoria = {};
+            saidaIntencional = true;
+            window.location.reload();
+            return;
+        }
         if (mudouAPessoa()) window.location.reload();
         return;
     }
@@ -20543,11 +20912,10 @@ function pedirNome(o) {
     fecharMenu();
     fecharCaixaDoNome();
     var veu = elemento('div', { 'position': 'fixed', 'left': '0', 'top': '0', 'width': '100%', 'height': '100%', 'z-index': '2147482500',
-        'background': 'rgba(0,0,0,0.5)', 'display': 'flex', 'align-items': 'center', 'justify-content': 'center', 'overflow': 'auto',
-        'padding': '24px', 'box-sizing': 'border-box' });
+        'background': fundoDasCaixas(), 'display': 'flex', 'align-items': 'center', 'justify-content': 'center', 'overflow': 'auto',
+        'padding': MARGEM_DA_JANELA + 'px', 'box-sizing': 'border-box' });
     veu.id = 'pragmatipo-nome-do-projecto';
-    var caixa = elemento('div', { 'width': '100%', 'max-width': '520px', 'background': '#fff', 'border-radius': '16px', 'padding': '34px',
-        'box-sizing': 'border-box', 'font': '400 13px ' + PILHA_DE_FONTES, 'color': '#111' });
+    var caixa = elemento('div', estiloDaCaixa(360));
     titulo(caixa, o.titulo, o.sub);
     var campo = document.createElement('input');
     campo.type = 'text';
@@ -20556,9 +20924,7 @@ function pedirNome(o) {
     campo.setAttribute('placeholder', o.sugestao || '');
     campo.setAttribute('aria-label', 'Project name');
     campo.value = o.valor || '';
-    estilo(campo, campoBase());
-    // Com menos de 16 px, o Safari do iPad aproxima a página ao pôr o foco no campo.
-    estilo(campo, { 'font': '400 16px ' + PILHA_DE_FONTES, 'padding': '12px', 'border-color': '#0a0' });
+    vestirCampo(campo);
     caixa.appendChild(campo);
     var ok = botao(o.botao);
     caixa.appendChild(ok);
@@ -22457,45 +22823,47 @@ function verificarAvaliacao() {
 // --- O ECRÃ ----------------------------------------------------------------
 
 function escalaDeCinco(caixa, pergunta, guardar) {
-    var lbl = document.createElement('div');
-    lbl.textContent = pergunta.label;
-    estilo(lbl, { 'font': '700 11px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#555',
-                  'margin': '0 0 8px' });
-    caixa.appendChild(lbl);
+    var grupo = elemento('div', { 'display': 'grid', 'grid-template-columns': 'minmax(0, 1fr)', 'gap': '6px' });
+    grupo.appendChild(rotuloDaAvaliacao(pergunta.label));
 
-    var fila = document.createElement('div');
-    estilo(fila, { 'display': 'flex', 'gap': '6px', 'margin': '0 0 6px' });
-    var botoes = [];
+    // Cinco caixas brancas; a escolhida fica acesa, como um botão ligado da ferramenta.
+    var fila = elemento('div', { 'display': 'flex', 'gap': '6px' });
+    var botoes = [], escolhido = 0;
+    function pintar(b, n, dentro) {
+        var sel = n === escolhido;
+        estilo(b, { 'background': sel ? 'rgb(220, 255, 220)' : '#fff',
+                    'border-color': sel ? 'rgb(0, 150, 0)' : dentro ? '#00c800' : '#eee',
+                    'color': sel ? 'rgb(0, 130, 0)' : '#505050' });
+    }
     for (var i = 1; i <= 5; i++) {
         (function (n) {
-            var b = document.createElement('button');
-            b.textContent = n;
-            estilo(b, { 'flex': '1 1 0', 'padding': '11px 0', 'cursor': 'pointer',
-                        'font': '700 13px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#555',
-                        'background': '#fff', 'border': '0.75px solid #ddd',
-                        'border-radius': '6px' });
-            b.addEventListener('click', function () {
+            var b = botaoSimples({ 'flex': '1 1 0', 'height': CAIXA_DAS_JANELAS + 'px', 'text-align': 'center',
+                                   'font': '700 10.5px ' + PILHA_DE_FONTES, 'line-height': '14px',
+                                   'border': '0.75px solid #eee', 'border-radius': CANTO_DAS_CAIXAS + 'px' }, function () {
+                escolhido = n;
                 guardar(n);
-                botoes.forEach(function (o, idx) {
-                    var sel = (idx + 1) === n;
-                    estilo(o, { 'background': sel ? '#f2fff2' : '#fff',
-                                'border-color': sel ? '#0a0' : '#ddd',
-                                'color': sel ? '#0a0' : '#555' });
-                });
+                botoes.forEach(function (o, idx) { pintar(o, idx + 1, false); });
             });
+            b.textContent = n;
+            b.addEventListener('pointerenter', function (e) { if (e.pointerType !== 'touch') pintar(b, n, true); });
+            b.addEventListener('pointerleave', function () { pintar(b, n, false); });
+            pintar(b, n, false);
             fila.appendChild(b); botoes.push(b);
         })(i);
     }
-    caixa.appendChild(fila);
+    grupo.appendChild(fila);
 
-    var extremos = document.createElement('div');
-    estilo(extremos, { 'display': 'flex', 'justify-content': 'space-between',
-                       'font': '400 11px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                       'color': '#999', 'margin': '0 0 20px' });
-    var e1 = document.createElement('span'); e1.textContent = pergunta.extremos[0];
-    var e2 = document.createElement('span'); e2.textContent = pergunta.extremos[1];
-    extremos.appendChild(e1); extremos.appendChild(e2);
-    caixa.appendChild(extremos);
+    var extremos = elemento('div', { 'display': 'flex', 'justify-content': 'space-between', 'gap': MARGEM_DOS_MODULOS + 'px', 'color': '#969696' });
+    extremos.appendChild(elemento('span', null, pergunta.extremos[0]));
+    extremos.appendChild(elemento('span', { 'text-align': 'right' }, pergunta.extremos[1]));
+    grupo.appendChild(extremos);
+    caixa.appendChild(grupo);
+}
+
+// O texto de uma pergunta da avaliação, por cima da resposta: a negrito, como o
+// nome de uma pílula.
+function rotuloDaAvaliacao(texto) {
+    return elemento('div', { 'font': '700 10.5px ' + PILHA_DE_FONTES, 'line-height': '14px', 'color': '#505050' }, texto);
 }
 
 function mostrarAvaliacao(aoSair) {
@@ -22507,15 +22875,13 @@ function mostrarAvaliacao(aoSair) {
     ov.id = 'pragmatipo-avaliacao';
     estilo(ov, { 'position': 'fixed', 'left': '0', 'top': '0', 'width': '100%',
                  'height': '100%', 'z-index': '2147483000',
-                 'background': 'rgba(0,0,0,0.55)', 'display': 'flex',
+                 'background': fundoDasCaixas(), 'display': 'flex',
                  'align-items': 'center', 'justify-content': 'center',
-                 'overflow': 'auto', 'padding': '24px', 'box-sizing': 'border-box' });
+                 'overflow': 'auto', 'padding': MARGEM_DA_JANELA + 'px', 'box-sizing': 'border-box' });
 
+    // A janela das outras caixas (ver AS CAIXAS COM A ESTÉTICA DAS JANELAS).
     var caixa = document.createElement('div');
-    estilo(caixa, { 'width': '100%', 'max-width': '480px', 'background': '#fff',
-                    'border-radius': '16px', 'padding': '32px', 'box-sizing': 'border-box',
-                    'font': '400 13px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#111',
-                    'max-height': '100%', 'overflow-y': 'auto' });
+    estilo(caixa, estiloDaCaixa(480));
     ov.appendChild(caixa);
     document.body.appendChild(ov);
     overlayAvaliacao = ov;
@@ -22584,17 +22950,15 @@ function mostrarAvaliacao(aoSair) {
             if (p.tipo === 'escala') {
                 escalaDeCinco(caixa, p, function (v) { respostas[p.id] = v; });
             } else {
-                var lbl = document.createElement('div');
-                lbl.textContent = p.label;
-                estilo(lbl, { 'font': '700 11px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                              'color': '#555', 'margin': '0 0 8px' });
-                caixa.appendChild(lbl);
+                var grupo = elemento('div', { 'display': 'grid', 'grid-template-columns': 'minmax(0, 1fr)', 'gap': '6px' });
+                grupo.appendChild(rotuloDaAvaliacao(p.label));
                 var ta = document.createElement('textarea');
                 ta.rows = 3;
-                estilo(ta, campoBase());
-                estilo(ta, { 'resize': 'vertical', 'margin': '0 0 4px',
-                             'font': '400 13px \'Marist Variable\', Helvetica, Arial, sans-serif' });
-                caixa.appendChild(ta);
+                // O campo das outras caixas, com várias linhas.
+                vestirCampo(ta, { 'display': 'block', 'height': 'auto', 'min-height': '62px', 'padding': '7px ' + MARGEM_DOS_MODULOS + 'px',
+                                  'line-height': '16px', 'resize': 'vertical' });
+                grupo.appendChild(ta);
+                caixa.appendChild(grupo);
                 respostas['_campo_' + p.id] = ta;
             }
         });
@@ -22605,10 +22969,8 @@ function mostrarAvaliacao(aoSair) {
         // Adiar não é recusar: sem resposta nenhuma, volta de 5 em 5 minutos
         // (no máximo mais 5 vezes), ao sair pelo ← e noutra sessão (ver
         // verificarAvaliacao). O colega pode saltar a dele — a primeira já ficou.
-        var depois = document.createElement('div');
-        depois.textContent = i === 0 ? 'Not now' : 'Skip';
-        estilo(depois, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#999',
-                         'text-align': 'center', 'margin': '14px 0 0', 'cursor': 'pointer' });
+        var depois = ligacaoDeTexto(i === 0 ? 'Not now' : 'Skip',
+            i === 0 ? adiarAvaliacao : function () { mostrarAgradecimento(caixa); });
         caixa.appendChild(depois);
 
         b.addEventListener('click', function () {
@@ -22618,7 +22980,6 @@ function mostrarAvaliacao(aoSair) {
             if (i + 1 < ordem.length) passarAoColega(i + 1);
             else mostrarAgradecimento(caixa);
         });
-        depois.addEventListener('click', i === 0 ? adiarAvaliacao : function () { mostrarAgradecimento(caixa); });
     }
 
     // Entre as duas: o computador passa de mão, e a resposta anterior já não
@@ -22662,15 +23023,14 @@ function mostrarAgradecimento(caixa) {
                     (podeRecolherDesenhos()
                         ? 'What you built — your letters, numbers and posters — is kept with them under the code below, and is only ever shown anonymously.'
                         : 'Nothing you drew has been sent anywhere — only the answers and a count of what you made.');
-    estilo(p, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#555',
-                'line-height': '1.55', 'margin': '0 0 22px' });
+    estilo(p, { 'color': '#6e6e6e' });
     caixa.appendChild(p);
 
-    var rotulo = document.createElement('div');
-    rotulo.textContent = 'Your anonymous code';
-    estilo(rotulo, { 'font': '700 11px \'Marist Variable\', Helvetica, Arial, sans-serif',
-                     'color': '#555', 'margin': '0 0 6px' });
-    caixa.appendChild(rotulo);
+    // O rótulo, os códigos e a nota de onde ficam, juntos.
+    var grupo = elemento('div', { 'display': 'grid', 'grid-template-columns': 'minmax(0, 1fr)', 'gap': '6px' });
+    caixa.appendChild(grupo);
+    var rotulo = rotuloDaAvaliacao('Your anonymous code');
+    grupo.appendChild(rotulo);
 
     // Num par, o código para pedir que apaguem os dados é o de cada pessoa:
     // uma caixa por pessoa, com a alcunha por cima, fora do que se selecciona —
@@ -22680,37 +23040,36 @@ function mostrarAgradecimento(caixa) {
     function caixaDoCodigo(texto) {
         var c = document.createElement('div');
         c.textContent = texto;
-        estilo(c, { 'font': '700 20px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#0a0',
+        // Branca e sem o verde aceso dos botões: é para ler e copiar, não para carregar.
+        estilo(c, { 'font': '700 16px ' + PILHA_DE_FONTES, 'line-height': '20px', 'color': 'rgb(0, 130, 0)',
                     'letter-spacing': '1px', 'text-align': 'center',
-                    'background': '#f2fff2', 'border': '0.75px solid #0a0',
-                    'border-radius': '6px', 'padding': '14px', 'margin': '0',
-                    'user-select': 'all' });
+                    'background': '#fff', 'border': '0.75px solid #eee',
+                    'border-radius': CANTO_DAS_CAIXAS + 'px', 'padding': '10px', 'margin': '0',
+                    'user-select': 'all', '-webkit-user-select': 'all' });
         return c;
     }
     var codigos = document.createElement('div');
-    estilo(codigos, { 'display': 'flex', 'gap': '10px', 'margin': '0 0 10px' });
+    estilo(codigos, { 'display': 'flex', 'gap': MARGEM_DOS_MODULOS + 'px' });
     (ehPar ? participante.membros : [participante]).forEach(function (m) {
         var col = document.createElement('div');
         estilo(col, { 'flex': '1 1 0', 'min-width': '0' });
         if (ehPar && m.alcunha) {
             var nome = document.createElement('div');
             nome.textContent = m.alcunha;
-            estilo(nome, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#888',
-                           'text-align': 'center', 'margin': '0 0 4px' });
+            estilo(nome, { 'color': '#6e6e6e', 'text-align': 'center', 'margin': '0 0 4px' });
             col.appendChild(nome);
         }
         col.appendChild(caixaDoCodigo(m ? m.id : '—'));
         codigos.appendChild(col);
     });
-    caixa.appendChild(codigos);
+    grupo.appendChild(codigos);
 
     var nota = document.createElement('div');
-    estilo(nota, { 'font': '400 12px \'Marist Variable\', Helvetica, Arial, sans-serif', 'color': '#888',
-                   'line-height': '1.55', 'margin': '0 0 4px' });
+    estilo(nota, { 'color': '#6e6e6e' });
     // Onde fica o código, e mais nada: o pedido para apagar está no Guide (Your
     // data), não se anuncia aqui.
     nota.textContent = (ehPar ? 'Your codes are' : 'Your code is') + ' also in the Guide, under Your data.';
-    caixa.appendChild(nota);
+    grupo.appendChild(nota);
 
     var b = botao(sairDepoisDeAvaliar ? 'Back to the site' : 'Back to drawing');
     caixa.appendChild(b);
