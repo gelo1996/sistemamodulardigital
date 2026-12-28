@@ -29,6 +29,7 @@
     // --- O QUE PODES AFINAR ------------------------------------------
     // Nome da pasta de cada animação e a sua barra:
     //   titulo   o que os leitores de ecrã dizem do iframe
+    //   lista    o que dizem da barra (sem isto, «Production steps»)
     //   passos   os títulos da barra, com os termos do glossário; os da página da
     //            animação só entram se ela trouxer outro número de passos
     //   empilha  largura (px) abaixo da qual os passos saem da linha única e empilham
@@ -55,6 +56,13 @@
         'board': {
             titulo: 'Board production',
             passos: ['Surfacing', 'Pockets', 'Contour', 'Tabs', 'Magnets', 'Board'],
+            empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20
+        },
+        // Não é uma produção: os módulos a serem colocados no tabuleiro. Fica no fim da página Movable modules, ainda sem textos.
+        'modules-on-board': {
+            titulo: 'Placing the modules on the board',
+            lista: 'Animation steps',
+            passos: ['Module', 'Magnetic dot grid', 'Magnetic snap'],
             empilha: 640, duas: 480, letra: [13, 1.35, 18], folga: 20
         },
         'proofing-press': {
@@ -296,7 +304,7 @@
 
         var pista = novo('div', 'pista', a.barra);
         var ol = novo('ol', '', pista);
-        ol.setAttribute('aria-label', 'Production steps');
+        ol.setAttribute('aria-label', a.cfg.lista || 'Production steps');
         titulos.forEach(function (titulo, i) {
             var li = novo('li', '', ol);
             var b = novo('button', 'passo', li);
