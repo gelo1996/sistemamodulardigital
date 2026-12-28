@@ -632,6 +632,14 @@ function forceCanvasLayout(cnv) {
         nodes[i].style.setProperty('margin', '0', 'important');
         nodes[i].style.setProperty('padding', '0', 'important');
         nodes[i].style.setProperty('overflow', 'hidden', 'important');
+        // O Safari do iPad pinta um realce cinzento por cima do que se toca.
+        // Nas caixas em HTML (a visita guiada, a inscrição, a página dos
+        // projectos), o botão tocado sai do sítio ou desaparece logo, e o
+        // realce ficava lá sozinho (28/Dez, visto pelo Ângelo com a caneta na
+        // visita guiada: «o modal […] saía, mas ficava lá uma sombra do botão
+        // clicado»). A propriedade herda-se: daqui chega a tudo o que se
+        // acrescenta à página. O canvas já a tinha (ver acima).
+        nodes[i].style.setProperty('-webkit-tap-highlight-color', 'transparent', 'important');
         // Os atalhos de teclado do Cargo para quem visita o site estão à
         // escuta na janela: Shift+A e Shift+E abrem o editor do Cargo (a
         // ferramenta saía da página ao exportar com o atalho — só online,
@@ -16316,9 +16324,15 @@ function colarAreaTransferencia(noSitio, aoLado, ponto) {
     // centro do original (a menos de meia quadrícula dele), o primeiro sítio
     // da lista é o próprio original: esse salta-se, como qualquer outro com
     // uma peça igual já pousada.
+    // A caixa das camadas, a Print list e a barra de toque também não são o
+    // artboard (28/Dez, visto pelo Ângelo no iPad: copiar, tocar na linha de
+    // outra camada e Cmd+V não colava nada — depois de um toque, o ponteiro
+    // fica onde o dedo esteve, em cima da caixa, e a cópia ia para baixo dela,
+    // fora da folha. Com o rato parado em cima da caixa acontecia o mesmo).
     var destX, destY;
     var px = ponto ? ponto.x : mouseX, py = ponto ? ponto.y : mouseY;
-    if (!aoLado && !sobreBarraDeCimaEm(px, py) && !sobreJanelasEm(px, py)) {
+    if (!aoLado && !sobreBarraDeCimaEm(px, py) && !sobreJanelasEm(px, py) &&
+        !sobreCamadasEm(px, py) && !sobreListaImpressaoEm(px, py) && !sobreBarraDeToqueEm(px, py)) {
         var lim = limitesDoGrupo(areaTransferencia);
         var ux = (px - centerX) / tileSize + GRID_CX;
         var uy = (py - centerY) / tileSize + GRID_CY;
@@ -16336,11 +16350,8 @@ function colarAreaTransferencia(noSitio, aoLado, ponto) {
     // Uma peça cuja camada e a ativa estão bloqueadas não tem onde entrar (ver
     // camadaParaColar): não cola nada, como quando não cabe.
     if (comIdsNovos.some(function (o) { return camadaBloqueada(camadaParaColar(o)); })) return false;
-    var tentativas = [[0, 0], [1, 1], [2, 2], [-1, -1], [3, 3], [0, 2], [2, 0], [-2, -2], [4, 4]];
-    for (var t = 0; t < tentativas.length; t++) {
-        var dx = destX - canto.x + tentativas[t][0];
-        var dy = destY - canto.y + tentativas[t][1];
-
+    // A cópia posta a (dx, dy) do original, se lá couber.
+    function colarA(dx, dy) {
         var grupo = [];
         for (var k = 0; k < comIdsNovos.length; k++) {
             var o = comIdsNovos[k];
@@ -16353,21 +16364,50 @@ function colarAreaTransferencia(noSitio, aoLado, ponto) {
         // Nunca exactamente em cima de uma peça igual. No Letterpress o
         // canPlaceTile já a recusa; no Free tudo pode sobrepor-se e passava.
         // Tenta o sítio seguinte.
-        if (algumaPecaIgualJaPousada(grupo)) continue;
-
-        if (checkPlacementValidGroup(grupo)) {
-            saveHistory();
-            for (var k = 0; k < grupo.length; k++) {
-                placedObjects.push(grupo[k]);
-                addObjToCollisionMap(grupo[k]);
-            }
-            selectedObjects = grupo;      // fica selecionado, pronto a mover
-            selectedModule = -2;          // e com a ferramenta certa ativa
-            resetRotationBase();
-            return true;
+        if (algumaPecaIgualJaPousada(grupo)) return false;
+        if (!checkPlacementValidGroup(grupo)) return false;
+        saveHistory();
+        for (var k = 0; k < grupo.length; k++) {
+            placedObjects.push(grupo[k]);
+            addObjToCollisionMap(grupo[k]);
+        }
+        selectedObjects = grupo;      // fica selecionado, pronto a mover
+        selectedModule = -2;          // e com a ferramenta certa ativa
+        resetRotationBase();
+        return true;
+    }
+    var pedidoX = destX - canto.x, pedidoY = destY - canto.y;
+    var tentativas = [[0, 0], [1, 1], [2, 2], [-1, -1], [3, 3], [0, 2], [2, 0], [-2, -2], [4, 4]];
+    for (var t = 0; t < tentativas.length; t++) {
+        if (colarA(pedidoX + tentativas[t][0], pedidoY + tentativas[t][1])) return true;
+    }
+    // Nenhum desses serviu: os outros sítios da folha onde o conjunto cabe
+    // inteiro, do mais perto do pedido para o mais longe (28/Dez, visto pelo
+    // Ângelo no iPad: «por vezes, se eu tiver uma peça selecionada, ele não
+    // faz o colar. Tenho que desselecionar a peça.» Sem ponteiro, o sítio
+    // pedido é o do último toque — em cima da peça escolhida — ou ao lado do
+    // original; com ele encostado à direita ou ao fundo da folha, os nove
+    // sítios da lista caíam fora dela, e no Letterpress em cima de outras
+    // peças, e não se colava nada). Com um quinto de segundo de limite, para
+    // não prender a página numa folha grande e cheia (uma folha de letra
+    // inteira vê-se em poucos milésimos).
+    var lim = limitesDoGrupo(comIdsNovos);
+    var dxMin = artOffsetX - lim.minX, dxMax = artOffsetX + artW - 1 - lim.maxX;
+    var dyMin = artOffsetY - lim.minY, dyMax = artOffsetY + artH - 1 - lim.maxY;
+    var outros = [];
+    for (var ox = dxMin; ox <= dxMax; ox++) {
+        for (var oy = dyMin; oy <= dyMax; oy++) {
+            outros.push({ dx: ox, dy: oy, d: (ox - pedidoX) * (ox - pedidoX) + (oy - pedidoY) * (oy - pedidoY) });
         }
     }
-    return false; // não coube em lado nenhum por perto
+    // Entre dois à mesma distância, primeiro o de baixo e da direita, como na lista.
+    outros.sort(function (m, n) { return (m.d - n.d) || ((n.dx + n.dy) - (m.dx + m.dy)) || (n.dx - m.dx); });
+    var prazo = Date.now() + 200;
+    for (var q = 0; q < outros.length; q++) {
+        if (colarA(outros[q].dx, outros[q].dy)) return true;
+        if ((q & 63) === 63 && Date.now() > prazo) break;
+    }
+    return false; // não cabe em lado nenhum
 }
 
 // --- O Z CARREGADO -------------------------------------------------------------
@@ -18031,6 +18071,21 @@ function aoMoverToque(e) {
     if (!toque.moveu && dist(p.x, p.y, toque.x0, toque.y0) > LIMIAR_DO_ARRASTO) {
         toque.moveu = true;
         clearTimeout(toque.temporizador);
+        // A caneta arrasta logo o quadrado de uma camada, como o rato, sem
+        // esperar pelo toque longo (28/Dez, visto pelo Ângelo no iPad: «a
+        // caneta não funciona na camada Layers, nomeadamente para mover as
+        // formas de uma layer para a outra, naquele quadradinho verde»). Só
+        // a partir de um quadrado com peças escolhidas; no resto da caixa, a
+        // caneta a arrastar rola a lista, como o dedo. O dedo continua a
+        // precisar do meio segundo (decisão dele, 1/Dez), e as linhas também,
+        // com um e com outra.
+        if (toque.caneta && toque.zona === 'camadas' && !toque.longo && !arrastoDeQuadrado && !arrastoDeCamada) {
+            var aC = alvoNasCamadasEm(toque.x0, toque.y0);
+            if (aC && aC.tipo === 'quadrado' && !aC.desligado && aC.comSelecao) {
+                arrastoDeQuadrado = { n: aC.n, y0: toque.y0, ativo: true, comSelecao: true, doToque: true };
+                toque.longo = true;
+            }
+        }
     }
     if (toque.adiar) {
         // Lista e manual: um dedo a arrastar rola-os.
@@ -19123,7 +19178,11 @@ function fundoDasCaixas() {
 // A excepção é a caixa do nome do projecto (pedido do Ângelo, 27/Dez, de noite:
 // «Quando crio um projeto novo a interface desaparece por baixo»): abre-se
 // sempre na página dos projectos, que fica à vista por trás dela, esbatida como
-// na visita guiada (ver VEU_DA_VISITA).
+// na visita guiada (ver VEU_DA_VISITA). E, desde 28/Dez, a avaliação, que
+// aparece a meio do trabalho (pedido do Ângelo: «quando aparece o modal a meio
+// a perguntar o que é que achamos da ferramenta, tudo que está por trás
+// desaparece e eu não quero isso»): o desenho, ou a página dos projectos, ficam
+// à vista por trás dela, esbatidos e parados (ver interfaceBloqueada).
 function veuSobreAPagina() {
     return 'rgba(238, 238, 238, ' + VEU_DA_VISITA + ')';
 }
@@ -19256,7 +19315,8 @@ function botao(texto) {
         'appearance': 'none', '-webkit-appearance': 'none', 'box-sizing': 'border-box', 'width': '100%', 'height': CAIXA_DAS_JANELAS + 'px',
         'padding': '0 ' + MARGEM_DOS_MODULOS + 'px', 'margin': '0', 'cursor': 'default', 'text-align': 'center',
         'font': '700 10.5px ' + PILHA_DE_FONTES, 'line-height': '14px', 'color': 'rgb(0, 130, 0)',
-        'background': VERDE_DOS_BOTOES, 'border': '0.75px solid rgb(0, 150, 0)', 'border-radius': CANTO_DAS_CAIXAS + 'px', 'box-shadow': 'none'
+        'background': VERDE_DOS_BOTOES, 'border': '0.75px solid rgb(0, 150, 0)', 'border-radius': CANTO_DAS_CAIXAS + 'px', 'box-shadow': 'none',
+        '-webkit-tap-highlight-color': 'transparent'   // sem o realce de toque do Safari (ver forceCanvasLayout)
     });
     // Ao passar, o verde carrega. Pedidos do Ângelo, 27/Dez: «o botão next
     // precisa de um hover para dar indicação ao utilizador», «o botão verde de
@@ -21225,7 +21285,8 @@ function botaoSimples(estilos, aoClicar) {
     var b = elemento('button', {
         'appearance': 'none', '-webkit-appearance': 'none', 'background': 'transparent', 'border': '0', 'border-radius': '0',
         'box-shadow': 'none', 'box-sizing': 'border-box', 'margin': '0', 'padding': '0', 'cursor': 'default', 'color': 'inherit',
-        'font': 'inherit', 'letter-spacing': 'normal', 'text-align': 'left', 'text-transform': 'none', 'touch-action': 'manipulation'
+        'font': 'inherit', 'letter-spacing': 'normal', 'text-align': 'left', 'text-transform': 'none', 'touch-action': 'manipulation',
+        '-webkit-tap-highlight-color': 'transparent'   // sem o realce de toque do Safari (ver forceCanvasLayout)
     });
     b.type = 'button';
     b.classList.add('mcforms-wrapper');
@@ -23776,7 +23837,7 @@ function mostrarAvaliacao(aoSair) {
     ov.id = 'pragmatipo-avaliacao';
     estilo(ov, { 'position': 'fixed', 'left': '0', 'top': '0', 'width': '100%',
                  'height': '100%', 'z-index': '2147483000',
-                 'background': fundoDasCaixas(), 'display': 'flex',
+                 'background': veuSobreAPagina(), 'display': 'flex',   // o trabalho fica à vista por trás (ver veuSobreAPagina)
                  'align-items': 'center', 'justify-content': 'center',
                  'overflow': 'auto', 'padding': MARGEM_DA_JANELA + 'px', 'box-sizing': 'border-box' });
 
