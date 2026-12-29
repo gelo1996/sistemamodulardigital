@@ -99,6 +99,7 @@ var availableW, availableH;
 // O zoom é o tileSize (os píxeis de uma quadrícula), entre estes dois.
 var ZOOM_MINIMO = 5, ZOOM_MAXIMO = 60;
 var arrastoDoZoom = null;   // a lupa com o botão em baixo (ver A LUPA)
+var zoomDoTrackpad = null;  // dois dedos a juntar ou a afastar no trackpad (ver O ZOOM COM O TRACKPAD)
 var panX = 0; // NOVA: Movimento da câmara em X
 var panY = 0; // NOVA: Movimento da câmara em Y
 
@@ -1101,7 +1102,7 @@ function resolucaoDesejada(nome) {
 function acompanharResolucaoDosModulos() {
     if (!resolucaoPintada.fill) return;   // antes da primeira pintura, nada
     if (tileSize !== zoomVisto) { zoomVisto = tileSize; zoomMudouEm = Date.now(); return; }
-    if (arrastoDoZoom || toque.gesto || Date.now() - zoomMudouEm < 300) return;
+    if (arrastoDoZoom || zoomDoTrackpad || toque.gesto || Date.now() - zoomMudouEm < 300) return;
     ['fill', 'dot'].forEach(function (n) {
         var r = resolucaoDesejada(n);
         if (!aPintar[n] && resolucaoPintada[n] !== r) pintarConjunto(n, r);
@@ -1221,12 +1222,14 @@ function calculateLayout() {
 // (22/Dez). Nenhum gesto fica a meio: a avaliação só abre sem nada em curso (ver
 // verificarAvaliacao), e o portão e o ecrã de abertura vêm antes de tudo.
 function draw() {
+    if ((paginaDoIpad || ponteiroDoIpad) && acompanharPaginaDoIpad()) return;   // só no iPad com trackpad (ver O TRACKPAD DO IPAD)
     // A página dos projectos tapa a ferramenta toda: por baixo dela não se
     // desenha nada (poupa a bateria), a não ser o Guide aberto por cima dela.
     // Ao tirá-la, desenha-se primeiro (ver tirarPaginaDosProjectos).
     if (overlayProjectos) { if (guideNaPagina) desenharGuideNaPagina(); return; }
     acompanharDensidadeDoEcra();   // antes de tudo: mudar a densidade limpa o canvas
     if (zCarregado && zCarregado.largado && !arrastoDoZoom) largarOZ();   // o Z largou-se antes do rato
+    if (zoomDoTrackpad && Date.now() - zoomDoTrackpad.em > zoomDoTrackpad.espera) acabarZoomDoTrackpad();
     if (!ratoSobreMenu() && !arrastoDoZoom && !interfaceBloqueada() && !showShortcutsModal) { desenharFrame(); return; }
     // Com o Guide aberto (desde 23/Dez, uma janela sem véu: ver O GUIDE COMO
     // JANELA), o resto também se desenha sem ponteiro, e só ele o tem: nada do
@@ -14242,7 +14245,7 @@ function abrirPaletaDaCamada(n, b) {
     // contas da caixa servem para a janela.
     var r = m.getBoundingClientRect();
     var esquerda = Math.max(6, b.x0 - 8 * globalScale - r.width);
-    var topo = Math.max(6, Math.min(L.cy - r.height / 2, window.innerHeight - r.height - 6));
+    var topo = Math.max(6, Math.min(L.cy - r.height / 2, ladosDaJanela().h - r.height - 6));
     estilo(m, { 'left': Math.round(esquerda) + 'px', 'top': Math.round(topo) + 'px' });
 }
 
@@ -14409,6 +14412,7 @@ function garantirCampoPreview() {
     el.addEventListener('keydown', function (ev) {
         if (ev.key === 'Escape') { el.blur(); ev.stopPropagation(); }
     });
+    ouvirCliquesNoCampo(el);
     previewInput = el;
     return el;
 }
@@ -14447,13 +14451,17 @@ function posicionarCampoPreview() {
     var mb = menuDaBarra ? getMenuDaBarra() : null;
     var tapado = !!mb && x0 < mb.x1 && x0 + largura > mb.x0 && y0 < mb.y1 && y0 + alturaCampo > mb.y0;
     if (tapado && document.activeElement === el) el.blur();
+    // Com a folga do trackpad do iPad, o Safari desvia o que é fixo ao mostrar o teclado, ou só a
+    // barra dele (escondido de todo, o campo perdia o cursor).
+    var vv = paginaDoIpad ? window.visualViewport : null;
 
     var estilos = {
         'display': 'block',
         'visibility': tapado ? 'hidden' : 'visible',
+        'opacity': paginaDoIpad ? '0' : '1',
         'position': 'fixed',
-        'left': x0 + 'px',
-        'top': y0 + 'px',
+        'left': x0 + (vv ? vv.offsetLeft : 0) + 'px',
+        'top': y0 + (vv ? vv.offsetTop : 0) + 'px',
         'width': largura + 'px',
         'height': alturaCampo + 'px',
         'z-index': '9999',
@@ -14472,6 +14480,55 @@ function posicionarCampoPreview() {
         'margin': '0'
     };
     for (var k in estilos) el.style.setProperty(k, estilos[k], 'important');
+}
+
+// Com o trackpad do iPad armado, o campo, que é HTML, crescia com a página no começo de cada gesto.
+// Fica lá transparente, a receber as teclas e os cliques, e quem se vê é um igual, desenhado no
+// canvas. O cursor e a selecção também: num campo transparente, o Safari não os mostra, nem põe o
+// cursor onde se clica.
+var cursorDoCampo = { visto: '', desde: 0, sitios: [0], ancora: -1 };
+function ouvirCliquesNoCampo(el) {
+    function escolher(ev) {
+        var s = cursorDoCampo.sitios, i = 0;
+        while (el.value && i < s.length - 1 && ev.clientX > (s[i] + s[i + 1]) / 2) i++;
+        if (cursorDoCampo.ancora < 0) cursorDoCampo.ancora = !ev.shiftKey ? i : i < el.selectionStart ? el.selectionEnd : el.selectionStart;
+        el.setSelectionRange(Math.min(i, cursorDoCampo.ancora), Math.max(i, cursorDoCampo.ancora));
+    }
+    el.addEventListener('pointerdown', function (ev) {
+        cursorDoCampo.ancora = -1;
+        if (paginaDoIpad && !ev.button) escolher(ev);
+    });
+    el.addEventListener('pointermove', function (ev) { if (paginaDoIpad && ev.buttons & 1 && cursorDoCampo.ancora >= 0) escolher(ev); });
+    el.addEventListener('dblclick', function () { if (paginaDoIpad) el.select(); });
+}
+function desenharCampoNoCanvas() {
+    var el = previewInput, g = globalScale, c = drawingContext;
+    if (!paginaDoIpad || !el || el.style.display === 'none' || el.style.visibility === 'hidden') return;
+    var b = getPreviewBounds(), h = 26 * g, x = b.x + 20 * g, y = b.y + (b.barraH - h) / 2, w = min(380 * g, b.w * 0.45);
+    push();
+    rectMode(CORNER); stroke(238); strokeWeight(0.5); fill(255);
+    rect(x + 0.25, y + 0.25, w - 0.5, h - 0.5, 5 * g);
+    c.beginPath(); c.rect(x + 10 * g - 2, y, w - 20 * g + 4, h); c.clip();
+    c.font = '700 ' + 13 * g + 'px ' + getComputedStyle(el).fontFamily;
+    c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+    c.fillStyle = el.value ? '#323232' : getComputedStyle(el, '::placeholder').color;
+    var m = c.measureText('A'), alto = m.fontBoundingBoxAscent + m.fontBoundingBoxDescent, cima = y + (h - alto) / 2;
+    // Letra a letra, por causa do letter-spacing, e para saber onde cai o cursor.
+    var tx = x + 0.5 + 10 * g - el.scrollLeft, sitios = [tx];
+    Array.from(el.value || el.placeholder).forEach(function (letra) {
+        c.fillText(letra.toUpperCase(), tx, cima + m.fontBoundingBoxAscent);
+        tx += c.measureText(letra.toUpperCase()).width + 0.04 * 13 * g;
+        for (var i = 0; i < letra.length; i++) sitios.push(tx);
+    });
+    cursorDoCampo.sitios = sitios;
+    if (previewInputTemFoco()) {
+        var de = sitios[el.selectionStart], ate = sitios[el.selectionEnd], visto = [el.value, de, ate].join(), agora = Date.now();
+        if (visto !== cursorDoCampo.visto) { cursorDoCampo.visto = visto; cursorDoCampo.desde = agora; }   // a mexer, não pisca
+        c.fillStyle = ate > de ? 'rgba(0, 136, 255, 0.2)' : 'rgb(0, 136, 255)';   // o azul do iPadOS
+        if (ate > de) c.fillRect(de, cima, ate - de, alto);
+        else if ((agora - cursorDoCampo.desde) % 1000 < 500) c.fillRect(de - 1, cima, 2, alto);
+    }
+    pop();
 }
 
 // Os píxeis por quadrícula da Preview word e da Preview alphabet: um número
@@ -14556,6 +14613,7 @@ function drawWordPreview() {
     rect(b.x, b.y, b.w, b.h, 6 * globalScale);
     line(b.x, b.y + b.barraH, b.x + b.w, b.y + b.barraH);
     noStroke();
+    desenharCampoNoCanvas();
 
     // --- BARRA DE CIMA: o campo de texto (HTML) vive aqui; à direita, ajustes
     var infoX = b.x + padX + min(380 * globalScale, b.w * 0.45) + 18 * globalScale;
@@ -16057,6 +16115,745 @@ window.addEventListener('mousemove', function (e) {
         }
     }
 }, true);
+
+// ===========================================================================
+// O ZOOM COM O TRACKPAD
+// ===========================================================================
+// Pedido do Ângelo, 29/Dez: «zoom in ou zoom out com qualquer trackpad do MAC ou
+// pc ou em teclados do ipad». Juntar ou afastar dois dedos no trackpad faz o mesmo
+// que dois dedos no ecrã, com qualquer ferramenta e com as mesmas contas (baseDoZoom,
+// aplicarZoom e acabarZoom), à volta do ponteiro, que durante o gesto não se mexe.
+// Também só começa onde os dois dedos começam (zonaDoToque): por cima das janelas, das
+// barras e dos menus não faz nada. A página do browser é que nunca cresce, nem por
+// cima dos formulários: até aqui só o Safari a travava; no Chrome, o gesto na folha
+// ampliava a ferramenta toda.
+// Cada browser diz o gesto à sua maneira:
+// - Chrome, Edge e Firefox, no Mac e no Windows: uma roda com ctrlKey, mesmo sem a
+//   tecla em baixo, com deltaY = -100 * ln(escala). Os trackpads antigos dos PC e a
+//   roda do rato com o Ctrl chegam iguais, a 100 por passo;
+// - Safari no Mac: gesturestart, gesturechange e gestureend, com a escala desde o
+//   começo. Os que não se cancelam vêm outra vez, como roda: cancelam-se os três;
+// - Safari no iPad: não diz nada (ver O TRACKPAD DO IPAD).
+var FIM_DA_RODA = 200;           // ms sem passos: a roda não diz quando o gesto acaba
+var PASSO_MAXIMO_DA_RODA = 25;   // um dente da roda do rato dá 100 ou 120: sem limite, quase triplicava o zoom
+var zoomPorArredondar = null;    // o último gesto: o zoom que pedia e o que ficou (ver avancarZoomDoTrackpad)
+var rodaSemCtrlEm = 0;           // quando a roda andou pela última vez sem o Ctrl (ver aoZoomNaRoda)
+var ctrlEmBaixo = false;         // a tecla a sério: no gesto, os browsers dizem ctrlKey sem ela
+
+// A página já ampliada pelo browser (antes de a ferramenta abrir, por exemplo): o
+// gesto é dele, senão não havia maneira de a pôr outra vez no tamanho normal.
+function paginaAmpliada() { return !!window.visualViewport && window.visualViewport.scale > 1.01; }
+
+// Onde o gesto pode começar: onde dois dedos no ecrã fazem zoom, sem outro gesto a meio.
+function semOutroGesto() {
+    if (typeof width === 'undefined' || !width || telaPorEscolher) return false;   // o p5 a arrancar, ou nenhuma folha à vista
+    return !mouseIsPressed && !isDraggingSelection && !outroGestoEmCurso() && !toque.ativo && !toque.gesto;
+}
+function trackpadNaPrancheta(x, y) { return semOutroGesto() && zonaDePrancheta(zonaDoToque(x, y)); }
+
+// De quem é o gesto decide-se no começo e vale até ao fim: `para` é 'folha', 'browser'
+// ou null (não faz nada). `espera`: ms sem passos até se dar por acabado.
+function comecarZoomDoTrackpad(fonte, x, y, para, espera) {
+    acabarZoomDoTrackpad();
+    zoomDoTrackpad = { fonte: fonte, para: para, x: x, y: y, em: Date.now(), espera: espera, pedido: tileSize, tile: null };
+    if (para !== 'folha') return zoomDoTrackpad;
+    fecharMenu();                                 // como o primeiro dedo: o Paste apontava para a vista de antes
+    fecharMenuDaBarra();
+    if (zCarregado) zCarregado.usou = true;       // com o Z em baixo, volta-se depois à ferramenta de antes
+    return zoomDoTrackpad;
+}
+
+// Um passo: cresce `fator` vezes. Cada um parte da vista que está no ecrã, e não da do
+// começo, para não desfazer o que tenha mudado entretanto. O que o ecrã não diz é o zoom
+// sem arredondar, e esse guarda-se no `pedido`: os passos de um gesto lento, sozinhos,
+// valem menos do que o arredondamento.
+function avancarZoomDoTrackpad(fator) {
+    var z = zoomDoTrackpad;
+    z.em = Date.now();
+    if (z.para !== 'folha' || !(fator > 0) || fator === 1) return;
+    // Um gesto pequeno a seguir a outro, no mesmo sentido, continua do que o de antes pedia:
+    // num ecrã de densidade 1, cada um ficava aquém do píxel seguinte, e o zoom não saía
+    // do sítio.
+    var u = zoomPorArredondar;
+    if (z.tile === null && u && u.tile === tileSize && (u.pedido - u.tile) * (fator - 1) > 0) z.pedido = u.pedido;
+    // Os limites já em píxeis inteiros do ecrã, como no acabarZoom: no Windows a 125%, o
+    // mínimo é 5,6, e a folha ia a 5 e voltava para trás no fim.
+    var px = pixelDensity();
+    z.pedido = constrain(z.pedido * fator, Math.ceil(ZOOM_MINIMO * px - 0.001) / px, Math.floor(ZOOM_MAXIMO * px + 0.001) / px);
+    aplicarZoom(baseDoZoom(z.x, z.y), Math.round(z.pedido * 100) / 100, z.x, z.y);
+    z.tile = tileSize;
+}
+
+// (x, y): o ponto que não sai do sítio; sem ele, o do gesto.
+function acabarZoomDoTrackpad(x, y) {
+    var z = zoomDoTrackpad;
+    zoomDoTrackpad = null;
+    if (!z || z.tile === null || z.tile !== tileSize) return;   // não chegou a mexer, ou entretanto outra coisa mudou o zoom
+    if (x === undefined) { x = z.x; y = z.y; }
+    var b = baseDoZoom(x, y);
+    acabarZoom(b, z.pedido, b.x0, b.y0);
+    zoomPorArredondar = { tile: tileSize, pedido: z.pedido };
+}
+
+function aoZoomNaRoda(e) {
+    if (!e.ctrlKey) { rodaSemCtrlEm = Date.now(); return; }   // dois dedos a deslizar, ou a roda sozinha: ver mouseWheel
+    var z = zoomDoTrackpad, inercia = false;
+    // O balanço de um deslizar, com o Ctrl carregado a seguir (um Ctrl+Z, no Windows), não é
+    // zoom. Só com a tecla em baixo a sério: no Windows, o próprio gesto pode começar por
+    // rodas sem Ctrl. No Mac, com a tecla em baixo nunca é: o Ctrl+clique abre o menu, e o
+    // dedo a escorregar no rato mudava a folha de tamanho e fechava-o.
+    if (ctrlEmBaixo && (EM_MAC || Date.now() - rodaSemCtrlEm < 150)) { rodaSemCtrlEm = Date.now(); inercia = true; }
+    // Com a roda do rato, o ponteiro pode mudar de sítio entre dois passos.
+    else if (!z || z.fonte === 'roda' && Math.max(Math.abs(e.clientX - z.x), Math.abs(e.clientY - z.y)) > 3) {
+        z = comecarZoomDoTrackpad('roda', e.clientX, e.clientY,
+            paginaAmpliada() || !e.cancelable ? 'browser' : naTela(e) && trackpadNaPrancheta(e.clientX, e.clientY) ? 'folha' : null, FIM_DA_RODA);
+    }
+    e.stopImmediatePropagation();   // o p5 não a vê: rolava as listas com os passos do gesto
+    if (z && z.para === 'browser') { z.em = Date.now(); return; }
+    // Sempre, e logo no primeiro: no Chrome, se o primeiro não se cancelar, os outros do
+    // mesmo gesto já não se podem cancelar, e a página amplia.
+    e.preventDefault();
+    if (inercia || z.fonte !== 'roda') return;   // no Safari, é o mesmo gesto dito outra vez
+    var passo = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 100 : 1);   // o deltaY lido primeiro: assim, o Firefox dá-o em píxeis
+    if (ctrlEmBaixo) passo /= 4;   // a roda do rato: um dente vale o mesmo, venha inteiro (100) ou aos bocados (8 de 12,5)
+    avancarZoomDoTrackpad(Math.exp(-Math.max(-PASSO_MAXIMO_DA_RODA, Math.min(PASSO_MAXIMO_DA_RODA, passo)) / 100));
+}
+
+function aoGestoDoSafari(e) {
+    // No iPad, estes eventos são dos dedos no ecrã, que a camada do toque trata; aqui só se
+    // trava o zoom da página, sobre os formulários e os menus.
+    if (navigator.maxTouchPoints > 0) {
+        if (e.type === 'gesturestart' && !paginaAmpliada()) e.preventDefault();
+        return;
+    }
+    var z = zoomDoTrackpad;
+    // Um gesto que uma tecla acabou a meio recomeça onde os dedos vão.
+    if (e.type === 'gesturestart' || (!z && e.type === 'gesturechange')) {
+        z = comecarZoomDoTrackpad('safari', e.clientX, e.clientY,
+            paginaAmpliada() ? 'browser' : naTela(e) && trackpadNaPrancheta(e.clientX, e.clientY) ? 'folha' : null, Infinity);
+        z.escala = e.type === 'gesturestart' ? 1 : e.scale;
+    }
+    var doBrowser = !!z && z.para === 'browser';
+    if (!doBrowser) e.preventDefault();
+    if (!z || z.fonte !== 'safari') return;   // às vezes o fim vem repetido
+    if (!doBrowser && e.scale > 0) { avancarZoomDoTrackpad(e.scale / z.escala); z.escala = e.scale; }
+    if (e.type === 'gestureend') acabarZoomDoTrackpad();
+}
+
+window.addEventListener('wheel', aoZoomNaRoda, { capture: true, passive: false });
+['keydown', 'keyup', 'mousemove', 'mousedown'].forEach(function (nome) { window.addEventListener(nome, function (e) { ctrlEmBaixo = !!e.ctrlKey; }, true); });
+window.addEventListener('blur', function () { ctrlEmBaixo = false; });   // sem captura: com ela, vinha também o de um campo de texto
+['gesturestart', 'gesturechange', 'gestureend'].forEach(function (nome) {
+    document.addEventListener(nome, aoGestoDoSafari, { capture: true, passive: false });
+});
+// Um clique, um toque ou uma tecla logo a seguir, com o gesto ainda por acabar: acaba
+// primeiro. Se a folha acertasse nos píxeis com o botão já em baixo, a quadrícula debaixo
+// do ponteiro podia ser outra: pousava-se um segundo módulo, ou contava-se uma recusa que
+// não houve. As modificadoras não contam, nem uma tecla que continua em baixo.
+function acabarZoomAntesDe(e) {
+    if (!zoomDoTrackpad) return;
+    if (e.type === 'keydown' && (e.repeat || /^(Control|Meta|Alt|AltGraph|Shift|CapsLock)$/.test(e.key || ''))) return;
+    // No iPad, com a página ainda ampliada, o clientX não é o sítio no ecrã; o ponteiro não se mexeu.
+    if (e.type === 'mousedown' && zoomDoTrackpad.fonte !== 'ipad') acabarZoomDoTrackpad(e.clientX, e.clientY); else acabarZoomDoTrackpad();
+}
+['mousedown', 'touchstart', 'keydown', 'blur', 'resize'].forEach(function (nome) { window.addEventListener(nome, acabarZoomAntesDe, true); });
+
+// ===========================================================================
+// O TRACKPAD DO IPAD
+// ===========================================================================
+// No iPad, juntar ou afastar dois dedos no trackpad do teclado não dá evento nenhum à
+// página: o Safari amplia-a (ou encolhe-a) toda, à volta do ponteiro, e ela só consegue saber
+// quanto, pelo visualViewport. É essa a medida do gesto: em cada quadro, a folha cresce o que a
+// página cresceu, com as contas dos outros gestos (ver avancarZoomDoTrackpad). No fim, a página
+// volta ao tamanho normal.
+// O que o Safari faz à página não se vê: o canvas encolhe o que ela cresce, e as janelas e as
+// barras ficam paradas (pedido do Ângelo, 29/Dez: até aí escondiam-se durante o gesto). Tem de
+// ser o próprio Safari a desfazê-lo, no instante em que amplia: a página só sabe da escala um ou
+// dois quadros depois, e tudo o que está preso ao ecrã tremia 30 a 60 píxeis (ver compensar).
+// Para o Safari deixar:
+// - a escala mínima da página fica, em repouso, um nada abaixo de 1 (ver minimoEmRepouso). Com
+//   ela em 1, juntar os dedos abria a vista dos separadores. Com o gesto a decorrer desce até
+//   0,1, para a página poder encolher;
+// - só encolhe se houver página à volta para mostrar: a `folga`, um bloco vinte vezes maior do
+//   que a janela, da cor do fundo, com o canvas parado no meio. É filha do <html>, porque no
+//   Cargo o <body> corta o que sai dele.
+// Só se arma quando um trackpad (ou um rato) anda por cima do canvas e a ferramenta está
+// livre. Sem ele, com um formulário aberto, com o teclado do ecrã à vista, antes do iPadOS
+// 26.4 (o Safari não deixava a página voltar a 1, nem desfazia ele próprio a escala) ou se
+// alguma coisa não correr como se espera, fica tudo como era até 28/Dez.
+var TRACKPAD_NO_IPAD = true;     // false: desliga isto tudo
+var FOLGA_DO_IPAD = 20;          // janelas, para cada lado: até à escala 0,1, a página nunca chega à borda, onde deixava de crescer à volta do ponteiro
+var ESPERA_NO_IPAD = 500;        // ms com os dedos parados: a folha acerta nos píxeis, e o gesto ainda pode continuar
+var paginaDoIpad = null;         // com o gesto armado: a fase ('voltar', 'repouso' ou 'gesto') e tudo o que se tem de repor
+var ponteiroDoIpad = null;       // onde o trackpad deixou o ponteiro, e se era em cima do canvas
+var falhasNoIpad = 0;            // à terceira seguida, desiste-se até recarregar a página
+var armarNoIpadDepoisDe = 0;
+var janelaPorMedir = 0;          // mudou de tamanho com a página encolhida
+var toqueEngolido = false;       // um clique ou um dedo que começou com a página ampliada: engole-se até ao fim
+
+function ipadComTrackpad() {     // o Safari do iPad diz que é um Mac, mas com ecrã táctil
+    var v = /Version\/(\d+)\.(\d+)/.exec(navigator.userAgent);
+    return navigator.maxTouchPoints > 1 && typeof window.GestureEvent !== 'undefined' && typeof window.ViewTimeline !== 'undefined' &&
+           !!window.visualViewport && !!v && v[1] * 100 + +v[2] >= 2604;
+}
+
+// A escala da página, tirada da largura e da altura que se vêem: o visualViewport.scale vem
+// às vezes atrasado. As medidas vêm em píxeis inteiros, e por isso dão um intervalo; se não
+// baterem uma com a outra (o teclado do ecrã tapa a altura), vale a largura.
+function escalaDaPagina() {
+    var raiz = document.documentElement, vv = window.visualViewport, L = raiz.clientWidth, A = raiz.clientHeight;
+    var de = Math.max(L / (vv.width + 0.5), A / (vv.height + 0.5)), ate = Math.min(L / (vv.width - 0.5), A / (vv.height - 0.5));
+    if (de > ate) return L / vv.width;
+    return vv.scale >= de && vv.scale <= ate ? vv.scale : (de + ate) / 2;
+}
+function ladosDaJanela() {       // com a página ampliada, o innerWidth e o innerHeight são os do que se vê dela
+    return paginaDoIpad ? { w: paginaDoIpad.larg, h: paginaDoIpad.alt } : { w: window.innerWidth, h: window.innerHeight };
+}
+function tecladoDoEcra() {
+    var raiz = document.documentElement, vv = window.visualViewport;
+    return vv.height * raiz.clientWidth / vv.width < raiz.clientHeight - 100;
+}
+
+function minimoDaPagina(p, minimo) {
+    p.minimo = minimo;
+    if (p.fase === 'gesto') p.minimos = p.minimos.concat(minimo).slice(-6);
+    p.em = Date.now();
+    p.quadros = 0;
+    // Um mínimo acima de 1 também encolhe os vw e os vh: a folga passa a píxeis, senão mudava de tamanho.
+    p.folga.style.setProperty('width', minimo > 1 ? p.fimX + 'px' : FOLGA_DO_IPAD * 100 + 'vw', 'important');
+    p.folga.style.setProperty('height', minimo > 1 ? p.fimY + 'px' : FOLGA_DO_IPAD * 100 + 'vh', 'important');
+    p.meta.setAttribute('content', p.metaDeAntes + ', minimum-scale=' + minimo + ', maximum-scale=10');
+}
+// O sítio pedido lê-se logo como se fosse o verdadeiro, até o Safari responder: dois ou três quadros,
+// ou mais se a página estiver a voltar sozinha ao mínimo (ver semResposta).
+function sitioDaPagina() { var vv = window.visualViewport; return [window.scrollX, window.scrollY, vv.width, vv.height].join(); }
+function rolarPagina(x, y) {
+    window.scrollTo({ left: x, top: y, behavior: 'instant' });
+    if (!paginaDoIpad) return;
+    paginaDoIpad.pedido = sitioDaPagina();
+    paginaDoIpad.respondeu = false;
+    paginaDoIpad.calado = 4;
+    paginaDoIpad.ouvido = Date.now();
+}
+
+// O que desfaz a escala são três animações ligadas ao sítio onde a página está, e não ao tempo
+// (ViewTimeline), que o Safari conta sozinho em cada passo. O canvas está dentro de quatro blocos
+// sem tamanho: o primeiro anda com a página para os lados, o segundo para cima e para baixo, e
+// falta encolher (o quarto está parado: ver acertarPintura). Do sítio tira-se a escala s: com o
+// ponteiro a uma distância `a` da borda da janela, a página anda de x0 para x = x0 + a - a / s, e
+// portanto 1 / s = 1 - (x - x0) / a, que é uma recta, como as animações. Tanto serve para os lados
+// (encolhe o terceiro bloco) como para baixo (encolhe o segundo): usa-se aquele em que o ponteiro
+// está mais longe da borda, porque a página pára em píxeis inteiros, e perto dela esse
+// arredondamento notava-se.
+// (x, y) e s: um sítio por onde a recta passa.
+function compensar(p, x, y, s) {
+    p.base = { x: x, y: y, s: s };
+    mandarCompensacao(p);
+}
+function rectaDaCompensacao(p) {
+    var paraOsLados = p.ax >= p.ay, b = p.base;
+    return { paraOsLados: paraOsLados, a: Math.max(1, paraOsLados ? p.ax : p.ay), u: paraOsLados ? b.x : b.y, fim: paraOsLados ? p.fimX : p.fimY, em: 1 / b.s };
+}
+function mandarCompensacao(p) {
+    var r = rectaDaCompensacao(p), um = [1, 1], escala = [r.em + r.u / r.a, r.em - (r.fim - r.u) / r.a];
+    p.animacoes[0].effect.setKeyframes({ translate: ['0px 0px', p.fimX + 'px 0px'] });
+    p.animacoes[1].effect.setKeyframes({ translate: ['0px 0px', '0px ' + p.fimY + 'px'], scale: r.paraOsLados ? um : escala });
+    p.animacoes[2].effect.setKeyframes({ scale: (r.paraOsLados ? escala : um).map(function (e) { return e * p.encolher[0] + ' ' + e * p.encolher[1]; }) });
+}
+// Quando a página lhe entrega um desenho, o Safari volta por um quadro ao sítio que ela
+// conhecia, já atrasado, e tudo dava um salto. Se na mesma entrega forem as animações, conta-as
+// outra vez. Num ciclo próprio, porque o p5 às vezes salta um quadro.
+function renovarCompensacao(p) {
+    if (paginaDoIpad !== p) return;
+    requestAnimationFrame(function () { renovarCompensacao(p); });
+    var vv = window.visualViewport, visto = [vv.pageLeft, vv.pageTop, vv.width, vv.height].join(), c = ponteiroDoIpad, mudou = visto !== p.visto;
+    p.visto = visto;
+    if (sitioDaPagina() !== p.pedido) { p.respondeu = true; p.ouvido = Date.now(); }
+    if (p.destino && (p.insistir > 0 || p.provando)) insistirNoSitio(p);
+    // O ponteiro andou entre dois gestos (a meio de um, não anda): a recta roda à volta do sítio onde a página está.
+    if (!mudou && (p.ax !== c.x || p.ay !== c.y) && (p.fase === 'repouso' || p.fase === 'gesto' && p.base.x === vv.pageLeft && p.base.y === vv.pageTop)) { p.ax = c.x; p.ay = c.y; mudou = true; }
+    if (mudou) mandarCompensacao(p);
+}
+// A escala não bate com a recta: foi o Safari que mexeu a página (caiu com o mínimo, bateu num
+// limite), ou ela não cresceu à volta do ponteiro. Endireita-se pelo que ela fez. O ponto à volta do
+// qual cresce, tirado daí, sai menos certo do que o ponteiro, por ela parar em píxeis inteiros: só se
+// troca à segunda falha seguida.
+function conferirCompensacao(p, x, y, s) {
+    var b = p.base, r = rectaDaCompensacao(p), d = 1 / b.s - 1 / s, dx = x - b.x, dy = y - b.y;
+    if (Math.abs((r.em - ((r.paraOsLados ? x : y) - r.u) / r.a) * s - 1) < 0.01) { if (Math.abs(d) > 0.1) p.falhas = 0; return; }
+    if (p.falhas++ > 0 && Math.abs(d) > 0.02 && Math.abs(dx) + Math.abs(dy) > 4) {
+        p.ax = constrain(dx / d, 0, p.larg);
+        p.ay = constrain(dy / d, 0, p.alt);
+    }
+    compensar(p, x, y, s);
+}
+
+// O Safari pinta o canvas à escala em que julga a página, e ao mostrá-lo volta a esticá-lo: as letras
+// das janelas perdiam nitidez, com os dedos parados e também em repouso, em que ele a julga encostada
+// ao mínimo. O quarto bloco aumenta o canvas na mesma medida, e as animações, que não entram na conta
+// dele, encolhem-no outra vez: assim cada píxel do canvas cai num do ecrã.
+function acertarPintura(p, x, y) {
+    if (p.encolher[0] === 1 / x && p.encolher[1] === 1 / y) return;
+    p.encolher = [1 / x, 1 / y];
+    p.pintura.style.setProperty('scale', x + ' ' + y);
+    mandarCompensacao(p);
+}
+// Em repouso tem de ser certo em toda a largura: cada lado com píxeis inteiros da página, que dêem,
+// vezes a escala, os píxeis do ecrã ou até meio a menos (o Safari arredonda a pintura, e arredonda para
+// cima a camada). O mínimo é, à volta de 0,995, aquele em que falta aos dois mais ou menos um quarto.
+function acertarPinturaEmRepouso(p, escala) {
+    acertarPintura(p, Math.floor(width / escala + 0.01) / width, Math.floor(height / escala + 0.01) / height);
+}
+function minimoEmRepouso() {
+    var melhor = 0.995, erro = 1;
+    for (var m = 0.9935; m < 0.997; m += 0.00005) {   // a 0,9995 os separadores já abriam; a mais de 1 % de 1, o Safari encolhia a página
+        var e = Math.max(Math.abs(width / m % 1 - 0.125), Math.abs(height / m % 1 - 0.125));
+        if (e < erro) { erro = e; melhor = m; }
+    }
+    return melhor;
+}
+
+function podeArmarNoIpad() {
+    if (!TRACKPAD_NO_IPAD || falhasNoIpad > 2 || Date.now() < armarNoIpadDepoisDe || interfaceBloqueada() || !semOutroGesto() ||
+        Date.now() - (toque.fim || 0) < 500 || tecladoDoEcra()) return false;
+    return verOndeEstaOPonteiro();
+}
+function verOndeEstaOPonteiro() {   // o que está por baixo dele pode ter mudado sem ele se mexer
+    var debaixo = document.elementFromPoint(ponteiroDoIpad.x, ponteiroDoIpad.y);
+    return ponteiroDoIpad.naTela = !!debaixo && debaixo.tagName === 'CANVAS';
+}
+
+function armarPaginaDoIpad() {
+    var raiz = document.documentElement, tela = document.querySelector('canvas.p5Canvas'), meta = document.querySelector('meta[name="viewport"]');
+    if (!tela || !meta) { falhasNoIpad = 3; return; }
+    var p = {
+        fase: 'voltar', meio: false, tentativas: 0, recusas: 0, desvio: 0, houveGesto: false, minimo: 1, em: 0, quadros: 0,
+        s: 1, x: 0, y: 0, mudou: 0, largV: 0, altV: 0, escala: 1, deOnde: 1, minimos: [], pedido: '', respondeu: true, calado: 0, destino: null, insistir: 0, ouvido: 0, desde: 0, noMinimo: false, comecou: 0, sinal: 0, provando: false, provas: 0, tocado: false,
+        tela: tela, pai: tela.parentNode, seguinte: tela.nextSibling, meta: meta, metaDeAntes: meta.getAttribute('content') || '', fundoDeAntes: raiz.style.backgroundColor, barrasDeAntes: raiz.style.scrollbarColor,
+        larg: raiz.clientWidth, alt: raiz.clientHeight, rolX: window.scrollX, rolY: window.scrollY, folga: document.createElement('div'),
+        ax: ponteiroDoIpad.x, ay: ponteiroDoIpad.y, visto: '', falhas: 0, encolher: [1, 1], andou: false, pressa: false, menu: null
+    };
+    p.x0 = Math.round((FOLGA_DO_IPAD - 1) / 2 * p.larg);
+    p.y0 = Math.round((FOLGA_DO_IPAD - 1) / 2 * p.alt);
+    p.minimoEmRepouso = minimoEmRepouso();
+    // Em vw e vh, e não em píxeis: ao rodar o iPad muda com a janela, e o Safari não amplia a página.
+    var estilo = { 'position': 'absolute', 'left': '0', 'top': '0', 'margin': '0', 'padding': '0', 'width': FOLGA_DO_IPAD * 100 + 'vw', 'height': FOLGA_DO_IPAD * 100 + 'vh',
+                   'background': 'rgb(238, 238, 238)', 'z-index': '9997', 'touch-action': 'none' };
+    for (var k in estilo) p.folga.style.setProperty(k, estilo[k], 'important');
+    paginaDoIpad = p;
+    raiz.style.backgroundColor = 'rgb(238, 238, 238)';             // é a cor do que o Safari ainda não pintou, ao afastar
+    raiz.style.scrollbarColor = 'transparent transparent';         // as barras de rolar da folga (com scrollbar-width: none, o Safari deixava de as mostrar também nos outros sites)
+    raiz.appendChild(p.folga);
+    if (raiz.scrollWidth < FOLGA_DO_IPAD * p.larg - 1 || raiz.scrollHeight < FOLGA_DO_IPAD * p.alt - 1) { falhasNoIpad = 3; desarmarPaginaDoIpad(); return; }
+    // Os quatro blocos, uns dentro dos outros. O sítio de partida vale até as animações começarem. O avanço
+    // delas é o sítio da página a dividir pelo tamanho da folga: os 100 % descontam no fim o que
+    // está à vista, que muda com a escala.
+    p.fimX = p.folga.offsetWidth;
+    p.fimY = p.folga.offsetHeight;
+    var fora = [CSS.px(0), CSS.percent(100)], dentroDe = p.folga;
+    var lados = new ViewTimeline({ subject: p.folga, axis: 'x', inset: fora }), baixo = new ViewTimeline({ subject: p.folga, axis: 'y', inset: fora });
+    p.animacoes = [];
+    [lados, baixo, lados, null].forEach(function (linha, i) {
+        var bloco = p.pintura = document.createElement('div');
+        bloco.style.cssText = 'position: absolute !important; left: 0 !important; top: 0 !important; width: 0 !important; height: 0 !important; margin: 0 !important; padding: 0 !important; transform-origin: 0 0 !important; ' +
+                              'translate: ' + (i === 0 ? p.x0 + 'px 0px' : i === 1 ? '0px ' + p.y0 + 'px' : 'none');
+        dentroDe.appendChild(bloco);
+        dentroDe = bloco;
+        if (linha) p.animacoes.push(bloco.animate(null, { timeline: linha, fill: 'both' }));
+    });
+    dentroDe.appendChild(tela);
+    tela.style.setProperty('position', 'absolute', 'important');   // e não fixed: a esses, o Safari muda-os de sítio durante o gesto
+    // O p5 tira daqui o tamanho do canvas no ecrã, para saber onde está o rato, e o verdadeiro
+    // não conta com o que ele encolhe.
+    Object.defineProperty(tela, 'scrollWidth', { configurable: true, get: function () { return tela.getBoundingClientRect().width; } });
+    Object.defineProperty(tela, 'scrollHeight', { configurable: true, get: function () { return tela.getBoundingClientRect().height; } });
+    compensar(p, p.x0, p.y0, 1);
+    renovarCompensacao(p);
+    voltarAoNormal(p);
+}
+
+// A página como estava. Tudo de seguida, para o ecrã não chegar a mostrar o meio.
+function desarmarPaginaDoIpad() {
+    var p = paginaDoIpad;
+    if (!p) return;
+    paginaDoIpad = null;
+    if (zoomDoTrackpad && zoomDoTrackpad.fonte === 'ipad') acabarZoomDoTrackpad();
+    minimoDaPagina(p, Math.min(10, Math.max(1, escalaDaPagina(), window.visualViewport.scale) * 1.01 + 0.001));
+    minimoDaPagina(p, 1);
+    if (p.tela.parentNode !== p.pai) {
+        if (p.seguinte && p.seguinte.parentNode === p.pai) p.pai.insertBefore(p.tela, p.seguinte); else p.pai.appendChild(p.tela);
+        p.tela.style.setProperty('position', 'fixed', 'important');    // como no forceCanvasLayout
+        delete p.tela.scrollWidth;
+        delete p.tela.scrollHeight;
+    }
+    if (p.animacoes) p.animacoes.forEach(function (a) { a.cancel(); });
+    p.folga.remove();
+    document.documentElement.style.backgroundColor = p.fundoDeAntes;
+    document.documentElement.style.scrollbarColor = p.barrasDeAntes;
+    p.meta.setAttribute('content', p.metaDeAntes);
+    rolarPagina(p.rolX, p.rolY);
+    segurarMenuNoIpad();
+}
+
+// Pede-se uma escala ao Safari pondo-lhe o mínimo nela, e a página encosta-se a ele. Com os dedos
+// no trackpad, ou a menos de 1 % da escala que tem, ele não faz caso. Pede-se também o sítio que
+// lhe cabe na recta, e assim não se vê nada, dê ele a escala ou não: se a der, dá o sítio; se não
+// a der, também o recusa, por a página não estar no mínimo, e ao recusar diz-lhe a escala e o
+// sítio verdadeiros. Até lá, dois ou três quadros, ela julga-se encostada ao mínimo, e se os dedos
+// saírem vai mesmo para ele: por isso o sítio pede-se em cada um deles. Depois cala-se, porque o
+// Safari só responde ao último pedido.
+function pedirEscala(p, s) {
+    var d = 1 / p.base.s - 1 / s;
+    minimoDaPagina(p, s);
+    p.destino = { x: p.base.x + p.ax * d, y: p.base.y + p.ay * d };
+    p.insistir = 3;
+    insistirNoSitio(p);
+}
+// Um píxel ao lado, vez sim, vez não: o sítio em que já se julga, ela não o pede. É para o lado que
+// não conta para a escala, e não se vê.
+function insistirNoSitio(p) {
+    var ao = p.insistir-- & 1, paraOsLados = p.ax >= p.ay;
+    rolarPagina(p.destino.x + (paraOsLados ? 0 : ao), p.destino.y + (paraOsLados ? ao : 0));
+}
+// Para voltar a 1, sobe-se o mínimo acima da escala de agora e baixa-se logo para 1: a página,
+// encostada, vai com ele. No quadro seguinte (ver umQuadroNoIpad) o mínimo já fica um nada abaixo de 1.
+// Até lá a página está encostada a ele, e o Safari abria os separadores se os dedos começassem a juntar
+// nesse instante (ver aEsperaDeOutroGesto). Ele só volta a ver se está quando a página rola: por isso ela
+// pára um píxel ao lado (o lado que não conta para a escala), e no quadro seguinte vai para o sítio.
+function pararPagina(p) {
+    var paraOsLados = p.ax >= p.ay;
+    minimoDaPagina(p, Math.min(10, Math.max(1, escalaDaPagina(), window.visualViewport.scale) * 1.01 + 0.001));
+    minimoDaPagina(p, 1);
+    p.destino = null;
+    rolarPagina(p.x0 + (paraOsLados ? 0 : 1), p.y0 + (paraOsLados ? 1 : 0));
+    compensar(p, p.x0, p.y0, 1);
+    acertarPintura(p, 1, 1);
+    p.meio = true;
+}
+// Depois de um toque muito curto, a página ressalta até ao mínimo de repouso e fica encostada a ele, a menos
+// de 1 % de 1, onde o Safari já não a corrige. O mínimo desce outro tanto (a página, por ser tão pouco, não
+// vai com ele), e assim o gesto seguinte não abre os separadores; o resto acerta-se um segundo depois.
+function afastarDoMinimo(p, x, y, s) {
+    minimoDaPagina(p, s * 0.991);
+    rolarPagina(x + (p.ax >= p.ay ? 0 : 1), y + (p.ax >= p.ay ? 1 : 0));
+    compensar(p, x, y, s);
+}
+function voltarAoNormal(p) {
+    p.fase = 'voltar';
+    p.falhas = 0;
+    p.tentativas = 0;
+    p.deOnde = p.s;
+    subirPagina(p);
+}
+// De muito encolhida, sobe em dois ou três passos: por um instante o Safari pinta, já à escala nova, tudo o
+// que estava à vista, e de 0,1 para 1 eram quase 3 GB de memória e um segundo parado.
+function subirPagina(p) {
+    p.desvio = p.s < 0.33 ? p.s * 3 : 0;
+    if (!p.desvio) { pararPagina(p); return; }
+    pedirEscala(p, p.desvio);
+    acertarPintura(p, 1 / p.desvio, 1 / p.desvio);
+    p.meio = true;
+}
+// A meio do gesto, o mínimo desce até 0,1, para a página poder encolher sem bater nele: ao saírem os
+// dedos, voltava até lá aos olhos de todos. Encostada a ele, como no começo, ela cai com ele se os
+// dedos saírem nesse instante: então desce só um bocado, pede-se com o sítio, e o resto quando o
+// Safari responder.
+function descolarDoMinimo(p, s) { pedirEscala(p, Math.max(0.1, s * 0.7)); }
+function baixarMinimo(p, s) {
+    if (p.minimo <= 0.1 || p.quadros < 3 || (p.destino && !p.respondeu)) return;
+    if (s < p.minimo * 1.011) descolarDoMinimo(p, s); else minimoDaPagina(p, 0.1);
+    return true;                                  // sem desenhar neste quadro, o pedido chega mais cedo ao Safari
+}
+
+// Um menu é HTML: aberto com a página ainda ampliada, só aparece quando ela voltar a 1. E o Safari desvia o
+// que é fixo enquanto mostra a barra do teclado (ver posicionarCampoPreview): se ela está a sair, porque se
+// clicou fora do campo da palavra, o menu espera por ela.
+function segurarMenuNoIpad() {
+    if (!menuAberto) return;
+    var p = paginaDoIpad, vv = window.visualViewport, agora = Date.now(), desde = menuAberto.desde = menuAberto.desde || agora;
+    menuAberto.style.visibility = p && (p.fase !== 'repouso' || vv.offsetTop && agora - desde < 300) ? 'hidden' : 'visible';
+    menuAberto.style.translate = p ? vv.offsetLeft + 'px ' + vv.offsetTop + 'px' : 'none';
+}
+
+// Em cada quadro, no começo do draw; se der true, o canvas fica como está. Um erro que saísse
+// daqui parava o p5 de vez.
+function acompanharPaginaDoIpad() {
+    try {
+        var p = paginaDoIpad, raiz = document.documentElement;
+        if (!p) { if (podeArmarNoIpad()) armarPaginaDoIpad(); return; }
+        if (raiz.clientWidth !== p.larg || raiz.clientHeight !== p.alt) { desarmarPaginaDoIpad(); return; }
+        if (interfaceBloqueada() && p.fase === 'repouso') { desarmarPaginaDoIpad(); return; }
+        if (interfaceBloqueada() && p.fase === 'gesto') acabarGestoNoIpad();
+        var semDesenhar = umQuadroNoIpad(p);
+        segurarMenuNoIpad();
+        return semDesenhar;
+    } catch (e) {
+        console.error(e);
+        falhasNoIpad = 3;
+        try { desarmarPaginaDoIpad(); } catch (e2) { console.error(e2); }
+    }
+}
+
+function umQuadroNoIpad(p) {
+    var vv = window.visualViewport, agora = Date.now(), x = vv.pageLeft, y = vv.pageTop, s = escalaDaPagina(), foraDe1 = Math.abs(s - 1);
+    // Só mexeu se a largura ou a altura mudaram: com um pedido por responder, o vv.scale salta
+    // para o que se pediu, a conta deixa de o usar, e a diferença parecia um movimento.
+    var mexeu = Math.abs(s / p.s - 1) > 0.0003 && (vv.width !== p.largV || vv.height !== p.altV);
+    var pedido = !p.respondeu || p.calado-- > 0, deslizou = !pedido && (x !== p.x || y !== p.y);   // logo a seguir a um pedido, o sítio é o que se pediu
+    var noSitio = foraDe1 < 0.0015 && Math.round(x) === p.x0 && Math.round(y) === p.y0;
+    if (mexeu || deslizou) {
+        if (agora - p.mudou > 80) { p.comecou = agora; p.andou = false; }   // depois de uma pausa pode ser outro gesto: o sinal do anterior já não conta
+        p.mudou = agora;
+    }
+    p.s = s; p.x = x; p.y = y; p.largV = vv.width; p.altV = vv.height;
+    p.quadros++;
+    if (!noSitio && !pedido) conferirCompensacao(p, x, y, s);
+
+    if (p.fase === 'voltar') {
+        if (p.meio) {
+            p.meio = false;
+            if (p.desvio) { minimoDaPagina(p, p.desvio * 0.992); return true; }   // o mesmo que em repouso: a página fica, e deixa de estar encostada ao mínimo
+            minimoDaPagina(p, p.minimoEmRepouso);
+            acertarPinturaEmRepouso(p, p.minimoEmRepouso);
+            rolarPagina(p.x0, p.y0);
+            return true;                 // sem desenhar, chega mais depressa ao Safari
+        }
+        if (p.desvio) {
+            if (Math.abs(s / p.desvio - 1) < 0.01) { subirPagina(p); return; }
+            if (p.quadros <= 6) return;
+            if (++p.tentativas < 4) { subirPagina(p); return; }
+            p.desvio = 0;                // o Safari nunca fez caso: os dedos não chegaram a sair
+        }
+        if (noSitio) {
+            if (p.houveGesto) falhasNoIpad = 0;
+            p.fase = 'repouso'; p.houveGesto = false; p.recusas = 0; p.minimos = []; p.comecou = agora; p.desde = performance.now();
+            return;
+        }
+        if (foraDe1 < 0.0105 && s < 1) { p.fase = 'repouso'; p.houveGesto = false; p.minimos = []; p.mudou = agora; p.desde = performance.now(); return; }   // ver o repouso
+        // Estava abaixo do mínimo e voltou até ele (a um dos últimos: o Safari demora a sabê-los).
+        if (mexeu && foraDe1 > 0.0105 && p.minimos.some(function (m) { return Math.abs(s / m - 1) < 0.003; })) { pararPagina(p); return; }
+        if (mexeu && foraDe1 > 0.0105 && Math.abs(s / p.deOnde - 1) > 0.003) {   // os dedos já voltaram: é outro gesto
+            gestoNoIpad(p, foraDe1 < Math.abs(s - p.deOnde) ? 1 : p.deOnde);
+        } else {
+            if (p.quadros < 5 || agora - p.em < 70) return;
+            p.tentativas++;
+            if (foraDe1 > 0.0105 && p.tentativas > 4 && p.recusas < 3) {         // ou nunca saíram
+                p.recusas++;
+                gestoNoIpad(p, s);
+                descolarDoMinimo(p, s);
+            } else if (p.tentativas > 25) {
+                falhasNoIpad++;
+                desarmarPaginaDoIpad();
+                return;
+            } else if (foraDe1 >= 0.0015 && foraDe1 <= 0.0105) {                 // a menos de 1 % o Safari não a corrige: afasta-se e volta
+                p.desvio = Math.max(1, s) * 1.012;
+                pedirEscala(p, p.desvio);
+                return;
+            } else { pararPagina(p); return; }
+        }
+    }
+    // Com um dedo, a caneta ou o botão em baixo, a página fica como está até eles saírem, e a
+    // folha não acompanha os dedos do trackpad.
+    if (aCarregar() && !(p.fase === 'repouso' && noSitio)) { p.tocado = true; return; }
+    if (p.tocado) {
+        p.tocado = false;
+        if (p.fase === 'gesto' || foraDe1 > 0.0105) gestoNoIpad(p, s);
+        if (p.fase === 'gesto' && agora - p.mudou > 100) {
+            if (ultimoPonteiro !== 'mouse' || menuAberto || !cabeOutroGesto(s)) talvezAcabado(p);   // depois de um clique do trackpad, os dedos ainda lá estão: continua à espera
+            return;
+        }
+        p.pressa = true;                          // ainda a mexer: logo que pare, tira-se a prova
+    }
+    if (p.fase === 'repouso') {
+        if (foraDe1 > 0.0105) gestoNoIpad(p, 1);
+        else if (tecladoDoEcra()) { desarmarPaginaDoIpad(); return; }
+        else {
+            // Um gesto tão pequeno que não chegou a contar, ou a página que rolou (com as setas,
+            // antes do primeiro clique): ela volta ao sítio. Se ficasse encostada ao mínimo, o
+            // gesto seguinte abria os separadores.
+            if (noSitio) {
+                p.comecou = agora;
+                acertarPinturaEmRepouso(p, vv.scale);
+                if (p.menu) { cliqueFechouSobreposicao = false; aoMenuDeContexto(p.menu); p.menu = null; }
+                return;
+            }
+            if (foraDe1 >= 0.0015 && s < p.minimo * 1.005) { afastarDoMinimo(p, x, y, s); return; }
+            if (agora - p.mudou < (foraDe1 < 0.0015 ? 200 : 1000)) return;
+            if (foraDe1 < 0.0015) { voltarAoNormal(p); return; }
+            gestoNoIpad(p, 1);
+            provarQueAcabou(p, s);
+            return;
+        }
+    }
+
+    // A meio do gesto.
+    if (mexeu) {
+        // Se a escala foi dar mesmo ao mínimo, já não são os dedos: a página aceitou a prova, ou
+        // então caiu com ele, ou estava abaixo e voltou até ele (e só conta se o gesto continuar).
+        p.noMinimo = Math.abs(s / p.minimo - 1) < 0.003;
+        if (p.noMinimo && p.provando) { acabarGestoNoIpad(); return; }
+        p.provando = false;
+        p.provas = 0;
+        if (!p.noMinimo) {
+            if (!zoomDoTrackpad || zoomDoTrackpad.fonte !== 'ipad') {
+                fecharMenu();   // é HTML: crescia com a página
+                p.menu = null;
+                verOndeEstaOPonteiro();
+                // Com o ponteiro numa janela (acabou de escolher um módulo), a folha cresce à volta do
+                // meio da vista: à volta dele, fugia do ecrã.
+                var c = ponteiroDoIpad;
+                if (!zonaDePrancheta(zonaDoToque(c.x, c.y))) c = { x: recuoDaVista + availableW / 2, y: topBarHeight + availableH / 2 };
+                comecarZoomDoTrackpad('ipad', c.x, c.y, trackpadNoIpad() ? 'folha' : null, ESPERA_NO_IPAD);
+            }
+            avancarZoomDoTrackpad(constrain(s / p.escala, 0.2, 5));
+            p.escala = s;
+            return baixarMinimo(p, s);
+        }
+    } else if ((gestoAcabado(p, agora) && !aEsperaDeOutroGesto(p, s, agora)) || (p.noMinimo && agora - p.mudou > 30) || semResposta(p, agora)) { acabarGestoNoIpad(); return; }
+    else if (p.provando) {
+        if (p.quadros < 6) return;
+        p.provando = p.pressa = false;            // o Safari não fez caso: os dedos ainda lá estão
+        descolarDoMinimo(p, s);                   // ao saírem, podem encolhê-la um pouco
+    } else if (agora - Math.max(p.mudou, p.em) > (p.pressa ? 30 : cabeOutroGesto(s) ? 4000 : 50) << p.provas) provarQueAcabou(p, s);
+    // Parada: a conta certa, sem o arredondamento do sítio, e a pintura nítida.
+    else if (!pedido && agora - p.mudou > 50 && !(p.base.x === x && p.base.y === y && p.base.s === s && p.encolher[0] === 1 / (1 / vv.scale))) {
+        p.base = { x: x, y: y, s: s };
+        acertarPintura(p, 1 / vv.scale, 1 / vv.scale);
+        mandarCompensacao(p);
+    }
+}
+
+// O gesto vale em qualquer sítio do canvas, também por cima das janelas e das barras. Com o User
+// Guide ou a Preview alphabet abertos não há folha para aproximar, e não se vê nada.
+function aCarregar() { return mouseIsPressed || toque.ativo || !!toque.gesto; }
+function trackpadNoIpad() { return ponteiroDoIpad.naTela && semOutroGesto() && !showShortcutsModal && !showAlphabetPreview; }
+
+// `escala`: aquela a partir da qual a folha acompanha a página.
+function gestoNoIpad(p, escala) {
+    if (p.fase === 'voltar') p.comecou = Date.now();
+    p.fase = 'gesto';
+    p.escala = escala;
+    p.provando = p.noMinimo = p.andou = p.pressa = false;
+    p.provas = 0;
+    p.houveGesto = true;
+}
+// O Safari não diz que o gesto acabou. Logo que os dedos saem costuma voltar a dar o sítio do
+// ponteiro (um pointermove): é esse o sinal. Se vem antes do fim, porque a página ainda abana
+// depois de chegar ao limite, espera-se que ela pare. Depois de uma prova também se espera: se
+// os dedos saem nesse instante, a página abana sem o dizer.
+function gestoAcabado(p, agora) {
+    return p.andou || p.sinal > p.comecou && !(p.provas && agora - p.em < 430) && agora - p.mudou > (p.sinal > p.mudou - 50 ? 30 : 250);
+}
+// Quem aproxima ou afasta muito faz vários gestos de seguida. Se a página voltasse a 1 entre dois, e o
+// segundo começasse nesse instante, abriam-se os separadores (ver pararPagina): fica onde está, o que
+// não se vê, e o gesto seguinte continua daí. Volta quando o ponteiro anda, que é quando os dedos não
+// estão a começar outro, com um toque no ecrã, com um menu, ou ao fim de 4 s. Já muito encolhida, ou muito
+// ampliada, volta logo: outro gesto podia levá-la até ao limite do Safari, e aí os separadores abriam.
+function aEsperaDeOutroGesto(p, s, agora) { return cabeOutroGesto(s) && !p.andou && agora - p.mudou < 4000; }
+function cabeOutroGesto(s) { return s > 0.5 && s < 5; }
+// Os dedos saíram logo no começo, em menos de 50 ms, antes de o mínimo descer: a página volta até ao
+// de antes com uma animação, e enquanto ela dura o Safari não responde a nada nem conta as outras
+// (as janelas crescem com a página e voltam). O mínimo tem de subir antes de ela acabar.
+function semResposta(p, agora) { return !!p.destino && !p.provando && !p.respondeu && p.quadros > 5 && agora - p.ouvido > 80; }
+// Muitas vezes o sinal não vem. Com a escala parada, tira-se então a prova: pede-se ao Safari a página
+// 1,2 % maior. Se a der, os dedos já saíram; se não a der, o gesto continua. A prova encosta a página
+// ao mínimo, e juntar os dedos nesse instante abria os separadores: por isso espera-se o mesmo que entre
+// dois gestos, e por cada prova o dobro da anterior. Entretanto está tudo no sítio, e o ponteiro, um toque
+// ou um clique já contam (ver aoPonteiroNoIpad).
+function provarQueAcabou(p, s) {
+    if (s > 9.8) return;
+    p.provas = Math.min(p.provas + 1, 5);
+    p.provando = true;
+    pedirEscala(p, Math.abs(s * 1.012 - 1) < 0.0115 ? 1.012 : s * 1.012);   // longe de 1, para depois a trazer até lá
+}
+// Um toque no ecrã não diz que os dedos saíram do trackpad: também se tira a prova.
+function talvezAcabado(p) {
+    if (p.s > 9.8) acabarGestoNoIpad();
+    else if (!p.provando) provarQueAcabou(p, p.s);
+}
+function acabarGestoNoIpad() {
+    if (zoomDoTrackpad && zoomDoTrackpad.fonte === 'ipad') acabarZoomDoTrackpad();
+    voltarAoNormal(paginaDoIpad);
+}
+
+// Com a página ampliada e parada, o ponteiro, um toque ou um clique contam como sempre, no sítio
+// certo (ver pontoDoToque). A meio do gesto, ou a caminho de 1, a ferramenta não os vê: é a palma ou
+// a caneta a pousar enquanto a outra mão aproxima. Manda o começo: o que ela viu começar, vê
+// acabar, senão o botão ficava em baixo sozinho, a pousar módulos.
+function aoPonteiroNoIpad(e) {
+    if (e.type === 'click' && (!e.isTrusted || !e.detail)) return;   // o de uma descarga, ou o de uma tecla
+    var p = paginaDoIpad, aPairar = /^(pointer|mouse)move$/.test(e.type) && !e.buttons;
+    var parada = !!p && p.fase === 'gesto' && Date.now() - p.mudou > 100;
+    // Um movimento de antes de a página voltar a 1 pode trazer o sítio medido noutra escala.
+    var normal = !p || (p.fase === 'repouso' && !(aPairar && e.timeStamp < p.desde && performance.now() - p.desde < 500));
+    if (e.type === 'pointerdown') {
+        toqueEngolido = !normal && !aCarregar() && !(parada && naTela(e) && !e.button && !e.ctrlKey);
+        if (p) p.menu = null;
+        if (toqueEngolido && p.fase === 'gesto') talvezAcabado(p);
+    } else if (aPairar && normal) toqueEngolido = false;
+    var doRato = e.type === 'pointermove' && e.pointerType === 'mouse';
+    if (p && doRato) {
+        p.sinal = Date.now();
+        if (p.fase === 'gesto' && p.sinal - p.mudou > 60) {   // com a página parada: o ponteiro andou mesmo, ou é só o sinal de que os dedos saíram?
+            var c = pontoDoToque(e);
+            if (Math.abs(c.x - ponteiroDoIpad.x) + Math.abs(c.y - ponteiroDoIpad.y) > 10) p.andou = true;
+        }
+    }
+    if (aPairar ? normal || parada : !toqueEngolido) {
+        if (doRato) {
+            var onde = pontoDoToque(e), raiz = document.documentElement;   // logo depois de desarmar, pode vir a milhares de píxeis
+            if (onde.x >= 0 && onde.y >= 0 && onde.x <= raiz.clientWidth && onde.y <= raiz.clientHeight) { ponteiroDoIpad = onde; ponteiroDoIpad.naTela = naTela(e); }
+        }
+        return;
+    }
+    // O menu do botão direito é HTML, e crescia com a página: abre quando ela estiver em repouso.
+    if (e.type === 'contextmenu' && p && naTela(e)) {
+        var c2 = pontoDoToque(e);
+        p.menu = { preventDefault: function () {}, pointerType: 'mouse', currentTarget: p.tela, clientX: c2.x, clientY: c2.y, metaKey: e.metaKey, ctrlKey: e.ctrlKey };
+    }
+    if (!/move$/.test(e.type) && e.cancelable) e.preventDefault();
+    e.stopImmediatePropagation();
+}
+function aoTeclarNoIpad(e) {
+    // Com a folga, estas teclas faziam rolar a página.
+    if (paginaDoIpad && /^( |Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(e.key || '') && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target && e.target.tagName)) e.preventDefault();
+}
+// Rodar o iPad, ou mudar a divisão do ecrã: volta tudo ao que era, e arma-se outra vez com a
+// janela nova. Com a página encolhida, o p5 tirava uma janela maior do que ela é: só a mede
+// quando a página voltar a 1 (com os dedos ainda no trackpad, demora).
+function aoMudarAJanelaNoIpad(e) {
+    if (!paginaDoIpad && !janelaPorMedir) return;
+    var ampliada = janelaPorMedir || paginaDoIpad.fase !== 'repouso';
+    armarNoIpadDepoisDe = Date.now() + 500;
+    desarmarPaginaDoIpad();
+    if (!ampliada) return;
+    e.stopImmediatePropagation();
+    if (!janelaPorMedir) { janelaPorMedir = 1; setTimeout(medirAJanelaDoIpad, 150); }
+}
+function medirAJanelaDoIpad() {
+    armarNoIpadDepoisDe = Date.now() + 500;
+    if (escalaDaPagina() < 0.99 || (window.innerWidth > document.documentElement.clientWidth && ++janelaPorMedir < 8)) { setTimeout(medirAJanelaDoIpad, 150); return; }
+    janelaPorMedir = 0;
+    window.dispatchEvent(new Event('resize'));
+}
+if (ipadComTrackpad()) {
+    ['pointermove', 'mousemove', 'touchmove', 'pointerdown', 'mousedown', 'touchstart', 'pointerup', 'mouseup', 'touchend', 'click', 'contextmenu', 'pointercancel', 'touchcancel'].forEach(function (nome) {
+        window.addEventListener(nome, aoPonteiroNoIpad, { capture: true, passive: false });
+    });
+    window.addEventListener('wheel', function (e) {
+        if (paginaDoIpad && e.cancelable) e.preventDefault();         // com a folga, dois dedos a deslizar rolavam a página
+    }, { capture: true, passive: false });
+    window.addEventListener('keydown', aoTeclarNoIpad, true);
+    window.addEventListener('focusin', function (e) {                 // antes de o teclado do ecrã subir
+        if (!paginaDoIpad || !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+        armarNoIpadDepoisDe = Date.now() + 1000;
+        desarmarPaginaDoIpad();
+    });
+    window.addEventListener('resize', aoMudarAJanelaNoIpad, true);
+    window.addEventListener('pagehide', desarmarPaginaDoIpad);     // senão, ao recarregar, o Safari repunha a página ampliada
+    window.addEventListener('pageshow', function () { armarNoIpadDepoisDe = Date.now() + 500; });
+    document.addEventListener('visibilitychange', function () { if (paginaDoIpad && paginaDoIpad.fase === 'gesto') acabarGestoNoIpad(); });
+}
 
 function revolveGroup(group, ccw) {
     if (group.length === 0) return;
@@ -17745,7 +18542,11 @@ function zonaDoToque(x, y) {
     return 'outra';
 }
 
-function pontoDoToque(t) { return { x: t.clientX, y: t.clientY }; }
+function pontoDoToque(t) {
+    if (!paginaDoIpad) return { x: t.clientX, y: t.clientY };
+    var p = paginaDoIpad, r = p.tela.getBoundingClientRect();   // com a página ampliada, conta-se dentro do canvas
+    return { x: (t.clientX - r.left) * p.larg / r.width, y: (t.clientY - r.top) * p.alt / r.height };
+}
 
 // Desfaz o que o primeiro dedo fez antes de o segundo chegar: era o início de
 // um zoom, não desenho. Repõe as peças, o histórico e a seleção.
@@ -18225,8 +19026,6 @@ window.addEventListener('touchstart', aoComecarToque, { capture: true, passive: 
 window.addEventListener('touchmove', aoMoverToque, { capture: true, passive: false });
 window.addEventListener('touchend', aoAcabarToque, { capture: true, passive: false });
 window.addEventListener('touchcancel', aoAcabarToque, { capture: true, passive: false });
-// O zoom de dois dedos do Safari, sobre formulários e menus.
-document.addEventListener('gesturestart', function (e) { e.preventDefault(); }, { passive: false });
 
 // --- BARRA DE ATALHOS (só em aparelhos tácteis) ---
 // O que no computador são atalhos de teclado, aqui são botões, sempre no
@@ -21054,7 +21853,7 @@ var MEMORIA_DO_PROJECTO = [
     '_cachedGlobalBounds', '_cachedFrameBounds',
     // a ferramenta e os gestos (o modo volta ao Letterpress e, logo a seguir, ao do projecto: ver recuperarModo)
     'isOverlapMode', 'isMirrorModeV', 'isMirrorModeH', 'showCenterV', 'showCenterH', 'selectedModule', 'currentRotation',
-    'arrastoDoZoom', 'zCarregado', 'draggedGuide', 'guiaArrastadaTela', 'guiaArrastoDesde', 'isRotatingSelection', 'rotateLastAngle',
+    'arrastoDoZoom', 'zoomDoTrackpad', 'zoomPorArredondar', 'zCarregado', 'draggedGuide', 'guiaArrastadaTela', 'guiaArrastoDesde', 'isRotatingSelection', 'rotateLastAngle',
     'rotateAccum', 'rotateStepsApplied', 'rotateOriginals', 'rotateHandleAngle', 'hoveringRotateHandle', 'selectedObjects',
     'isDraggingSelection', 'dragStartGrid', 'dragOriginals', 'dragOrigemIntacta', 'dragEspelhosLevantados', 'dragParceirosPorPeca',
     'dragSelecaoLevantada', 'altAgora', 'selectionBox', 'arrastoDeCamada', 'arrastoDeQuadrado', 'modoJuntar', 'avisoDaBarra', 'barraPremida',
@@ -23776,7 +24575,7 @@ function verificarAvaliacao() {
         ? relogioAvaliacao.inicio : sessao.inicio;
     if ((Date.now() - Date.parse(inicio)) / 60000 < AVALIACAO_MINUTOS) return;
     if (jaAvaliou()) return;
-    if (mouseIsPressed || toque.ativo || isDraggingSelection || outroGestoEmCurso()) return;
+    if (mouseIsPressed || toque.ativo || isDraggingSelection || outroGestoEmCurso() || zoomDoTrackpad || (paginaDoIpad && paginaDoIpad.fase !== 'repouso')) return;
     // A janela não tira o foco: a escrever na faixa da palavra, as letras
     // continuavam a ir para a caixa de texto, por trás dela.
     if (previewInputTemFoco()) previewInput.blur();
@@ -24184,7 +24983,7 @@ function abrirMenu(quem, itens, direita, topo) {
     // estar no documento, porque a largura vem do conteúdo.
     var largura = m.getBoundingClientRect().width;
     var esquerda = direita - largura;
-    esquerda = max(6, min(esquerda, window.innerWidth - largura - 6));
+    esquerda = max(6, min(esquerda, ladosDaJanela().w - largura - 6));
     estilo(m, { 'left': Math.round(esquerda) + 'px', 'top': Math.round(topo) + 'px' });
 }
 
