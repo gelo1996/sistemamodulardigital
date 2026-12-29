@@ -6759,10 +6759,11 @@ function geometriaDosRodapes(geo) {
         var r = { k: f.k, ativa: f.ativa, u: g, folha: f, x0: xe, x1: xd + wDir, y0: y, y1: y + h };   // a barra inteira
         // O interruptor (24 de largura) a 3 da ponta, como o da etiqueta do nome.
         r.cor = { x: xe, y: y, w: wCor, h: h, u: g, xInterruptor: xe + wCor - (3 + 24) * g, desligado: false };
-        // No Free as peças sobrepõem-se e não há tipos a juntar; sem peças, não
-        // há lista. Esbatida, como o Flip no Free (que não vira, como o H), mas
-        // continuam os dois a ser alvos: o clique fica neles. A seta a 7 da ponta.
-        var semLista = isOverlapMode || n === 0;
+        // Sem peças, não há lista: esbatida, como o Flip no Free (que não vira,
+        // como o H), mas continuam os dois a ser alvos: o clique fica neles. A
+        // lista abre também no Free: quem imprime com o escantilhão precisa dos
+        // números dos módulos (até aí, só no Letterpress). A seta a 7 da ponta.
+        var semLista = n === 0;
         r.flip = { x: xd, y: y, w: wFlip, h: h, u: g, desligado: isOverlapMode };
         r.contagem = { x: xd + wFlip + entre, y: y, w: wContagem, h: h, n: n };
         r.lista = { x: r.x1 - wLista, y: y, w: wLista, h: h, u: g, xSeta: r.x1 - (7 + MEIA_SETA_DA_LISTA / 2) * g,
@@ -13171,9 +13172,9 @@ function contagemPorModulo() {
     return out;
 }
 
-// A geometria da lista aberta, ou null quando não se vê: fechada, no Free, com
-// a folha vazia, com o manual aberto ou a tela por escolher. Uma só conta para
-// a desenhar e para os cliques.
+// A geometria da lista aberta, ou null quando não se vê: fechada, com a folha
+// vazia, com o manual aberto ou a tela por escolher. Uma só conta para a
+// desenhar e para os cliques.
 // Fica ao lado do botão dela, a 6 da folha, com o fundo alinhado com o do botão
 // e a crescer para cima (pedido do Ângelo, 7/Dez): no intervalo entre as duas
 // folhas, sem tapar o desenho nem a versão do lado. Anda com a folha, como a
@@ -13195,7 +13196,7 @@ function contagemPorModulo() {
 // desenho não refazer a conta.
 // `p`: o plano da coluna, já com a caixa das camadas.
 function caixaDaListaAberta(p) {
-    if (!listaImpressaoAberta || isOverlapMode) return null;
+    if (!listaImpressaoAberta) return null;
     var rod = geometriaDosRodapes(), r = null, i;
     for (i = 0; rod && i < rod.folhas.length; i++) if (rod.folhas[i].ativa) r = rod.folhas[i];
     if (!r || !r.lista.aberta) return null;
