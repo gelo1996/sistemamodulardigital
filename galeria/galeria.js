@@ -86,7 +86,9 @@
         '.capa img { width: 100%; height: 100%; object-fit: cover; }',
         '.dados { display: block; padding: 0.7em 0.8em 0.9em; }',
         '.nome, .quando { display: block; }',
-        '.card .quando { font-size: min(1em, 5.4cqi); }',       // num card estreito encolhe um pouco, para o dia e o local caberem numa linha
+        // Num card estreito encolhe um pouco, para o dia e o local caberem numa linha: 1.6em são as margens dos lados do card,
+        // e 16.8 o comprimento, em letras deste tamanho, de «15 & 17 December 2025 · Vila do Conde», com uma pequena folga.
+        '.card .quando { font-size: min(1em, calc((100cqi - 1.6em) / 16.8)); }',
         '.quando span { display: inline-block; }',              // se mesmo assim não couberem, parte a seguir ao ponto
         '.nome { font-size: clamp(1.15em, 9.2cqi, 1.5em); line-height: 1.15; text-wrap: balance; overflow-wrap: break-word; margin-bottom: 0.25em; }',
         '.volta:hover { text-decoration: underline; text-decoration-color: #00c800; }',
