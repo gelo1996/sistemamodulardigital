@@ -922,6 +922,469 @@
      ]
     }
    ]
+  },
+  {
+   "id": "2025-12-15-master-s-in-graphic-design",
+   "nome": "Master’s in Graphic Design",
+   "data": "15 & 17 December 2025",
+   "local": "Vila do Conde",
+   "campos": [
+    [
+     "Date",
+     "15 & 17 December 2025"
+    ],
+    [
+     "Location",
+     "Vila do Conde"
+    ]
+   ],
+   "texto": [
+    "This workshop took place at FMAD/UTP, in the Master’s in Graphic Design, and was divided into two sessions. The first, on 15 December, lasted four hours and had nine students. The second, on 17 December, lasted three and a half hours and had seven.",
+    "In each session, there were four groups. Each of them chose one letter and worked on it in two exercises, with a maximum of 15 and 30 modules, in A4 and A3 format, respectively. First, the letter was laid out on paper. Then, it was composed with an earlier version of the movable Pragmatipo, with white space instead of boards, and printed on a proofing press."
+   ],
+   "capa": 10,
+   "fotos": [
+    {
+     "legenda": "Laying out the letter A on paper.",
+     "tamanhos": [
+      [
+       "fotos/3f32ecf8555686c1-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/3f32ecf8555686c1-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/3f32ecf8555686c1-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Composing the letter f on the white space.",
+     "tamanhos": [
+      [
+       "fotos/faa24f7ac01674d8-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/faa24f7ac01674d8-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/faa24f7ac01674d8-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Inking the letters A, f, g and x.",
+     "tamanhos": [
+      [
+       "fotos/c3fc0047eb4a355f-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/c3fc0047eb4a355f-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/c3fc0047eb4a355f-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Lifting the proof from the matrix.",
+     "tamanhos": [
+      [
+       "fotos/0b1479665bb377f3-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/0b1479665bb377f3-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/0b1479665bb377f3-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Proof of the letters A, f, g and x.",
+     "tamanhos": [
+      [
+       "fotos/bd2760ce0bd4279d-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/bd2760ce0bd4279d-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/bd2760ce0bd4279d-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Laying out two letters on paper.",
+     "tamanhos": [
+      [
+       "fotos/11a431859b56f8f9-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/11a431859b56f8f9-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/11a431859b56f8f9-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Laying out the letters f and g on paper.",
+     "tamanhos": [
+      [
+       "fotos/adfea92f0b9e098a-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/adfea92f0b9e098a-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/adfea92f0b9e098a-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Placing the white space over the modules.",
+     "tamanhos": [
+      [
+       "fotos/186e4092797f7b5a-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/186e4092797f7b5a-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/186e4092797f7b5a-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Inking the letter g.",
+     "tamanhos": [
+      [
+       "fotos/275e71b9ebbe7190-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/275e71b9ebbe7190-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/275e71b9ebbe7190-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Proof of the letter g.",
+     "tamanhos": [
+      [
+       "fotos/dc44f6a78e76d42b-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/dc44f6a78e76d42b-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/dc44f6a78e76d42b-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Lifting the proof of the letter f.",
+     "tamanhos": [
+      [
+       "fotos/3e4785eb9e0790ce-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/3e4785eb9e0790ce-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/3e4785eb9e0790ce-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Detail of a proof of the letter g.",
+     "tamanhos": [
+      [
+       "fotos/122e89abadf5c6cc-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/122e89abadf5c6cc-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/122e89abadf5c6cc-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "Proofs of the letters x, A, g and f.",
+     "tamanhos": [
+      [
+       "fotos/63cc3b5ee392c4f5-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/63cc3b5ee392c4f5-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/63cc3b5ee392c4f5-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Proofs on the wall.",
+     "tamanhos": [
+      [
+       "fotos/a0c09c4c8f344aca-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/a0c09c4c8f344aca-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/a0c09c4c8f344aca-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Proofs of the letters A, f, g and x.",
+     "tamanhos": [
+      [
+       "fotos/baefa4ce95b4c615-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/baefa4ce95b4c615-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/baefa4ce95b4c615-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Proofing press and white space on a trolley.",
+     "tamanhos": [
+      [
+       "fotos/fbcb533d56d80d5c-800.jpg",
+       600,
+       800
+      ],
+      [
+       "fotos/fbcb533d56d80d5c-1600.jpg",
+       1200,
+       1600
+      ],
+      [
+       "fotos/fbcb533d56d80d5c-2600.jpg",
+       1950,
+       2600
+      ]
+     ]
+    },
+    {
+     "legenda": "From paper to the white space.",
+     "tamanhos": [
+      [
+       "fotos/b46f8ce144ab9b5d-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/b46f8ce144ab9b5d-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/b46f8ce144ab9b5d-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Composing the letter R on the white space.",
+     "tamanhos": [
+      [
+       "fotos/79293245bb0f443a-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/79293245bb0f443a-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/79293245bb0f443a-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Adjusting the modules on the proofing press.",
+     "tamanhos": [
+      [
+       "fotos/8825987e264b7990-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/8825987e264b7990-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/8825987e264b7990-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Composing the letters R and Y.",
+     "tamanhos": [
+      [
+       "fotos/bfb057510097ffd7-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/bfb057510097ffd7-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/bfb057510097ffd7-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Composing the letter Y from its layout on paper.",
+     "tamanhos": [
+      [
+       "fotos/a4d54bf129e73242-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/a4d54bf129e73242-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/a4d54bf129e73242-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    },
+    {
+     "legenda": "Inking the letters R and Y.",
+     "tamanhos": [
+      [
+       "fotos/bf544350cc0ac57a-800.jpg",
+       800,
+       600
+      ],
+      [
+       "fotos/bf544350cc0ac57a-1600.jpg",
+       1600,
+       1200
+      ],
+      [
+       "fotos/bf544350cc0ac57a-2600.jpg",
+       2600,
+       1950
+      ]
+     ]
+    }
+   ]
   }
  ]
 }

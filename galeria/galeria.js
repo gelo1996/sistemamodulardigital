@@ -70,7 +70,7 @@
         'button { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; cursor: pointer; -webkit-appearance: none; appearance: none; }',
         'img { display: block; -webkit-user-drag: none; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }',
         'a:focus-visible, button:focus-visible { outline: 2px solid ' + TINTA + '; outline-offset: 3px; }',
-        'h2:focus, .dentro:focus { outline: none; }',
+        'h2:focus, .dentro:focus, figure:focus { outline: none; }',
         '.verde { color: ' + VERDE + '; }',
 
         // Os cards
@@ -79,14 +79,14 @@
         '.cards li { container-type: inline-size; }',
         '.card { display: flex; flex-direction: column; height: 100%; background: ' + PAPEL + '; }',
         '@media (hover: hover) {',
-        '  .card:hover { outline: 2px solid ' + VERDE + '; outline-offset: 0; }',
+        '  .card:hover { outline: 1px solid ' + VERDE + '; outline-offset: 0; }',
         '  .card:hover .nome { text-decoration: underline; text-decoration-color: ' + VERDE + '; }',
         '}',
         '.capa { display: block; aspect-ratio: 4 / 3; overflow: hidden; background: #eeeeee; }',
         '.capa img { width: 100%; height: 100%; object-fit: cover; }',
         '.dados { display: block; padding: 0.7em 0.8em 0.9em; }',
         '.nome, .quando { display: block; }',
-        '.card .quando { font-size: min(1em, 5.7cqi); }',       // num card estreito encolhe um pouco, para o dia e o local caberem numa linha
+        '.card .quando { font-size: min(1em, 5.4cqi); }',       // num card estreito encolhe um pouco, para o dia e o local caberem numa linha
         '.quando span { display: inline-block; }',              // se mesmo assim não couberem, parte a seguir ao ponto
         '.nome { font-size: clamp(1.15em, 9.2cqi, 1.5em); line-height: 1.15; text-wrap: balance; overflow-wrap: break-word; margin-bottom: 0.25em; }',
         '.volta:hover { text-decoration: underline; text-decoration-color: #00c800; }',
@@ -332,6 +332,7 @@
         var fotos = novo('div', 'fotos', g.corpo);
         var figuras = w.fotos.map(function (foto, i) {
             var figura = novo('figure');
+            figura.tabIndex = -1;                       // para o foco poder ficar aqui: ver fechar()
             var botao = novo('button', '', figura);
             botao.type = 'button';
             botao.setAttribute('aria-label', 'Open image ' + (i + 1) + ' of ' + w.fotos.length);
@@ -339,7 +340,7 @@
             img.loading = 'lazy';
             img.decoding = 'async';
             if (foto.legenda) novo('figcaption', '', figura, foto.legenda);
-            botao.addEventListener('click', function () { abrirGrande(g, w, i); });
+            botao.addEventListener('click', function (e) { abrirGrande(g, w, i, !e.detail); });
             return { el: figura, img: img, foto: foto, posta: false };
         });
 
@@ -388,7 +389,8 @@
 
     // --- UMA FOTOGRAFIA EM GRANDE ------------------------------------
     // Ocupa a coluna da galeria, do cimo ao fundo da janela. O resto do site (no Cargo, o menu) fica à vista e a funcionar.
-    function abrirGrande(g, w, i) {
+    // comTeclado: foi aberta com a tecla Enter ou com o espaço, e não com o rato nem com o dedo.
+    function abrirGrande(g, w, i, comTeclado) {
         var varias = w.fotos.length > 1, conta = null, img = null, dedo = null, passou = -1000, aberta = true;
         // A página onde a galeria está: a primeira caixa com cor de fundo (no Cargo, a que fica à direita do menu).
         var folha = subir(g.el, function (e, estilo) { return !/^(transparent|rgba)|\//.test(estilo.backgroundColor); });
@@ -480,7 +482,9 @@
             // a grelha fica na fotografia que se estava a ver
             var b = g.aberto === w && g.raiz.querySelectorAll('figure button')[i];
             if (!b) return;
-            if (!porFora) b.focus({ preventScroll: true });
+            // Quem anda pelo teclado volta ao botão da fotografia, com a linha preta que diz onde está. A quem a abriu com o
+            // rato ou com o dedo, a linha não diz nada: o foco fica na moldura, que não a mostra, e a tecla Tab segue dali.
+            if (!porFora) (comTeclado ? b : b.parentNode).focus({ preventScroll: true });
             b.scrollIntoView({ block: 'nearest' });
         }
         function clique(e) {
