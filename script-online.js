@@ -534,7 +534,7 @@ function aplicarMudancaDeFolha(mudar, repor) {
                   ' outside will be deleted, in: ' + quais +
                   (modoCartaz && fora.chars.length < 2 ? '.\n\nThey can be recovered with undo, on a frame size where they fit.\n\n'
                    : modoCartaz ? '.\n\nThey can be recovered with one undo, on a frame size where they fit.\n\n'
-                   : '.\n\nEach letter, with all its frames, can be recovered with its own undo, on a frame size where they fit.\n\n') +
+                   : '.\n\nEach character, with all its frames, can be recovered with its own undo, on a frame size where they fit.\n\n') +
                   'This is only asked once — after this, changing frame size trims straight away.\n\nContinue?';
         if (!perguntar(msg)) {
             repor();
@@ -7697,13 +7697,13 @@ function desenharDicaDasVersoes() {
     var chave = semDica ? null : a.tipo + '|' + a.k;
     if (chave !== dicaDasVersoes.chave) { dicaDasVersoes.chave = chave; dicaDasVersoes.desde = millis(); }
     if (!chave || millis() - dicaDasVersoes.desde < ATRASO_DICA_PECA) return;
-    // As mesmas nos cartazes, a dizer «poster» onde dizem «letter»; a ligada
+    // As mesmas nos cartazes, a dizer «poster» onde dizem «character»; a ligada
     // de um cartaz não entra na Preview word, que é só das letras.
     var cartaz = eCartaz(letraDaTela(a.k));
     var texto, nome = nomeDaVersao(a.k);
     // «at a time» (2/Dez): os números fixos podem passar do 9 (A.10, A.12);
     // o limite é de versões ao mesmo tempo.
-    var limite = (cartaz ? 'A poster' : 'A letter') + ' can have up to ' + MAX_VERSOES + ' frames at a time';
+    var limite = (cartaz ? 'A poster' : 'A character') + ' can have up to ' + MAX_VERSOES + ' frames at a time';
     if (a.tipo === 'flip') texto = 'Flip Horizontal Composition';
     else if (a.tipo === 'mais') texto = a.desligado ? limite : 'Add an empty frame after ' + nome;
     else if (a.tipo === 'duplicar') texto = a.desligado ? limite : 'Duplicate ' + nome;
@@ -7711,7 +7711,7 @@ function desenharDicaDasVersoes() {
     else if (a.tipo === 'folha') texto = 'Work on ' + nome;
     else texto = telaLigada(letraDaTela(a.k)) === a.k
         ? 'Selected frame'   // palavras do Ângelo (23/Dez); até aí dizia onde a versão ligada aparece
-        : 'Use ' + nome + (cartaz ? ' for this poster' : ' for this letter');
+        : 'Use ' + nome + (cartaz ? ' for this poster' : ' for this character');
     // Por cima do ponteiro; junto à barra de cima não há lá espaço, e passa
     // para baixo, para não tapar o controlo.
     var g = globalScale, yDica = mouseY - 24 * g;
@@ -8962,7 +8962,7 @@ function pilulasDoMenu(qual) {
         { partes: [{ tipo: 'linhasDaGrelha', texto: 'Line' }, { tipo: 'pontosDaGrelha', texto: 'Dot' }] }
     ];
     if (qual === 'preview') return [
-        { partes: [{ tipo: 'verPalavra', texto: 'Word', dica: 'See your letters together' },
+        { partes: [{ tipo: 'verPalavra', texto: 'Word', dica: 'See your characters together' },
                    { tipo: 'verAlfabeto', texto: 'Alphabet', dica: 'See the whole alphabet at once' }] }
     ];
     var guias = { vertical: true, partes: [{ tipo: 'tituloDasGuias', nome: 'Type guides' },
@@ -10202,7 +10202,7 @@ function recusarPasso(motivo, feito, fazer, onde) {
     // (as camadas a passar de nove; a camada do «+» com peças noutra versão).
     avisar(motivo === 'folha'
         ? 'This step cannot be ' + feito + ' on this frame size: part of it' + em + ' would fall outside the frame. Go back to a frame size where it fits to ' + fazer + ' it.'
-        : 'This step cannot be ' + feito + ' in Letterpress mode: two modules' + em + ' would end up on top of each other. Switch to Free mode to ' + fazer + ' it.');
+        : 'This step cannot be ' + feito + ' in letterpress mode: two modules' + em + ' would end up on top of each other. Switch to free mode to ' + fazer + ' it.');
 }
 
 // O passo seguinte (do desfazer ou do refazer) é de outra versão, que agora
@@ -10945,8 +10945,8 @@ function checkSidebarClick() {
 function textosDoConviteAEscolher() {
     // Depois de recarregar dentro do cartaz, a tela por escolher é um cartaz.
     // A lista está na janela das letras, à direita desde 20/Dez (até aí, à esquerda).
-    return modoCartaz ? ['Choose a poster to begin', 'Pick one from the list on the right, or add a new poster']
-                      : ['Choose a character to begin', 'Pick one from the list on the right, or switch to Poster'];
+    return modoCartaz ? ['Choose a poster to begin', 'Pick one from the right panel, or add a new poster']
+                      : ['Choose a character to begin', 'Pick one from the right panel, or switch to Poster'];
 }
 // Onde fica o convite (o meio, `cx` e `cy`, e a largura da linha mais comprida)
 // e se cabe inteiro (`cabe`).
@@ -11998,7 +11998,7 @@ function larguraDaCaixaDeDica(texto) {
 // 'barraDeBaixo', ou uma lista delas; ver desenharZonaDoGuide).
 // Os textos são os da página «User Guide do Pragmatipo, versão 2» (até 27/Dez/2026
 // «Guide do Pragmatipo, versão 2»), que o Ângelo reviu por comentários a
-// 23/Dez/2026 (versão da página: 1798458802-42f7), tal como lá
+// 23/Dez/2026 (versão da página: 1798651137-79d8), tal como lá
 // estão: as categorias são as zonas do ecrã, pela ordem em que lá estão, e as
 // frases de uma lista acabam em ponto e vírgula, a última em ponto. Só «Your
 // data» ficou como estava. Para mudar um texto, muda-se primeiro a página.
@@ -12077,7 +12077,7 @@ var MANUAL = [
 
     { t: 'h', s: 'Letterpress / Free' },
     { t: 'li', s: 'Letterpress mode imitates the behaviour of the movable Pragmatipo, so the modules cannot overlap;' },
-    { t: 'li', s: 'Free mode imitates the behaviour of the Pragmatipo stencil, so the modules can overlap.' },
+    { t: 'li', s: 'Free mode imitates the behaviour of the drawing Pragmatipo, so the modules can overlap.' },
 
     { t: 'h', s: 'Move / Select', ic: 'mover' },
     { t: 'li', s: 'With this tool, you can use your mouse to click or drag to select modules;' },
@@ -12216,7 +12216,7 @@ var MANUAL = [
 
     { t: 'h', s: 'Grid' },
     { t: 'li', s: 'You can see the grid in two ways, Line or Dot;' },
-    { t: 'li', s: 'Grid line is better for drawing with the Pragmatipo stencil, and grid dot is better for drawing or composing with the movable Pragmatipo.' },
+    { t: 'li', s: 'The line grid is better for drawing with the stencil, and the dot grid is better for drawing or composing with the movable Pragmatipo.' },
     { t: 'sc', k: 'G', s: 'Show or hide the grid' },
 
     { t: 'h', s: 'Guides: Type guides' },
@@ -14084,7 +14084,7 @@ function desenharQuadradoDaCamada(x, y, nela, total, sobre, g, vazia) {
 var dicaDasCamadas = { chave: null, desde: 0 };
 function textoDaDicaDasCamadas(a, b) {
     if (!a) return null;
-    if (a.tipo === 'mais') return a.desligado ? (eCartaz(b.base) ? 'A poster' : 'A letter') + ' can have up to ' + MAX_CAMADAS + ' layers'
+    if (a.tipo === 'mais') return a.desligado ? (eCartaz(b.base) ? 'A poster' : 'A character') + ' can have up to ' + MAX_CAMADAS + ' layers'
                                               : 'Add a layer';
     if (a.tipo === 'apagar') return a.desligado ? 'You need at least one layer' : 'Delete ' + nomesDasCamadas(a.ns || [a.n]);
     // Com o Shift em baixo, uma linha diz o que o clique vai fazer (ver
@@ -14403,7 +14403,7 @@ function garantirCampoPreview() {
     var el = document.createElement('input');
     el.type = 'text';
     el.id = 'preview-word-input';
-    el.setAttribute('placeholder', 'Type letters to test…');
+    el.setAttribute('placeholder', 'Type characters to test…');
     el.setAttribute('autocomplete', 'off');
     el.setAttribute('spellcheck', 'false');
     document.body.appendChild(el);
@@ -14646,8 +14646,8 @@ function drawWordPreview() {
 
     if (!geo) {
         fill(190); textAlign(CENTER, CENTER); textSize(11.5 * globalScale);
-        text(previewText.length ? 'None of those letters are drawn yet'
-                                : 'Draw some letters, then type them above',
+        text(previewText.length ? 'None of those characters are drawn yet'
+                                : 'Draw some characters, then type them above',
              b.x + b.w / 2, areaTop + areaH / 2);
         pop();
         return;
@@ -14778,7 +14778,7 @@ function abrirLetraDaPreview(c) {
 }
 
 function dicaDeAbrirLetra() {
-    return dicaDeToque() ? 'Double-tap a letter to open it' : 'Double-click a letter to open it';
+    return dicaDeToque() ? 'Double-tap a character to open it' : 'Double-click a character to open it';
 }
 
 // Um 3.º clique seguido, depois do duplo clique que abriu uma letra, cai na
@@ -17666,7 +17666,7 @@ function receberFicheiro(f) {
     ficheiroPorAbrir = f;
     var eu = alcunhasDe(participante) || participante.id, ele = alcunhasDe(p) || p.id;
     var opcoes = {
-        sub: 'You are using Pragmatipo as ' + quemE(participante) + '.',
+        sub: 'You are using the software as ' + quemE(participante) + '.',
         copia: { texto: 'Add a copy to my projects', accao: copia },
         aoVoltar: fecharEscolha,
         nota: 'Continue as ' + (ms ? 'one of them' : ele) + ' only if that is you. This computer then shows the projects of ' +
@@ -17946,7 +17946,7 @@ function importProjectJSON() {
             var data = null;
             try { data = JSON.parse(reader.result); } catch (err) { avisar('Error reading the JSON file.'); return; }
             if (!data || !data.characters || typeof data.characters !== 'object') {
-                avisar("This file doesn't look like a valid project for this platform.");
+                avisar("This file doesn't look like a valid project for this software.");
                 return;
             }
             if (!MODO_CONSULTA) { receberFicheiro({ data: data, nome: file.name, quando: file.lastModified }); return; }
@@ -18278,7 +18278,7 @@ function exportCharacterSVG(charToExport) {
     if (!svgStr) {
         avisar(eCartaz(charToExport)
             ? "\"" + nomeParaMostrar(charToExport) + "\" is empty! There is nothing to export."
-            : "The letter '" + nomeParaMostrar(charToExport) + "' is empty! There is nothing to export.");
+            : "The character '" + nomeParaMostrar(charToExport) + "' is empty! There is nothing to export.");
         return;
     }
 
@@ -18312,7 +18312,7 @@ function exportVersionsSVG(k) {
         }
     });
     if (itens.length === 0) {
-        avisar("All the frames of " + (eCartaz(c) ? "\"" + nomeDoCartaz(c) + "\"" : "the letter '" + c + "'") +
+        avisar("All the frames of " + (eCartaz(c) ? "\"" + nomeDoCartaz(c) + "\"" : "the character '" + c + "'") +
                " are empty! There is nothing to export.");
         return;
     }
@@ -18360,7 +18360,7 @@ function exportAlphabetSVG() {
         if (pecasDaFolhaParaExportar(k).length > 0) itens.push({ k: k, etiqueta: c, comentario: 'LETRA ' + c });
     });
     if (itens.length === 0) {
-        avisar("The alphabet is empty! Draw at least one letter.");
+        avisar("The alphabet is empty! Draw at least one character.");
         return;
     }
     descarregarSVG(svgDeVariasFolhas(itens, 6, formatoDoAlfabeto()), "Alphabet_Complete.svg");
@@ -18391,7 +18391,7 @@ function exportAlphabetZIP() {
         });
     });
     if (quantos === 0) {
-        avisar("The alphabet is empty! Draw at least one letter.");
+        avisar("The alphabet is empty! Draw at least one character.");
         return;
     }
 
@@ -19708,7 +19708,7 @@ var EMAIL_CONTACTO = 'adg@esmad.ipp.pt';
 // Muda sempre que o texto do RGPD mudar — é o que permite dizer, na tese, ao
 // que cada participante consentiu. O endereço de contacto faz parte do texto:
 // estando errado, o direito à eliminação não era exercível.
-var VERSAO_CONSENTIMENTO = '2026-10-30';
+var VERSAO_CONSENTIMENTO = '2026-12-30';
 
 // A partir desta versão o consentimento inclui os desenhos (ver DESENHOS). Quem
 // aceitou uma anterior leu que as letras nunca eram enviadas: os desenhos dessa
@@ -19734,9 +19734,9 @@ var VERSAO_FERRAMENTA = 'v3';
 
 var CONSENTIMENTOS = [
     { id: 'rgpd', obrigatorio: true,
-      texto: 'I agree that the information I provide here may be processed for this phd research, under the terms described above.' },
+      texto: 'I agree that the information I provide here may be processed for this PhD research, under the terms described above.' },
     { id: 'obra', obrigatorio: true,
-      texto: 'I agree that the letters, numbers and posters I make with this tool may be reproduced and discussed anonymously in the thesis, in related academic publications, in exhibitions and on the Pragmatipo website.' }
+      texto: 'I agree that the letters, numbers and posters I make with this software may be reproduced and discussed anonymously in the thesis, in related academic publications, in exhibitions and on the Pragmatipo website.' }
 ];
 
 var PERGUNTAS = [
@@ -19780,13 +19780,13 @@ var PERGUNTAS = [
 ];
 
 var TEXTO_RGPD =
-    'This tool is part of doctoral research on modular letterpress type systems. ' +
+    'This software is part of doctoral research on modular typographic systems. ' +
     'The answers below are collected by Ângelo Gonçalves and used only for that research. ' +
     'No name, e-mail or any other direct identifier is asked for, and your answers are stored under an anonymous code. ' +
-    'Alongside your answers, the research also records how the tool is used: how often you come back, how long you work, ' +
-    'which letters and modules you build, how you rotate and arrange them, which working mode you choose, whether you ' +
+    'Alongside your answers, the research also records how the software is used: how often you come back, how long you work, ' +
+    'which characters you compose and which modules you use, how you rotate and arrange them, which working mode you choose, whether you ' +
     'draw with a mouse, a finger or a pen, which commands you reach for, and the size of your screen and the language of your browser. ' +
-    'It also records what you build — your letters, numbers and posters, module by module — so that they can be studied, ' +
+    'It also records what you compose — your letters, numbers and posters, module by module — so that they can be studied, ' +
     'and shown anonymously in the thesis, in exhibitions and on the Pragmatipo website. ' +
     'Text you type while drawing, such as poster names, is not recorded. ' +
     'You can ask for your data to be deleted at any time by sending your code to ' + EMAIL_CONTACTO + '; ' +
@@ -20462,7 +20462,7 @@ function passoCodigo(caixa) {
 function passoFormulario(caixa, grupo, par) {
     titulo(caixa, 'Before you start', par
         ? 'Starting as yourself, from the project you shared'
-        : 'A few questions for the research behind this tool');
+        : 'A few questions for the research behind this software');
 
     if (par) {
         caixa.appendChild(notaVerde('You worked here with someone else. ' +
@@ -20582,8 +20582,8 @@ function blocoDeAlcunhas(aoMudar) {
         return inp;
     }
     var a = campo(), b = campo();
-    var nota = elemento('div', { 'color': '#969696' });
-    el.appendChild(nota);
+    // A nota por baixo (para que serve a alcunha, e que não vai para a
+    // investigação) saiu a 30/Dez, a pedido do Ângelo.
 
     var dois = false;
     function modo(d) {
@@ -20592,9 +20592,6 @@ function blocoDeAlcunhas(aoMudar) {
         a.setAttribute('placeholder', d ? 'Answers first' : 'Nickname');
         b.setAttribute('placeholder', 'Answers second');
         estilo(b, { 'display': d ? 'block' : 'none' });
-        nota.textContent = d
-            ? 'So the tool can tell you apart. They stay on this computer and in your project file, and are not sent to the research.'
-            : 'So the tool can call you by it. It stays on this computer and in your project file, and is not sent to the research.';
     }
     modo(false);
 
@@ -21162,7 +21159,7 @@ var PASSOS_DA_VISITA = [
     { id: 'navegacao', onde: 'ferramenta', lados: ['baixo'], titulo: 'Top bar',
       texto: 'In the top bar, you can go back to the main website, go to your projects, open the User Guide and export the current project.' },
     { id: 'ferramentas', onde: 'ferramenta', lados: ['direita', 'baixo'], titulo: 'Toolbox',
-      texto: 'In the toolbox, you can choose between Letterpress and Free mode. You can also find the tools to select, erase, zoom, undo and rotate.' },
+      texto: 'In the toolbox, you can choose between letterpress and free mode. You can also find the tools to select, erase, zoom, undo and rotate.' },
     { id: 'modulos', onde: 'ferramenta', lados: ['direita', 'cima'], titulo: 'Module palette',
       texto: 'Choose a module and click in the frame to place it. You can see the modules in two ways, Fill or Dot.' },
     { id: 'letras', onde: 'ferramenta', lados: ['esquerda', 'baixo'], titulo: 'Right panel',
@@ -22319,7 +22316,7 @@ function mostrarProjectos(opcoes) {
         ? 'Demo: your projects are not saved or sent. To keep one, save it as a file.'
         : autosaveOK
         ? 'Projects stay in this browser, even if you refresh or close this tab.'
-        : 'This browser is not letting Pragmatipo save, and the latest changes are lost when you close this page. Save your projects as files.');
+        : 'This browser is not letting the software save, and the latest changes are lost when you close this page. Save your projects as files.');
     if (!autosaveOK && !MODO_DEMO) estilo(nota, { 'color': '#c00' });
     pe.appendChild(nota);
     ov.appendChild(pe);
@@ -24781,9 +24778,9 @@ function mostrarAgradecimento(caixa) {
     titulo(caixa, 'Thank you', 'That is more useful to the research than it looks');
 
     var p = document.createElement('div');
-    p.textContent = 'Your answers go into a doctoral study on modular letterpress type systems. ' +
+    p.textContent = 'Your answers go into a doctoral study on modular typographic systems. ' +
                     (podeRecolherDesenhos()
-                        ? 'What you built — your letters, numbers and posters — is kept with them under the code below, and is only ever shown anonymously.'
+                        ? 'What you composed — your letters, numbers and posters — is kept with them under the code below, and is only ever shown anonymously.'
                         : 'Nothing you drew has been sent anywhere — only the answers and a count of what you made.');
     estilo(p, { 'color': '#6e6e6e' });
     caixa.appendChild(p);

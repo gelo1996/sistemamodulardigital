@@ -270,7 +270,7 @@
             // passa a aviso e ocupa a largura toda.
             falhou: function () {
                 estilo(desenho, { 'display': 'none' });
-                frase.textContent = 'Pragmatipo could not load. Check your connection and reload the page.';
+                frase.textContent = 'The software could not load. Check your connection and reload the page.';
                 estilo(frase, { 'color': '#c00', 'white-space': 'normal', 'right': MARGEM + 'px', 'line-height': '1.3' });
             },
             fechar: function () {
