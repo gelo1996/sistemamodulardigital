@@ -9,7 +9,8 @@
 // Mostra um card por workshop, do mais recente para o mais antigo. Ao clicar
 // num card aparecem as fotografias desse workshop. A legenda aparece ao passar o
 // rato por cima da fotografia, e ao clicar ela abre à largura da página, com a
-// legenda por baixo e o menu do site à vista.
+// legenda por baixo e o menu do site à vista. Um vídeo aparece entre as
+// fotografias e passa sozinho, sem som e em repetição, enquanto está à vista.
 //
 // O que se lê e o que se vê vem do workshops.json, que é feito a partir das
 // pastas de workshops/ (ver README.md). Aqui só está a forma de o mostrar.
@@ -103,12 +104,13 @@
         '.campos { display: flex; flex-wrap: wrap; gap: 0.6em 2.5em; padding-top: 0.8em; }',
         '.texto { font-size: 1.25em; line-height: 1.35; max-width: 36em; padding-top: 1.2em; }',
         '.texto p + p { margin-top: 0.7em; }',
-        '.texto a, .campos a { text-decoration: underline; text-decoration-color: #00c800; }',
+        '.texto a, .campos a, .barra a { text-decoration: underline; text-decoration-color: #00c800; }',
         '.fotos { padding-top: 2em; }',
         '.linha { display: flex; align-items: flex-start; gap: ' + FOLGA_FOTOS + 'em; margin-bottom: ' + FOLGA_FOTOS + 'em; }',
         'figure { position: relative; min-width: 0; }',
         'figure button { display: block; width: 100%; background: #eeeeee; cursor: zoom-in; }',
         'figure img { width: 100%; height: auto; }',
+        'figure video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }',
         // A legenda só aparece com o rato em cima. Sem rato (telemóvel, tablet), lê-se ao abrir a fotografia.
         'figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 0.55em 0.7em 0.65em; background: ' + FUNDO_LEGENDA + ';',
         '             -webkit-backdrop-filter: blur(' + DESFOQUE + 'px); backdrop-filter: blur(' + DESFOQUE + 'px);',
@@ -125,7 +127,7 @@
         '.grande::backdrop { background: none; }',
         '.dentro { container-type: inline-size; box-sizing: border-box; display: flex; flex-direction: column; width: 100%; height: 100%; }',
         '.palco { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }',
-        '.palco img { flex: none; background-size: 100% 100%; cursor: pointer; }',
+        '.palco img, .palco video { flex: none; background-size: 100% 100%; object-fit: cover; cursor: pointer; }',
         '.barra { display: flex; align-items: flex-start; gap: 0 1em; padding: 0.8em 0; padding-bottom: max(1em, env(safe-area-inset-bottom)); }',
         '.barra p { flex: 1; min-width: 0; min-height: 2.5em; max-height: 6.25em; overflow-y: auto; overflow-wrap: break-word; }',
         '.botoes { flex: none; display: flex; align-items: center; margin: -0.55em -0.6em 0 0; }',
@@ -162,11 +164,16 @@
         return e;
     }
 
-    // Um texto das pastas, com os endereços (https://…) clicáveis.
+    // Um texto das pastas, com os endereços (https://…) clicáveis. No site leem-se sem o https:// nem a barra do fim.
+    var ENDERECO = /(https?:\/\/[^\s<>"»)]+[^\s<>"»).,;:!?])/;
+    function curto(endereco) { return endereco.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''); }
+    function semLinks(texto) {                          // o mesmo texto, onde não se pode clicar num endereço
+        return (texto || '').split(ENDERECO).map(function (parte, i) { return i % 2 ? curto(parte) : parte; }).join('');
+    }
     function escrever(texto, pai) {
-        texto.split(/(https?:\/\/[^\s<>"»)]+[^\s<>"»).,;:!?])/).forEach(function (parte, i) {
+        texto.split(ENDERECO).forEach(function (parte, i) {
             if (i % 2 === 0) { pai.appendChild(document.createTextNode(parte)); return; }
-            var a = novo('a', '', pai, parte.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''));
+            var a = novo('a', '', pai, curto(parte));
             a.href = parte;
             a.target = '_blank';
             a.rel = 'noopener';
@@ -180,13 +187,35 @@
 
     function porImagem(img, foto, sizes) {
         var t = foto.tamanhos, maior = t[t.length - 1];
-        img.alt = foto.legenda || '';
+        img.alt = semLinks(foto.legenda);
         img.draggable = false;
         img.width = maior[1];
         img.height = maior[2];
         if (sizes) img.sizes = sizes;                   // antes do srcset: o browser escolhe logo o tamanho certo
         if (t.length > 1) img.srcset = t.map(function (x) { return BASE + x[0] + ' ' + x[1] + 'w'; }).join(', ');
         img.src = BASE + t[Math.min(1, t.length - 1)][0];
+    }
+
+    // Num vídeo, tamanhos é a primeira imagem dele, e video as cópias em MP4, da mais leve para a melhor. Passa por cima dessa
+    // imagem, sem som e em repetição, como um GIF. Enquanto não chega, ou se o browser não o deixar passar, fica a imagem.
+    var SEM_MOVIMENTO = window.matchMedia('(prefers-reduced-motion: reduce)');     // quem pediu isto ao computador ou ao telemóvel
+
+    function porVideo(pai, copia) {
+        var v = novo('video', '', pai);
+        v.defaultMuted = v.muted = v.loop = v.playsInline = v.disablePictureInPicture = v.disableRemotePlayback = true;
+        v.preload = 'none';
+        v.src = BASE + copia[0];
+        return v;
+    }
+    // senao: o que fazer se o browser só o deixar passar quando a pessoa mandar (um iPhone em modo de poupança de energia, por exemplo).
+    function passar(v, senao) {
+        var comecou = v.play();
+        if (comecou) comecou.catch(function (e) { if (senao && e.name === 'NotAllowedError') senao(); });
+    }
+    function largar(v) {                                // sem isto, continuava a descarregar depois de sair da página
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
     }
 
     // Parte as fotografias em linhas que enchem a largura toda, com a altura o mais perto possível da pedida.
@@ -218,11 +247,11 @@
         // Em cima de uma fotografia não abre o menu do botão direito, que é onde está o «Guardar imagem». Isto e não as
         // deixar arrastar dificulta a cópia, mas não a impede: uma captura de ecrã, por exemplo, faz-se sempre.
         raiz.addEventListener('contextmenu', function (e) {
-            if (e.target.closest('figure, .capa, .palco img')) e.preventDefault();
+            if (e.target.closest('figure, .capa, .palco img, .palco video')) e.preventDefault();
         });
         var corpo = novo('div', 'galeria', raiz);
         corpo.lang = 'en';
-        var g = { el: el, raiz: raiz, corpo: corpo, dados: [], aberto: null, rolamento: 0, grande: null };
+        var g = { el: el, raiz: raiz, corpo: corpo, dados: [], aberto: null, rolamento: 0, grande: null, videos: null };
         g.regua = new ResizeObserver(function () {
             corpo.classList.toggle('movel', document.body.classList.contains('mobile'));       // o Cargo marca assim o telemóvel e o tablet
             if (g.arrumar) g.arrumar();
@@ -262,6 +291,8 @@
 
     function mostrar(g, w, aChegar) {
         fecharGrande(g);
+        if (g.videos) g.videos(false);
+        g.videos = null;
         g.aberto = w;
         g.arrumar = null;
         g.corpo.textContent = '';
@@ -331,20 +362,29 @@
             w.texto.forEach(function (t) { escrever(t, novo('p', '', texto)); });
         }
 
-        var fotos = novo('div', 'fotos', g.corpo);
+        var fotos = novo('div', 'fotos', g.corpo), videos = [];
         var figuras = w.fotos.map(function (foto, i) {
             var figura = novo('figure');
             figura.tabIndex = -1;                       // para o foco poder ficar aqui: ver fechar()
             var botao = novo('button', '', figura);
             botao.type = 'button';
-            botao.setAttribute('aria-label', 'Open image ' + (i + 1) + ' of ' + w.fotos.length);
+            botao.setAttribute('aria-label', (foto.video ? 'Open video ' : 'Open image ') + (i + 1) + ' of ' + w.fotos.length);
             var img = novo('img', '', botao);
             img.loading = 'lazy';
             img.decoding = 'async';
-            if (foto.legenda) novo('figcaption', '', figura, foto.legenda);
+            if (foto.video) videos.push(porVideo(botao, foto.video[0]));
+            if (foto.legenda) novo('figcaption', '', figura, semLinks(foto.legenda));
             botao.addEventListener('click', function (e) { abrirGrande(g, w, i, !e.detail); });
             return { el: figura, img: img, foto: foto, posta: false };
         });
+        // Um vídeo só passa enquanto se vê: para ao sair da vista e quando há uma fotografia em grande por cima.
+        var aVista = new IntersectionObserver(function (todos) {
+            todos.forEach(function (x) { if (x.isIntersecting && !SEM_MOVIMENTO.matches) passar(x.target); else x.target.pause(); });
+        });
+        g.videos = function (passam) {
+            videos.forEach(function (v) { if (passam) aVista.observe(v); else { aVista.unobserve(v); v.pause(); } });
+        };
+        g.videos(true);
 
         var razoes = w.fotos.map(razao), feito = '';
         g.arrumar = function () {
@@ -393,7 +433,7 @@
     // Ocupa a coluna da galeria, do cimo ao fundo da janela. O resto do site (no Cargo, o menu) fica à vista e a funcionar.
     // comTeclado: foi aberta com a tecla Enter ou com o espaço, e não com o rato nem com o dedo.
     function abrirGrande(g, w, i, comTeclado) {
-        var varias = w.fotos.length > 1, conta = null, img = null, dedo = null, passou = -1000, aberta = true;
+        var varias = w.fotos.length > 1, conta = null, img = null, dedo = null, passou = -1000, aberta = true;     // img pode ser um vídeo
         // A página onde a galeria está: a primeira caixa com cor de fundo (no Cargo, a que fica à direita do menu).
         var folha = subir(g.el, function (e, estilo) { return !/^(transparent|rgba)|\//.test(estilo.backgroundColor); });
         // Um popover fica por cima da página sem prender o resto. Num browser que não o tenha, uma janela <dialog>.
@@ -436,7 +476,7 @@
         }
         // A largura a que uma fotografia cabe inteira na coluna. Uma fotografia pequena não se estica; um SVG sim.
         function largura(foto) {
-            var maior = foto.tamanhos[foto.tamanhos.length - 1];
+            var copias = foto.video || foto.tamanhos, maior = copias[copias.length - 1];
             return Math.round(Math.min(palco.clientWidth, palco.clientHeight * razao(foto),
                 /\.svg$/.test(maior[0]) ? Infinity : maior[1]));
         }
@@ -446,18 +486,29 @@
             img.style.width = l + 'px';
             img.style.height = Math.round(l / razao(foto)) + 'px';
         }
+        // A cópia mais leve que chega para os píxeis deste ecrã. Se o vídeo não puder passar sozinho, tem os botões do browser.
+        function porVideoGrande(foto) {
+            var precisa = 0.8 * largura(foto) * (window.devicePixelRatio || 1), copias = foto.video;
+            var v = porVideo(palco, copias.filter(function (x) { return x[1] >= precisa; })[0] || copias[copias.length - 1]);
+            v.setAttribute('aria-label', semLinks(foto.legenda));
+            v.poster = BASE + foto.tamanhos[foto.tamanhos.length - 1][0];
+            if (SEM_MOVIMENTO.matches) v.controls = true; else passar(v, function () { v.controls = true; });
+            return v;
+        }
         function por() {
             var foto = w.fotos[i];
-            legenda.textContent = foto.legenda || '';
+            if (img && img.pause) largar(img);
+            legenda.textContent = '';
+            escrever(foto.legenda || '', legenda);
             legenda.scrollTop = 0;
             if (conta) conta.textContent = (i + 1) + ' / ' + w.fotos.length;
             palco.textContent = '';
-            img = novo('img', '', palco);
+            img = foto.video ? porVideoGrande(foto) : novo('img', '', palco);
             img.style.backgroundImage = 'url("' + BASE + foto.tamanhos[0][0] + '")';    // a pequena, enquanto a grande não chega
-            porImagem(img, foto, largura(foto) + 'px');
+            if (!foto.video) porImagem(img, foto, largura(foto) + 'px');
             caber();
             if (!varias) return;
-            img.addEventListener('click', function (e) { if (e.timeStamp - passou > 500) ir(1); });
+            img.addEventListener('click', function (e) { if (!e.target.controls && e.timeStamp - passou > 500) ir(1); });
             [1, -1].forEach(function (k) {                                              // as vizinhas ficam prontas
                 var vizinha = w.fotos[(i + k + w.fotos.length) % w.fotos.length];
                 porImagem(new Image(), vizinha, largura(vizinha) + 'px');
@@ -475,9 +526,11 @@
             window.removeEventListener('keydown', teclas, true);
             document.removeEventListener('click', clique, true);
             regua.disconnect();
+            if (img.pause) largar(img);
             d.remove();
             g.corpo.inert = false;
             g.grande = null;
+            if (g.videos) g.videos(true);
             if (history.state && history.state.pragmatipoFoto) {
                 if (porFora) history.replaceState({ pragmatipoWorkshop: w.id }, '', location.href); else history.back();
             }
@@ -501,7 +554,7 @@
             e.stopPropagation();
             if (e.key === 'Escape') fechar();
             else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') ir(e.key === 'ArrowRight' ? 1 : -1);
-            else if (e.key === ' ' && e.composedPath()[0].tagName === 'BUTTON') return;     // o espaço carrega no botão
+            else if (e.key === ' ' && /^(BUTTON|VIDEO)$/.test(e.composedPath()[0].tagName)) return;     // o espaço carrega no botão
             else if (!/^( |ArrowUp|ArrowDown|PageUp|PageDown|Home|End)$/.test(e.key)) return;
             e.preventDefault();                         // a página por trás fica quieta
         }
@@ -533,6 +586,7 @@
         var regua = new ResizeObserver(function () { colocar(); caber(); });
         g.grande = fechar;
         g.corpo.inert = true;                           // a grelha, que fica por trás, não apanha o teclado
+        g.videos(false);
         if (solta) { d.popover = 'manual'; d.showPopover(); } else d.showModal();
         colocar();
         por();
@@ -629,6 +683,7 @@
         vivas = vivas.filter(function (g) {
             if (g.el.isConnected) return true;
             fecharGrande(g, true);
+            if (g.videos) g.videos(false);
             g.regua.disconnect();
             g.el.__pragmatipoGaleria = false;           // se voltar à página, monta-se de novo
             return false;
