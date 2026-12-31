@@ -34,7 +34,11 @@
     var TEMPO = 700;            // ms: quanto dura cada combinação de camadas
     var TEMPOS_A_PRETO = 3;     // quantas vezes esse tempo fica a letra a preto
     var TEMPOS_A_CORES = 3;     // e com as cores todas
-    var ONDA = 175;             // ms: cada letra muda um pouco depois da anterior (0 = mudam todas ao mesmo tempo)
+    // Em que tempo do ciclo começa cada letra, para não andarem todas a par. Com cinco camadas, o ciclo tem 31 tempos: do 0 ao 2 a
+    // letra está a preto, do 3 ao 5 com as cores todas, do 6 ao 15 com duas camadas, do 16 ao 25 com três e do 26 ao 30 com quatro.
+    // A 1.ª letra começa com as cores todas, a 2.ª com duas camadas, a 3.ª a preto e a 4.ª com três; da 5.ª em diante repete-se a
+    // ordem, cinco tempos mais à frente. As casas decimais fazem com que não mudem todas no mesmo instante.
+    var COMECOS = [3, 13.5, 0.25, 22.75];
 
     var TINTA = 'rgba(0, 0, 0, 0.85)';      // as cores do site
     var VERDE = 'rgb(0, 200, 0)';
@@ -317,12 +321,14 @@
     function escolher(g, folha) {
         g.botoes.forEach(function (b) { b.el.setAttribute('aria-pressed', b.folha === folha); });
         var ordem = 0;
+        g.inicio = performance.now();
         g.letras.forEach(function (l) {
             l.el.hidden = !!folha && l.folha !== folha;
             if (l.el.hidden || !l.passos) return;
-            l.atraso = ONDA * (ordem++ % COLUNAS);      // a onda, da esquerda para a direita
+            var n = ordem++;                            // recomeçam, cada uma no seu ponto do ciclo
+            l.atraso = -TEMPO * (COMECOS[n % COMECOS.length] + 5 * Math.floor(n / COMECOS.length));
+            if (!l.parada) acertar(g, l, g.inicio);
         });
-        g.inicio = performance.now();                   // começam outra vez a preto
         bater(g);
     }
 
@@ -391,16 +397,21 @@
         });
     }
 
-    // O relógio: põe cada letra no passo em que deve estar e marca a hora da próxima mudança.
+    // Põe a letra no passo em que deve estar a esta hora e diz quanto falta para o seguinte.
+    function acertar(g, l, agora) {
+        var tempo = agora - g.inicio - l.atraso, passo = Math.floor(tempo / TEMPO) % l.passos.length;
+        if (passo !== l.passo) por(l, l.passos[l.passo = passo]);
+        return TEMPO - tempo % TEMPO;
+    }
+
+    // O relógio: acerta as letras que estão à vista e marca a hora da próxima mudança.
     function bater(g) {
         clearTimeout(g.relogio);
         if (document.hidden || !g.el.isConnected) return;
         var agora = performance.now(), falta = Infinity;
         g.letras.forEach(function (l) {
             if (!l.passos || l.parada || !l.aVista || l.el.hidden) return;
-            var tempo = Math.max(0, agora - g.inicio - l.atraso), passo = Math.floor(tempo / TEMPO) % l.passos.length;
-            if (passo !== l.passo) por(l, l.passos[l.passo = passo]);
-            falta = Math.min(falta, TEMPO - tempo % TEMPO);
+            falta = Math.min(falta, acertar(g, l, agora));
         });
         if (falta < Infinity) g.relogio = setTimeout(function () { bater(g); }, falta + 1);
     }
