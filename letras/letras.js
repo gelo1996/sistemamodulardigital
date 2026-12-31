@@ -8,9 +8,10 @@
 //
 // Mostra as letras e os números desenhados no Pragmatipo, cada um na sua
 // frame (F1, F2 ou F3), todos à mesma escala: um módulo tem sempre o mesmo
-// tamanho. Em cima filtra-se por frame. Uma letra desenhada em camadas passa,
-// em ciclo, do preto às cores todas e daí às combinações de camadas que se
-// podem escolher. Um clique na letra para o ciclo, e outro fá-lo continuar.
+// tamanho. Vêm por ordem alfabética, e em cima filtra-se por frame. Uma letra
+// desenhada em camadas passa, em ciclo, do preto às cores todas e daí às
+// combinações de camadas que se podem escolher. Um clique abre-a em grande, como
+// as fotografias na galeria dos workshops, e aí pode parar-se o ciclo.
 //
 // As letras vêm do letras.json e são desenhadas aqui, sem imagens nem vídeos.
 // Cada uma leva o nome (letra), a frame (folha), as tintas das camadas, pela
@@ -208,6 +209,7 @@
         'button { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; font: inherit; color: inherit; text-align: inherit;',
         '         cursor: pointer; -webkit-appearance: none; appearance: none; -webkit-tap-highlight-color: transparent; }',
         'button:focus-visible { outline: 2px solid ' + TINTA + '; outline-offset: 3px; }',
+        'li:focus, .dentro:focus { outline: none; }',
 
         // O filtro
         '.filtro { display: flex; flex-wrap: wrap; gap: 0 0.4em; margin: 0 -0.4em; padding: 0.6em 0; }',
@@ -221,20 +223,40 @@
         '          display: flex; flex-wrap: wrap; align-items: flex-end; gap: ' + FOLGA + 'em; }',
         'li { width: calc(var(--u) * var(--w)); }',
         'li[hidden] { display: none; }',
-        '.frame { position: relative; display: block; width: 100%; background: ' + FUNDO + '; }',
+        '.frame { position: relative; display: block; width: 100%; background: ' + FUNDO + '; user-select: none; -webkit-user-select: none; }',
         '.frame svg { display: block; width: 100%; height: auto; }',
         // O nome da frame, em cima à esquerda.
         '.nome { position: absolute; top: 0; left: 0; padding: max(calc(var(--u) * 1.4), 0.4em); font-size: 0.8em; line-height: 1; }',
-        'button.frame[aria-pressed="true"] { outline: 1px solid ' + VERDE + '; }',
+        'button.frame { cursor: zoom-in; }',
         '@media (hover: hover) { button.frame:hover { outline: 1px solid ' + VERDE + '; } }',
         'button.frame:focus-visible { outline: 2px solid ' + TINTA + '; }',
         '.cores { isolation: isolate; }',                   // à parte do cinzento da frame, para as tintas não escurecerem
-        '.cores path { mix-blend-mode: multiply; }'
+        '.cores path { mix-blend-mode: multiply; }',
+
+        // Uma letra em grande, com o aspeto e a letra pequena das fotografias na galeria dos workshops: por cima da coluna da galeria,
+        // com a cor da página. A posição é dada no colocar(), e a escala no caber().
+        '.grande { position: fixed; inset: 0 auto auto 0; height: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;',
+        '          color: ' + TINTA + '; font-weight: 400; line-height: 1.25; overflow: hidden; touch-action: manipulation; }',
+        '.grande::backdrop { background: none; }',
+        '.dentro { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; height: 100%; }',
+        '.palco { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }',
+        '.palco .frame { flex: none; width: calc(var(--u) * var(--w)); cursor: pointer; }',
+        '.barra { display: flex; justify-content: flex-end; align-items: center; font-size: 1rem; padding: 0.25em 0; padding-bottom: max(1em, env(safe-area-inset-bottom));',
+        '         margin-right: -0.6em; }',
+        '.barra span { min-width: 4em; text-align: center; font-variant-numeric: tabular-nums; }',
+        '.barra button { display: grid; place-items: center; width: 2.4em; height: 2.4em; min-width: 40px; min-height: 40px; }',
+        '.barra svg { width: 1.3em; height: 1.3em; fill: none; stroke: currentColor; stroke-width: 2; }'
     ];
     for (var n = COLUNAS; n > 2; n--) {                     // onde não cabem n frames F3 por linha, passam a n - 1
         ESTILOS.push('@container letras (max-width: ' + (n * LARGURA + (n - 1) * 16 - 1) + 'px) { .letras { --n: ' + (n - 1) + '; } }');
     }
     ESTILOS = ESTILOS.join('\n');
+
+    var SETA_ESQUERDA = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12H4M11 5l-7 7 7 7"/></svg>';
+    var SETA_DIREITA = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17M13 5l7 7-7 7"/></svg>';
+    var CRUZ = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>';
+    var PAUSA = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>';
+    var ANDAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l12-7z"/></svg>';
 
     function porEstilos(raiz) {
         try {
@@ -269,9 +291,12 @@
         var raiz = el.shadowRoot || el.attachShadow({ mode: 'open' });
         raiz.textContent = '';
         porEstilos(raiz);
+        raiz.addEventListener('contextmenu', function (e) { e.preventDefault(); });         // sem o menu do botão direito
         var corpo = novo('div', 'galeria', raiz);
         corpo.lang = 'en';
-        var g = { el: el, letras: [], inicio: 0, relogio: 0 };
+        // aberta: a letra que está em grande. grande: a função que a fecha.
+        var g = { el: el, raiz: raiz, corpo: corpo, letras: [], inicio: 0, relogio: 0, aberta: null, grande: null };
+        if (history.state && history.state.pragmatipoLetra) history.replaceState(null, '', location.href);     // recarregou-se com uma aberta
         // Uma letra só anda enquanto se vê.
         g.olho = new IntersectionObserver(function (todas) {
             todas.forEach(function (x) { x.target.__letra.aVista = x.isIntersecting; });
@@ -280,6 +305,7 @@
         vivas.push(g);
 
         carregar().then(function (letras) {
+            letras = letras.slice().sort(porOrdem);
             fazerFiltro(g, letras, corpo);
             var lista = novo('ul', 'letras', corpo);
             lista.setAttribute('role', 'list');
@@ -301,6 +327,11 @@
             pedido.catch(function () { pedido = null; });       // da próxima vez, tenta de novo
         }
         return pedido;
+    }
+
+    // Por ordem alfabética, com os números no fim. A mesma letra em várias frames fica pela ordem do letras.json.
+    function porOrdem(a, b) {
+        return /^\d/.test(a.letra) - /^\d/.test(b.letra) || a.letra.localeCompare(b.letra, 'pt');
     }
 
     // --- O FILTRO ----------------------------------------------------
@@ -326,7 +357,8 @@
             l.el.hidden = !!folha && l.folha !== folha;
             if (l.el.hidden || !l.passos) return;
             var n = ordem++;                            // recomeçam, cada uma no seu ponto do ciclo
-            l.atraso = -TEMPO * (COMECOS[n % COMECOS.length] + 5 * Math.floor(n / COMECOS.length));
+            l.ritmo = -TEMPO * (COMECOS[n % COMECOS.length] + 5 * Math.floor(n / COMECOS.length));
+            aoRitmo(l);
             if (!l.parada) acertar(g, l, g.inicio);
         });
         bater(g);
@@ -336,86 +368,257 @@
     function fazerLetra(g, dados, lista) {
         var medidas = FRAMES[dados.folha], tintas = dados.tintas || [];
         var li = novo('li', '', lista);
+        li.tabIndex = -1;                               // para o foco poder ficar aqui: ver fechar()
         li.style.setProperty('--w', medidas[0]);
-        var l = { el: li, folha: dados.folha, passos: null, passo: -1, atraso: 0, parada: false, aVista: false };
+        var nome = dados.letra + ', drawn in ' + dados.folha + (tintas.length ? ' with ' + tintas.length + ' layers' : '');
+        // desenhos: o da página e, enquanto a letra está aberta, o que se vê em grande.
+        var l = { el: li, nome: nome, folha: dados.folha, desenhos: [], passos: null, passo: -1, ritmo: 0, atraso: 0, parada: false, aVista: false };
 
-        var frame = novo(tintas.length ? 'button' : 'div', 'frame', li);
+        var frame = novo('button', 'frame', li);
+        frame.type = 'button';
+        frame.setAttribute('aria-label', 'Open ' + nome);
+        frame.addEventListener('click', function (e) { abrirGrande(g, l, !e.detail); });
         var desenho = svg('svg', { viewBox: '0 0 ' + medidas.join(' '), 'aria-hidden': 'true' }, frame);
         var modulos = dados.modulos.map(noSitio);
         var letra = svg('g', { transform: 'translate(' + aoCentro(modulos, medidas) + ')' }, desenho);
         novo('span', 'nome', frame, dados.folha);
 
-        l.preto = svg('path', { d: umSo(modulos), fill: PRETO }, letra);
-        var nome = dados.letra + ', drawn in ' + dados.folha;
-        if (!tintas.length) {
-            frame.setAttribute('role', 'img');
-            frame.setAttribute('aria-label', nome);
-            return l;
-        }
+        svg('path', { class: 'preto', d: umSo(modulos), fill: PRETO }, letra);
+        if (!tintas.length) return l;                   // fica a preto
 
-        l.cores = svg('g', { class: 'cores' }, letra);
-        l.camadas = tintas.map(function (tinta, i) {
-            var grupo = svg('g', { fill: TINTAS[tinta] || tinta }, l.cores);
+        var cores = svg('g', { class: 'cores' }, letra);
+        tintas.forEach(function (tinta, i) {
+            var grupo = svg('g', { fill: TINTAS[tinta] || tinta }, cores);
             manchas(dados.modulos.filter(function (m) { return (m[4] || 1) === i + 1; })).forEach(function (d) { svg('path', { d: d }, grupo); });
-            return grupo;
         });
+        l.desenhos.push(desenho);
 
         // O ciclo: um passo por tempo. 0 = a preto; uma lista = as camadas à vista.
         var todas = tintas.map(function (_, i) { return i + 1; });
         l.passos = repetir(0, TEMPOS_A_PRETO).concat(repetir(todas, TEMPOS_A_CORES), combinacoes(tintas.length));
-
-        frame.type = 'button';
-        function parar(sim) {
-            l.parada = sim;
-            frame.setAttribute('aria-pressed', sim);
-            frame.setAttribute('aria-label', nome + ' with ' + tintas.length + ' layers. Pause');
-        }
-        parar(false);
-        frame.addEventListener('click', function () {
-            var agora = performance.now();
-            // Ao continuar, segue de onde estava.
-            if (l.parada) l.atraso = agora - g.inicio - l.passo * TEMPO;
-            parar(!l.parada);
-            bater(g);
-        });
-        if (SEM_MOVIMENTO.matches) {                    // fica parada, com as cores todas; um clique põe-na a andar
-            l.passo = TEMPOS_A_PRETO;
-            parar(true);
-        }
-        por(l, l.passos[Math.max(0, l.passo)]);
         li.__letra = l;
         g.olho.observe(li);
         return l;
     }
 
-    // Mostra um passo do ciclo.
-    function por(l, camadas) {
-        l.preto.style.display = camadas ? 'none' : '';
-        l.cores.style.display = camadas ? '' : 'none';
-        l.camadas.forEach(function (grupo, i) {
-            grupo.style.display = camadas && camadas.indexOf(i + 1) !== -1 ? '' : 'none';
+    // O ritmo normal de uma letra. Quem pediu menos movimento ao computador ou ao telemóvel vê-a parada, com as cores todas.
+    function aoRitmo(l) {
+        l.atraso = l.ritmo;
+        l.parada = SEM_MOVIMENTO.matches;
+        if (!l.parada) return;
+        l.passo = TEMPOS_A_PRETO;
+        por(l);
+    }
+
+    // Mostra o passo do ciclo em que a letra vai.
+    function por(l) {
+        var camadas = l.passos[l.passo];
+        l.desenhos.forEach(function (desenho) {
+            var cores = desenho.querySelector('.cores');
+            desenho.querySelector('.preto').style.display = camadas ? 'none' : '';
+            cores.style.display = camadas ? '' : 'none';
+            [].forEach.call(cores.childNodes, function (grupo, i) {
+                grupo.style.display = camadas && camadas.indexOf(i + 1) !== -1 ? '' : 'none';
+            });
         });
     }
 
     // Põe a letra no passo em que deve estar a esta hora e diz quanto falta para o seguinte.
     function acertar(g, l, agora) {
         var tempo = agora - g.inicio - l.atraso, passo = Math.floor(tempo / TEMPO) % l.passos.length;
-        if (passo !== l.passo) por(l, l.passos[l.passo = passo]);
+        if (passo !== l.passo) { l.passo = passo; por(l); }
         return TEMPO - tempo % TEMPO;
     }
 
-    // O relógio: acerta as letras que estão à vista e marca a hora da próxima mudança.
+    // O relógio: acerta as letras que estão à vista, ou só a que está em grande, e marca a hora da próxima mudança.
     function bater(g) {
         clearTimeout(g.relogio);
         if (document.hidden || !g.el.isConnected) return;
         var agora = performance.now(), falta = Infinity;
         g.letras.forEach(function (l) {
-            if (!l.passos || l.parada || !l.aVista || l.el.hidden) return;
+            if (!l.passos || l.parada || l.el.hidden || !(g.aberta ? l === g.aberta : l.aVista)) return;
             falta = Math.min(falta, acertar(g, l, agora));
         });
         if (falta < Infinity) g.relogio = setTimeout(function () { bater(g); }, falta + 1);
     }
     document.addEventListener('visibilitychange', function () { vivas.forEach(bater); });
+
+    // --- UMA LETRA EM GRANDE -----------------------------------------
+    // Como uma fotografia na galeria dos workshops: ocupa a coluna da galeria, do cimo ao fundo da janela, com o resto do site (no
+    // Cargo, o menu) à vista e a funcionar. Um clique na letra, as setas ou o dedo passam à seguinte, e no branco à volta fecha.
+    // comTeclado: foi aberta com a tecla Enter ou com o espaço, e não com o rato nem com o dedo.
+    function abrirGrande(g, l, comTeclado) {
+        var letras = g.letras.filter(function (x) { return !x.el.hidden; });            // as que o filtro mostra
+        var conta = null, dedo = null, passou = -1000, estaAberta = true, antes = history.state;
+        // A página onde a galeria está: a primeira caixa com cor de fundo (no Cargo, a que fica à direita do menu).
+        var folha = subir(g.el, function (e, estilo) { return !/^(transparent|rgba)|\//.test(estilo.backgroundColor); });
+        // Um popover fica por cima da página sem prender o resto. Num browser que não o tenha, uma janela <dialog>.
+        var solta = !!HTMLElement.prototype.showPopover;
+        var d = novo(solta ? 'div' : 'dialog', 'grande', g.raiz);
+        d.lang = 'en';
+        d.setAttribute('role', 'dialog');
+        d.setAttribute('aria-label', 'Letters');
+        d.style.background = folha ? getComputedStyle(folha).backgroundColor : '#ffffff';
+        var dentro = novo('div', 'dentro', d);
+        dentro.tabIndex = -1;                           // para as setas do teclado funcionarem logo
+        var palco = novo('div', 'palco', dentro);
+        palco.setAttribute('aria-live', 'polite');
+        var barra = novo('div', 'barra', dentro);
+        var pausa = botao('', '', function () { parar(!l.parada); });
+        if (letras.length > 1) {
+            botao(SETA_ESQUERDA, 'Previous letter', function () { ir(-1); });
+            conta = novo('span', '', barra);
+            botao(SETA_DIREITA, 'Next letter', function () { ir(1); });
+        }
+        botao(CRUZ, 'Close', function () { fechar(); });
+
+        function botao(desenho, nome, acao) {
+            var b = novo('button', '', barra);
+            b.type = 'button';
+            b.innerHTML = desenho;
+            b.setAttribute('aria-label', nome);
+            b.addEventListener('click', acao);
+            return b;
+        }
+        // Por cima da coluna e das margens dela, sem sair da página.
+        function colocar() {
+            var c = g.corpo.getBoundingClientRect(), margem = parseFloat(getComputedStyle(g.corpo).fontSize);
+            var f = folha || document.documentElement, p = f.getBoundingClientRect();
+            var esquerda = Math.min(c.left, Math.max(c.left - margem, p.left + f.clientLeft));
+            var direita = Math.max(c.right, Math.min(c.right + margem, p.right));
+            d.style.left = esquerda + 'px';
+            d.style.width = direita - esquerda + 'px';
+            dentro.style.padding = [c.left - esquerda, direita - c.right, 0, c.left - esquerda].join('px ') + 'px';
+        }
+        // A escala é a mesma para todas, como na página: cabe uma frame F3 inteira.
+        function caber() {
+            palco.style.setProperty('--u', Math.min(palco.clientWidth / FRAMES.F3[0], palco.clientHeight / FRAMES.F3[1]) + 'px');
+        }
+        // Uma cópia do que está na página, que segue no mesmo ponto do ciclo.
+        function mostrar() {
+            if (l.passos && !l.parada) acertar(g, l, performance.now());                // fora da vista, a da página fica atrasada
+            palco.textContent = '';
+            var frame = novo('div', 'frame', palco);
+            frame.setAttribute('role', 'img');
+            frame.setAttribute('aria-label', l.nome);
+            frame.style.setProperty('--w', FRAMES[l.folha][0]);
+            [].forEach.call(l.el.firstChild.childNodes, function (parte) { frame.appendChild(parte.cloneNode(true)); });
+            frame.addEventListener('click', function (e) { if (e.timeStamp - passou > 500) ir(1); });
+            if (l.passos) l.desenhos.push(frame.firstChild);
+            if (conta) conta.textContent = (letras.indexOf(l) + 1) + ' / ' + letras.length;
+            pausa.style.visibility = l.passos ? '' : 'hidden';
+            g.aberta = l;
+            parar(l.parada);
+        }
+        function parar(sim) {
+            if (l.parada && !sim) l.atraso = performance.now() - g.inicio - l.passo * TEMPO;       // segue de onde estava
+            l.parada = sim;
+            pausa.innerHTML = sim ? ANDAR : PAUSA;
+            pausa.setAttribute('aria-label', sim ? 'Play' : 'Pause');
+            bater(g);
+        }
+        function largar() {                             // a pausa só vale em grande: na página, a letra volta ao seu ritmo
+            g.aberta = null;
+            if (!l.passos) return;
+            l.desenhos.pop();
+            aoRitmo(l);
+        }
+        function ir(k) {
+            if (letras.length < 2) return;
+            largar();
+            l = letras[(letras.indexOf(l) + k + letras.length) % letras.length];
+            mostrar();
+        }
+        // porFora: fechou-se por um clique no resto do site, que segue o seu caminho (por exemplo, para outra página).
+        function fechar(porFora) {
+            if (!estaAberta) return;
+            estaAberta = false;
+            window.removeEventListener('keydown', teclas, true);
+            document.removeEventListener('click', clique, true);
+            regua.disconnect();
+            largar();
+            d.remove();
+            g.corpo.inert = false;
+            g.grande = null;
+            bater(g);
+            if (history.state && history.state.pragmatipoLetra) {
+                if (porFora) history.replaceState(antes, '', location.href); else history.back();
+            }
+            // Quem anda pelo teclado volta à letra, com a linha preta que diz onde está. A quem a abriu com o rato ou com o dedo, a
+            // linha não diz nada: o foco fica à volta dela, sem se ver, e a tecla Tab segue dali.
+            if (!porFora) (comTeclado ? l.el.firstChild : l.el).focus({ preventScroll: true });
+            l.el.scrollIntoView({ block: 'nearest' });
+        }
+        function clique(e) {
+            var onde = e.composedPath();
+            if (onde.indexOf(d) >= 0 && onde[0] !== d) return;
+            // O nome desta página, no menu do site, volta às letras. Sem isto, o Cargo fechava a página.
+            var a = onde.filter(function (n) { return n.tagName === 'A'; })[0], pagina = g.el.closest('.page');
+            var marca = pagina && pagina.querySelector('a[id]');
+            var esta = !!a && !!marca && a.pathname.replace(/^\/|\/$/g, '') === marca.id && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
+            if (esta) { e.preventDefault(); e.stopPropagation(); }
+            fechar(!esta);
+        }
+        function ampliada() { return window.visualViewport && window.visualViewport.scale > 1.05; }
+
+        // As teclas são apanhadas antes de chegarem ao Cargo, que usa ← e → para mudar de página e Esc para a fechar.
+        function teclas(e) {
+            if (e.metaKey || e.ctrlKey || e.altKey) return;
+            e.stopPropagation();
+            if (e.key === 'Escape') fechar();
+            else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') ir(e.key === 'ArrowRight' ? 1 : -1);
+            else if (e.key === ' ' && e.composedPath()[0].tagName === 'BUTTON') return;             // o espaço carrega no botão
+            else if (e.key === ' ') { if (l.passos && !e.repeat) parar(!l.parada); }
+            else if (!/^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End)$/.test(e.key)) return;
+            e.preventDefault();                         // a página por trás fica quieta
+        }
+        function parado(e) {                            // idem, com a roda e com o dedo (dois dedos ampliam)
+            if (e.ctrlKey || ampliada() || (e.touches && e.touches.length > 1)) return;
+            e.preventDefault();
+        }
+        window.addEventListener('keydown', teclas, true);
+        d.addEventListener('wheel', parado, { passive: false });
+        d.addEventListener('touchmove', parado, { passive: false });
+        palco.addEventListener('touchstart', function (e) {
+            dedo = e.touches.length === 1 && !ampliada() ? [e.touches[0].clientX, e.touches[0].clientY] : null;
+        }, { passive: true });
+        palco.addEventListener('touchend', function (e) {
+            if (!dedo) return;
+            var dx = e.changedTouches[0].clientX - dedo[0], dy = e.changedTouches[0].clientY - dedo[1];
+            dedo = null;
+            if (Math.abs(dx) < 40 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+            passou = e.timeStamp;                       // alguns browsers ainda mandam um clique a seguir: não conta
+            ir(dx < 0 ? 1 : -1);
+        });
+        dentro.addEventListener('click', function (e) {             // no branco à volta
+            if ((e.target === palco || e.target === dentro) && e.timeStamp - passou > 500) fechar();
+        });
+        document.addEventListener('click', clique, true);
+
+        var regua = new ResizeObserver(function () { colocar(); caber(); });
+        g.grande = fechar;
+        g.corpo.inert = true;                           // as letras, que ficam por trás, não apanham o teclado
+        if (solta) { d.popover = 'manual'; d.showPopover(); } else d.showModal();
+        colocar();
+        caber();
+        mostrar();
+        regua.observe(palco);
+        regua.observe(g.corpo);
+        dentro.focus();
+        // Uma entrada no histórico, para o gesto de voltar do telemóvel fechar só a letra.
+        history.pushState({ pragmatipoLetra: true }, '', location.href);
+    }
+    window.addEventListener('popstate', function () {
+        vivas.forEach(function (g) { if (g.grande && !(history.state && history.state.pragmatipoLetra)) g.grande(); });
+    });
+
+    // O primeiro elemento que serve, a contar deste para fora.
+    function subir(el, serve) {
+        for (var p = el; p; p = p.assignedSlot || p.parentElement || (p.getRootNode() || {}).host) {
+            if (serve(p, getComputedStyle(p))) return p;
+        }
+        return null;
+    }
 
     // --- MONTAR ------------------------------------------------------
     var vivas = [];
@@ -436,6 +639,7 @@
         // as que saíram da página (o Cargo trocou de página): largam-se
         vivas = vivas.filter(function (g) {
             if (g.el.isConnected) return true;
+            if (g.grande) g.grande(true);
             clearTimeout(g.relogio);
             g.olho.disconnect();
             g.el.__pragmatipoLetras = false;            // se voltar à página, monta-se de novo
