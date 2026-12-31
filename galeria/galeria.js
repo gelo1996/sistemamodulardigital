@@ -94,16 +94,17 @@
         '.nome { font-size: clamp(1.15em, 9.2cqi, 1.5em); line-height: 1.15; text-wrap: balance; overflow-wrap: break-word; margin-bottom: 0.25em; }',
         '.volta:hover { text-decoration: underline; text-decoration-color: #00c800; }',
 
-        // Um workshop. No site, o título da página tem 2.625em (1.75em no telemóvel e no tablet) e a letra pequena 1em:
-        // o nome do workshop fica um pouco abaixo do título, e o texto entre o nome e a letra pequena.
+        // Um workshop, com a escala das outras páginas do site (no Cargo, os estilos Titulos e Textos): o título da página tem 2em,
+        // os textos 1.5em (1.35em no telemóvel e no tablet) e a letra pequena 1em. O nome tem o tamanho dos textos e o peso do título.
         '.volta { display: inline-flex; align-items: center; gap: 0.35em; padding: 1em 0; }',
         '.volta svg { width: 1.1em; height: 1.1em; }',
-        // Entre o título da página e o nome, os três enters que as outras páginas do site têm entre o título e o texto.
-        'h2 { font-size: 2em; line-height: 1.15; overflow-wrap: break-word; margin-top: 3.6em; scroll-margin-top: 0.5em; }',
-        'h2 + .quando { padding-top: 0.5em; }',
+        // Entre o título da página e o nome, os dois enters que as outras páginas têm antes do primeiro texto.
+        'h2 { font-size: 1.5em; font-weight: 500; overflow-wrap: break-word; margin-top: 2.5em; scroll-margin-top: 0.5em; }',
+        'h2 + .quando { padding-top: 0.25em; }',
         '.campos { display: flex; flex-wrap: wrap; gap: 0.6em 2.5em; padding-top: 0.8em; }',
-        '.texto { font-size: 1.25em; line-height: 1.35; max-width: 36em; padding-top: 1.2em; }',
-        '.texto p + p { margin-top: 0.7em; }',
+        // O texto à esquerda, em metade da largura, com um enter antes de cada parágrafo.
+        '.texto { font-size: 1.5em; font-weight: 350; box-sizing: border-box; width: calc(50% - 0.33em); padding-top: 1.25em; }',
+        '.texto p + p { margin-top: 1.25em; }',
         '.texto a, .campos a, .barra a { text-decoration: underline; text-decoration-color: #00c800; }',
         '.fotos { padding-top: 2em; }',
         '.linha { display: flex; align-items: flex-start; gap: ' + FOLGA_FOTOS + 'em; margin-bottom: ' + FOLGA_FOTOS + 'em; }',
@@ -118,8 +119,8 @@
         '@media (hover: hover) { figure:hover figcaption { opacity: 1; } }',
         'button:focus-visible + figcaption { opacity: 1; }',
         '@container galeria (max-width: ' + ESTREITO + 'px) { .nome { font-size: 1.6em; } }',
-        '.movel h2 { font-size: 1.5em; margin-top: 3em; }',
-        '.movel .texto { font-size: 1.1em; }',
+        '.movel h2, .movel .texto { font-size: 1.35em; }',
+        '.movel .texto { width: auto; }',
 
         // Uma fotografia em grande: por cima da coluna da galeria, com a cor da página. A posição é dada no colocar().
         '.grande { position: fixed; inset: 0 auto auto 0; height: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;',
